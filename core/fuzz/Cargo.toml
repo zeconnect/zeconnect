@@ -1,0 +1,122 @@
+[package]
+name = "zeconnect-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.10"
+zeconnect = { path = "..", features = ["fuzzing"] }
+zeconnect_ffi = { path = "../../ffi" }
+zcash_address = "=0.14.0"
+zcash_protocol = "=0.11.0"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "seeds"
+path = "src/bin/seeds.rs"
+test = false
+doc = false
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "offer"
+path = "fuzz_targets/offer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake_msg0"
+path = "fuzz_targets/handshake_msg0.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake_msg1"
+path = "fuzz_targets/handshake_msg1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake_msg2"
+path = "fuzz_targets/handshake_msg2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_receive"
+path = "fuzz_targets/session_receive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_from_bytes"
+path = "fuzz_targets/session_from_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "payment_request"
+path = "fuzz_targets/payment_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "payment_result"
+path = "fuzz_targets/payment_result.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_status"
+path = "fuzz_targets/request_status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tx_status"
+path = "fuzz_targets/tx_status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hello"
+path = "fuzz_targets/hello.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ffi_entry"
+path = "fuzz_targets/ffi_entry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ohttp"
+path = "fuzz_targets/ohttp.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,80 @@
+(* zeconnect §3.1: Oblivious HTTP between a client and the directory's
+   gateway, through a relay. The network and the relay are the attacker
+   (channel c). The offer reaches the client on the private channel oob and
+   carries keys_hash; the key configuration is fetched over c.
+
+   Request:  enc = kemct(pkG, r), ss = kemss(pkG, r) (HPKE base mode),
+             ct = aenc(kdf1(ss, l_req), hdr, (n, body))       RFC 9458 §4.3
+   Response: secret = kdf2(ss, l_res) (Export "message/bhttp response"),
+             key = kdf1(secret, (enc, rn)) for a fresh rn,    RFC 9458 §4.4
+             (rn, aenc(key, empty, answer(body)))
+   answer(body) stands for the mailbox's reply to the operation in body; the
+   attacker cannot compute it for a body it does not know.
+
+   Not modelled: unlinkability between clients (it rests on the relay and
+   the gateway not colluding, outside a trace property), padding and fixed
+   lengths, the unprotected error answers, X-Wing's internals (one abstract
+   KEM). *)
+
+free c: channel.
+free oob: channel [private].
+
+type skey.
+fun pk(skey): bitstring.
+fun kemct(bitstring, bitstring): bitstring.
+fun kemss(bitstring, bitstring): bitstring.
+fun decaps(skey, bitstring): bitstring
+  reduc forall sk: skey, r: bitstring; decaps(sk, kemct(pk(sk), r)) = kemss(pk(sk), r).
+fun H(bitstring): bitstring.
+fun kdf1(bitstring, bitstring): bitstring.
+fun kdf2(bitstring, bitstring): bitstring.
+fun aenc(bitstring, bitstring, bitstring): bitstring.
+fun adec(bitstring, bitstring, bitstring): bitstring
+  reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+fun answer(bitstring): bitstring [private].
+
+const l_keys, l_req, l_res, hdr, empty: bitstring.
+
+free secret_req: bitstring [private].
+
+event CSent(bitstring).
+event CAccepted(bitstring).
+event GGot(bitstring).
+event GAnswered(bitstring).
+
+query attacker(secret_req).
+query attacker(answer(secret_req)).
+query n: bitstring; inj-event(CAccepted(n)) ==> inj-event(GAnswered(n)).
+query n: bitstring; event(GGot(n)) ==> event(CSent(n)).
+query n: bitstring; event(CAccepted(n)).
+
+let client =
+  in(oob, kh: bitstring);
+  in(c, keys: bitstring);
+  if H((l_keys, keys)) = kh(*CHECK*) then
+  new r: bitstring;
+  new n: bitstring;
+  let ss = kemss(keys, r) in
+  let enc = kemct(keys, r) in
+  event CSent(n);
+  out(c, (enc, aenc(kdf1(ss, l_req), hdr, (n, secret_req))));
+  in(c, (rn: bitstring, rct: bitstring));
+  let resp = adec(kdf1(kdf2(ss, l_res), (enc, rn)), empty, rct) in
+  if resp = answer(secret_req) then
+  event CAccepted(n).
+
+let gateway(skG: skey) =
+  in(c, (enc: bitstring, ct: bitstring));
+  let ss = decaps(skG, enc) in
+  let (n: bitstring, body: bitstring) = adec(kdf1(ss, l_req), hdr, ct) in
+  event GGot(n);
+  new rn: bitstring;
+  event GAnswered(n);
+  out(c, (rn, aenc(kdf1(kdf2(ss, l_res), (enc, rn)), empty, answer(body)))).
+
+process
+  new skG: skey;
+  out(c, pk(skG));
+  ( (!out(oob, H((l_keys, pk(skG)))))
+  | (!client)
+  | (!gateway(skG)) )

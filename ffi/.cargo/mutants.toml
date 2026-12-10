@@ -1,0 +1,8 @@
+# cargo-mutants: mutants left out, each with the reason no test can tell it
+# from the original.
+exclude_re = [
+    # The binding generator, run by app/tool/native.sh to write the Dart
+    # binding; no test runs it, and a generator that writes nothing fails
+    # that build.
+    "src/bin/uniffi-bindgen.rs:.*replace main with \\(\\)",
+]

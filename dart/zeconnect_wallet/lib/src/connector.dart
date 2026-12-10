@@ -1,0 +1,921 @@
+/// Wallet side of zeconnect: pair with an app, receive its payment requests,
+/// answer them, and answer its status queries from the wallet's own state.
+/// The wallet keeps its own send logic; nothing here builds, proves, signs
+/// or broadcasts a transaction.
+library;
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+import 'ffi/zeconnect_ffi.dart';
+import 'mailbox.dart';
+import 'state.dart';
+
+enum WalletPhase {
+  /// No pairing and no session.
+  idle,
+
+  /// An offer was read; messages 0, 1 and 2 are being exchanged.
+  handshaking,
+
+  /// The handshake completed; the person compares [WalletConnector.confirmationCode]
+  /// with the app's and confirms or rejects. Nothing is persisted yet.
+  confirming,
+
+  /// A confirmed session, persisted in the store.
+  paired,
+}
+
+/// The result of every asynchronous action.
+sealed class Outcome<T> {
+  const Outcome();
+}
+
+/// The action completed.
+final class Done<T> extends Outcome<T> {
+  const Done(this.value);
+  final T value;
+}
+
+/// The action was refused and repeating it unchanged will not help: a
+/// protocol refusal from the core ([ConnectErrorException]), a call in the
+/// wrong phase ([StateError]), or a store that failed to read or write.
+final class Refused<T> extends Outcome<T> {
+  const Refused(this.cause);
+  final Object cause;
+}
+
+/// The mailbox could not be reached. Nothing is lost: frames to send are in
+/// the persisted outbox and the next [WalletConnector.poll] continues.
+final class Deferred<T> extends Outcome<T> {
+  const Deferred(this.cause);
+  final MailboxException cause;
+}
+
+/// The wallet's answer to one request (§6.3). The app records only
+/// [Broadcast] as sent and asks again only after [Declined] or [NotBuilt].
+sealed class Answer {
+  const Answer();
+}
+
+/// The wallet broadcast the transaction paying every payee of the request.
+final class Broadcast extends Answer {
+  const Broadcast(this.txid);
+
+  /// 32 bytes; the core refuses any other length and an all-zero txid.
+  final Uint8List txid;
+}
+
+/// The person declined on the approval screen. Nothing was built.
+final class Declined extends Answer {
+  const Declined([this.reason = '']);
+  final String reason;
+}
+
+/// Refused before any transaction was built (for example, insufficient
+/// funds). Only when no signed transaction for the request exists.
+final class NotBuilt extends Answer {
+  const NotBuilt(this.reason);
+  final String reason;
+}
+
+/// A transaction was built and signed and is not known to have reached the
+/// network: the broadcast failed, timed out, or its outcome is unknown. It
+/// may still land. Any failure after signing is this answer, never
+/// [NotBuilt].
+final class BuiltUnsent extends Answer {
+  const BuiltUnsent({this.txid, this.reason = ''});
+
+  /// The built transaction's 32-byte id when the wallet knows it; null
+  /// sends 32 zero bytes.
+  final Uint8List? txid;
+  final String reason;
+}
+
+/// Where a swap's deposit went (§6.6), sent with a [Broadcast] or
+/// [BuiltUnsent] answer to a swap payment request. Printable ASCII; the
+/// core refuses anything else.
+final class SwapDeposit {
+  const SwapDeposit({
+    required this.provider,
+    required this.depositAddress,
+    this.depositMemo = '',
+    this.reference = '',
+  });
+
+  /// The provider's name, 1..=64 bytes.
+  final String provider;
+
+  /// The provider's deposit address the ZEC went to, 1..=128 bytes.
+  final String depositAddress;
+
+  /// The memo the deposit carried, or empty.
+  final String depositMemo;
+
+  /// The provider's id for the swap, or empty when the deposit address is it.
+  final String reference;
+}
+
+/// What the wallet's own record says became of a request (§6.4), as a
+/// [RequestStatusHandler] returns it.
+///
+/// [txid] is 32 bytes in explorer byte order (§6.3): required for
+/// broadcast, mined and expired; the built id or null for builtUnsent;
+/// null otherwise. [height] is the block height, for mined only.
+final class RequestReport {
+  const RequestReport(this.state, {this.txid, this.height = 0});
+
+  /// The answer of a wallet that cannot tell: built, not sent, no txid.
+  const RequestReport.inDoubt()
+      : state = RequestState.builtUnsent,
+        txid = null,
+        height = 0;
+
+  final RequestState state;
+  final Uint8List? txid;
+  final int height;
+}
+
+/// Where one transaction stands in the wallet's history (§6.5), as a
+/// [TxStatusHandler] returns it.
+///
+/// [height] is the block height, for mined only. [receivedZat] is what the
+/// transaction added to the account this session uses: its balance change
+/// when above zero, else 0; always 0 for absent and unread.
+final class TxReport {
+  const TxReport(this.state, {this.height = 0, this.receivedZat = 0});
+
+  /// The answer of a wallet that could not read its history for this txid.
+  static const unread = TxReport(TxState.unread);
+
+  final TxState state;
+  final int height;
+  final int receivedZat;
+}
+
+/// Answers "what became of request [requestId]" from the wallet's own
+/// record. Throwing answers [RequestReport.inDoubt].
+typedef RequestStatusHandler = Future<RequestReport> Function(Uint8List requestId);
+
+/// Answers, for each of [txids] (explorer byte order) and in that order,
+/// where it stands in the wallet's history. Throwing, or returning a list
+/// of another length, answers [TxReport.unread] for every txid.
+typedef TxStatusHandler = Future<List<TxReport>> Function(List<Uint8List> txids);
+
+enum SessionEnd { byApp, byWallet }
+
+class WalletConnector extends ChangeNotifier {
+  WalletConnector({
+    required this.wallet,
+    required this.store,
+    http.Client? httpClient,
+    int Function()? clock,
+    this.pollEvery = const Duration(seconds: 2),
+    this.handshakeTimeout = const Duration(seconds: 300),
+    this.requestStatus,
+    this.txStatus,
+    @visibleForTesting Mailbox Function(MailboxRoute route, http.Client client)? mailboxFactory,
+  })  : _http = httpClient ?? http.Client(),
+        _newMailbox = mailboxFactory ?? ((route, client) => Mailbox(route, client: client)),
+        _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch ~/ 1000) {
+    if (wallet.queries && (requestStatus == null || txStatus == null)) {
+      throw ArgumentError('a wallet that declares queries answers them: pass requestStatus and txStatus');
+    }
+  }
+
+  /// What this wallet declares at pairing (§6.1).
+  final WalletHello wallet;
+
+  /// Answers RequestStatusQuery (§6.4); required when [wallet] declares
+  /// `queries`.
+  final RequestStatusHandler? requestStatus;
+
+  /// Answers TxStatusQuery (§6.5); required when [wallet] declares
+  /// `queries`.
+  final TxStatusHandler? txStatus;
+  final WalletStore store;
+  final Duration pollEvery;
+
+  /// How long after reading an offer the wallet waits for message 2. The
+  /// offer's own expiry is checked by the core when it is read; §2 bounds it
+  /// at 300 s.
+  final Duration handshakeTimeout;
+
+  final http.Client _http;
+  final Mailbox Function(MailboxRoute route, http.Client client) _newMailbox;
+  final int Function() _clock;
+  final Map<String, Mailbox> _mailboxes = {};
+
+  /// Clock time of the last poll over every id the session can still open,
+  /// null until this run's first session poll.
+  int? _lastWidePoll;
+
+  WalletPhase phase = WalletPhase.idle;
+
+  /// The app name the offer carries. Not authenticated: show it as the
+  /// offer's claim until [app] is known.
+  String? offerAppName;
+
+  /// The app's hello from message 2 (handshake-authenticated).
+  AppHello? app;
+
+  /// Shown during [WalletPhase.confirming]; the app shows the same code.
+  String? confirmationCode;
+
+  /// The last refusal or mailbox failure, for display.
+  Object? lastError;
+
+  /// How the last session ended, if it did.
+  SessionEnd? ended;
+
+  WalletPairing? _pairing;
+  ScannedOffer? _scanned;
+  Outgoing? _msg1;
+  bool _msg1Sent = false;
+  int _deadline = 0;
+  Session? _unconfirmed;
+
+  Session? _session;
+  String? _relay;
+
+  /// Mailbox routes (directory, Oblivious HTTP relay, key hash) by
+  /// directory URL, from the offers read (CONNECT §2, §3.1). A frame still
+  /// to send or delete keeps its route after its pairing or session ends.
+  final Map<String, MailboxRoute> _routes = {};
+  final List<StoredFrame> _inbox = [];
+  final List<StoredFrame> _outbox = [];
+
+  /// Outbox frames held by a completed save. Only these are sent: a frame
+  /// sent before the session that sealed it is saved would, after a crash,
+  /// have its message key and mailbox id used again by the restored state.
+  final Set<StoredFrame> _durable = Set.identity();
+  final List<IncomingRequest> _requests = [];
+  final List<IncomingSwapRequest> _swapRequests = [];
+  final List<MailboxRef> _deletes = [];
+  MailboxException? _deleteFailure;
+  Uint8List? _saved;
+
+  Timer? _timer;
+  bool _disposed = false;
+
+  /// Set once [open] has read the store; every other action refuses until
+  /// then, so nothing overwrites a stored session it has not loaded.
+  bool _opened = false;
+  Future<void> _tail = Future.value();
+
+  /// Requests waiting for the person's decision, oldest first.
+  List<IncomingRequest> get requests => List.unmodifiable(_requests);
+
+  /// Swap payment requests waiting for the person's decision, oldest first
+  /// (§6.6). Only arrive when [wallet] declares `swaps`.
+  List<IncomingSwapRequest> get swapRequests => List.unmodifiable(_swapRequests);
+
+  /// Frames sealed and not yet stored at the mailbox.
+  int get outboxLength => _outbox.length;
+
+  /// Frames held here whose mailbox copy is not yet deleted.
+  int get pendingDeletes => _deletes.length;
+
+  /// Current session epoch; null without a session.
+  int? get epoch => _session?.info().epoch;
+
+  /// The request code (§6.2.1) of a request in [requests]: four characters
+  /// the app shows for the same request. Show it on the approval screen so
+  /// the person can match the two screens. It does not vouch for the
+  /// payees; the session already does. Throws [StateError] without a
+  /// session, and [ConnectErrorException] when the core refuses (a session
+  /// restored from state written before request codes existed).
+  String requestCode(Uint8List requestId) {
+    final s = _session;
+    if (s == null) throw StateError('no session');
+    return s.requestCode(RequestId(requestId: requestId)).code;
+  }
+
+  /// The mailbox client for [relay], over the route an offer gave it.
+  /// Throws [StateError] for a relay no offer named.
+  Mailbox _mailbox(String relay) {
+    final route = _routes[relay];
+    if (route == null) throw StateError('no Oblivious HTTP route for $relay');
+    return _mailboxes.putIfAbsent(relay, () => _newMailbox(route, _http));
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Runs [f] after every earlier action has finished, and maps what it
+  /// throws to an [Outcome].
+  Future<Outcome<T>> _act<T>(Future<Outcome<T>> Function() f, {bool opening = false}) {
+    final c = Completer<Outcome<T>>();
+    _tail = _tail.then((_) async {
+      Outcome<T> o;
+      try {
+        if (_opened == opening) {
+          throw StateError(opening ? 'already open' : 'open() has not succeeded');
+        }
+        o = await f();
+      } on MailboxException catch (e) {
+        lastError = e;
+        o = Deferred(e);
+      } on Object catch (e) {
+        lastError = e;
+        o = Refused(e);
+      }
+      _notify();
+      c.complete(o);
+    });
+    return c.future;
+  }
+
+  // ------------------------------------------------------------ persistence
+
+  Future<void> _save() async {
+    final st = WalletState(
+      relay: _session == null ? null : _relay,
+      routes: [
+        for (final r in {
+          if (_session != null && _relay != null) _relay!,
+          for (final f in _inbox) f.relay,
+          for (final f in _outbox) f.relay,
+          for (final d in _deletes) d.relay,
+        })
+          if (_routes[r] != null) _routes[r]!,
+      ],
+      session: _session?.toBytes().bytes,
+      inbox: _inbox,
+      outbox: _outbox,
+      requests: _requests,
+      swapRequests: _swapRequests,
+      deletes: _deletes,
+    );
+    if (st.isEmpty) {
+      if (_saved != null) {
+        await store.delete();
+        _saved = null;
+      }
+      return;
+    }
+    final b = st.encode();
+    if (_saved == null || !listEquals(b, _saved)) {
+      await store.write(b);
+      _saved = b;
+    }
+    _durable.addAll(_outbox);
+  }
+
+  /// Restores the persisted state. Call once, before any other action. When
+  /// it is refused (the store failed, or holds a blob this version cannot
+  /// read) every other action stays refused and the store is left as it is.
+  Future<Outcome<void>> open() => _act(opening: true, () async {
+        final b = await store.read();
+        if (b == null) {
+          _opened = true;
+          return const Done(null);
+        }
+        // Everything is decoded before anything is adopted: a blob this
+        // version cannot read is refused and left in the store untouched.
+        final st = WalletState.decode(b);
+        final bytes = st.session;
+        Session? s;
+        final routes = {for (final r in st.routes) r.relay: r};
+        if (bytes != null && st.relay != null && routes.containsKey(st.relay)) {
+          s = Session.fromBytes(SessionBytes(bytes: bytes));
+          final info = s.info();
+          if (info.revoked || info.role != Role.wallet) {
+            s.close();
+            s = null;
+          } else {
+            app = info.app;
+          }
+        }
+        _opened = true;
+        _saved = b;
+        _routes.addAll(routes);
+        // A frame whose offer named no Oblivious HTTP route (state written
+        // before routes) cannot be sent or deleted, and is dropped.
+        final outbox = st.outbox.where((f) => routes.containsKey(f.relay)).toList();
+        _outbox.addAll(outbox);
+        _durable.addAll(outbox);
+        _deletes.addAll(st.deletes.where((d) => routes.containsKey(d.relay)));
+        if (s != null) {
+          _session = s;
+          _relay = st.relay;
+          _inbox.addAll(st.inbox);
+          _requests.addAll(st.requests);
+          _swapRequests.addAll(st.swapRequests);
+          phase = WalletPhase.paired;
+        }
+        return const Done(null);
+      });
+
+  // ------------------------------------------------------------- pairing
+
+  /// Reads a scanned or linked `zeconnect1:` offer. The core refuses an
+  /// expired or malformed offer. On success [offerAppName] is set and the
+  /// handshake starts; [poll] carries it on until [phase] is
+  /// [WalletPhase.confirming]. The value is the offer's app name.
+  Future<Outcome<String>> pairFromOfferText(String text) => _act(() async {
+        if (phase != WalletPhase.idle) {
+          throw StateError('a pairing or session is already active');
+        }
+        final p = WalletPairing.fromOfferText(text.trim(), _clock(), wallet);
+        final scanned = p.offer();
+        _pairing = p;
+        _scanned = scanned;
+        _routes[scanned.route.relay] = scanned.route;
+        _msg1 = null;
+        _msg1Sent = false;
+        _deadline = _clock() + handshakeTimeout.inSeconds;
+        offerAppName = scanned.appName;
+        app = null;
+        confirmationCode = null;
+        ended = null;
+        lastError = null;
+        phase = WalletPhase.handshaking;
+        _notify();
+        await _stepHandshake();
+        return Done(scanned.appName);
+      });
+
+  void _endPairing() {
+    _pairing?.close();
+    _unconfirmed?.close();
+    _pairing = null;
+    _scanned = null;
+    _msg1 = null;
+    _msg1Sent = false;
+    _unconfirmed = null;
+    offerAppName = null;
+    app = null;
+    confirmationCode = null;
+    phase = WalletPhase.idle;
+  }
+
+  /// Deletes a handshake frame once the pairing has consumed it. The pairing
+  /// lives in memory only, so a failed DELETE is not retried; the frame
+  /// expires at the directory's retention bound (§3).
+  Future<void> _dropHandshakeFrame(Mailbox mb, Uint8List id) async {
+    try {
+      await mb.delete(id);
+    } on MailboxException catch (e) {
+      lastError = e;
+    }
+  }
+
+  /// GET message 0, PUT message 1, then look for message 2. Message 1 is
+  /// kept in memory until its PUT lands: it is not derived from message 0
+  /// again, whose GET could be repeated.
+  Future<void> _stepHandshake() async {
+    final p = _pairing!;
+    final sc = _scanned!;
+    if (_clock() > _deadline) {
+      _endPairing();
+      throw const ConnectErrorExceptionExpired();
+    }
+    final mb = _mailbox(sc.route.relay);
+    if (_msg1 == null) {
+      final f0 = await mb.get(sc.msg0Id);
+      if (f0 == null) return;
+      try {
+        _msg1 = p.onMsg0(Fetched(id: sc.msg0Id, frame: f0), _clock());
+      } on ConnectErrorException {
+        _endPairing();
+        await _dropHandshakeFrame(mb, sc.msg0Id);
+        rethrow;
+      }
+      await _dropHandshakeFrame(mb, sc.msg0Id);
+    }
+    if (!_msg1Sent) {
+      await mb.put(_msg1!.id, _msg1!.frame);
+      _msg1Sent = true;
+    }
+    final f2 = await mb.get(sc.msg2Id);
+    if (f2 == null) return;
+    final WalletPaired paired;
+    try {
+      paired = p.onMsg2(Fetched(id: sc.msg2Id, frame: f2), _clock());
+    } on ConnectErrorException catch (e) {
+      // A frame that fails leaves the pairing waiting (core `on_msg2`).
+      await _dropHandshakeFrame(mb, sc.msg2Id);
+      lastError = e;
+      return;
+    }
+    await _dropHandshakeFrame(mb, sc.msg2Id);
+    _unconfirmed = p.session();
+    p.close();
+    _pairing = null;
+    app = paired.app;
+    confirmationCode = paired.confirmationCode;
+    phase = WalletPhase.confirming;
+  }
+
+  /// The person saw the same code on both screens. Persists the session.
+  Future<Outcome<void>> confirm() => _act(() async {
+        if (phase != WalletPhase.confirming) throw StateError('nothing to confirm');
+        _session = _unconfirmed;
+        _relay = _scanned!.route.relay;
+        try {
+          await _save();
+        } on Object {
+          _session = null;
+          _relay = null;
+          rethrow;
+        }
+        _unconfirmed = null;
+        _scanned = null;
+        offerAppName = null;
+        confirmationCode = null;
+        phase = WalletPhase.paired;
+        return const Done(null);
+      });
+
+  /// The codes differ, or the person cancelled. During the handshake this
+  /// drops the pairing; once codes are shown it also sends Revoke so the app
+  /// forgets the session.
+  Future<Outcome<void>> reject() => _act(() async {
+        if (phase == WalletPhase.handshaking) {
+          _endPairing();
+          return const Done(null);
+        }
+        if (phase != WalletPhase.confirming) throw StateError('nothing to reject');
+        final relay = _scanned!.route.relay;
+        final out = _unconfirmed!.revoke();
+        _endPairing();
+        return _send(StoredFrame(relay, out.id, out.frame));
+      });
+
+  // ------------------------------------------------------------- session
+
+  /// Persists [f] in the outbox, then sends the whole outbox in order.
+  Future<Outcome<void>> _send(StoredFrame f) async {
+    _outbox.add(f);
+    await _save();
+    await _flush();
+    return const Done(null);
+  }
+
+  /// Sends the outbox in order. Frames no completed save holds are saved
+  /// first; a save that fails sends nothing.
+  Future<void> _flush() async {
+    if (_outbox.any((f) => !_durable.contains(f))) await _save();
+    while (_outbox.isNotEmpty) {
+      final f = _outbox.first;
+      await _mailbox(f.relay).put(f.id, f.frame);
+      _outbox.removeAt(0);
+      await _save();
+    }
+  }
+
+  /// Answers request [requestId] once. [Done]: the app can fetch the answer.
+  /// [Deferred]: the answer is in the persisted outbox and [poll] retries it.
+  Future<Outcome<void>> answer(Uint8List requestId, Answer answer) =>
+      _act(() async {
+        final s = _session;
+        if (phase != WalletPhase.paired || s == null) throw StateError('no session');
+        final key = hexOf(requestId);
+        final i = _requests.indexWhere((r) => r.requestIdHex == key);
+        if (i < 0) throw const ConnectErrorExceptionUnknownRequest();
+        final zero = Uint8List(32);
+        final result = switch (answer) {
+          Broadcast(:final txid) => PaymentResult(
+              requestId: requestId, status: ResultStatus.broadcast, txid: txid, reason: ''),
+          Declined(:final reason) => PaymentResult(
+              requestId: requestId, status: ResultStatus.declined, txid: zero, reason: reason),
+          NotBuilt(:final reason) => PaymentResult(
+              requestId: requestId, status: ResultStatus.notBuilt, txid: zero, reason: reason),
+          BuiltUnsent(:final txid, :final reason) => PaymentResult(
+              requestId: requestId, status: ResultStatus.builtUnsent, txid: txid ?? zero, reason: reason),
+        };
+        final out = s.sendResult(result);
+        _requests.removeAt(i);
+        return _send(StoredFrame(_relay!, out.id, out.frame));
+      });
+
+  /// Answers swap payment request [requestId] once (§6.6). [deposit] is
+  /// required with [Broadcast] and [BuiltUnsent], where a deposit was
+  /// built, and refused with [Declined] and [NotBuilt].
+  Future<Outcome<void>> answerSwap(Uint8List requestId, Answer answer, {SwapDeposit? deposit}) =>
+      _act(() async {
+        final s = _session;
+        if (phase != WalletPhase.paired || s == null) throw StateError('no session');
+        final key = hexOf(requestId);
+        final i = _swapRequests.indexWhere((r) => r.requestIdHex == key);
+        if (i < 0) throw const ConnectErrorExceptionUnknownRequest();
+        final built = answer is Broadcast || answer is BuiltUnsent;
+        if (built != (deposit != null)) {
+          throw ArgumentError.value(deposit, 'deposit', built ? 'required for a built deposit' : 'only for a built deposit');
+        }
+        final zero = Uint8List(32);
+        final (status, txid, reason) = switch (answer) {
+          Broadcast(:final txid) => (ResultStatus.broadcast, txid, ''),
+          Declined(:final reason) => (ResultStatus.declined, zero, reason),
+          NotBuilt(:final reason) => (ResultStatus.notBuilt, zero, reason),
+          BuiltUnsent(:final txid, :final reason) => (ResultStatus.builtUnsent, txid ?? zero, reason),
+        };
+        final out = s.sendSwapResult(SwapPaymentResult(
+          requestId: requestId,
+          status: status,
+          txid: txid,
+          provider: deposit?.provider ?? '',
+          depositAddress: deposit?.depositAddress ?? '',
+          depositMemo: deposit?.depositMemo ?? '',
+          reference: deposit?.reference ?? '',
+          reason: reason,
+        ));
+        _swapRequests.removeAt(i);
+        return _send(StoredFrame(_relay!, out.id, out.frame));
+      });
+
+  /// Sends Revoke and deletes the session here (§5.4).
+  Future<Outcome<void>> revoke() => _act(() async {
+        final s = _session;
+        if (phase != WalletPhase.paired || s == null) throw StateError('no session');
+        final relay = _relay!;
+        final out = s.revoke();
+        _endSession(SessionEnd.byWallet);
+        return _send(StoredFrame(relay, out.id, out.frame));
+      });
+
+  void _endSession(SessionEnd by) {
+    _session?.close();
+    _session = null;
+    _relay = null;
+    _inbox.clear();
+    _requests.clear();
+    _swapRequests.clear();
+    app = null;
+    phase = WalletPhase.idle;
+    ended = by;
+  }
+
+  /// Deletes, oldest first, the mailbox copies of frames already stored
+  /// here. A failure stops it and does not stop the caller: what is left is
+  /// retried by the next [poll], which reports it as [Deferred].
+  Future<void> _flushDeletes() async {
+    while (_deletes.isNotEmpty) {
+      final d = _deletes.first;
+      try {
+        await _mailbox(d.relay).delete(d.id);
+      } on MailboxException catch (e) {
+        lastError = e;
+        _deleteFailure = e;
+        break;
+      }
+      _deletes.removeAt(0);
+    }
+    await _save();
+  }
+
+  /// One round: send the outbox, delete what was fetched, continue a
+  /// handshake or fetch session frames, and start a rekey when one is due
+  /// (§5.3).
+  Future<Outcome<void>> poll() => _act(() async {
+        MailboxException? failed;
+        try {
+          await _flush();
+        } on MailboxException catch (e) {
+          failed = e;
+        }
+        await _flushDeletes();
+        final reaches = phase == WalletPhase.handshaking || phase == WalletPhase.paired;
+        switch (phase) {
+          case WalletPhase.handshaking:
+            await _stepHandshake();
+          case WalletPhase.paired:
+            await _pollSession();
+          case WalletPhase.idle:
+          case WalletPhase.confirming:
+            break;
+        }
+        if (_deletes.isNotEmpty) failed ??= _deleteFailure;
+        if (failed != null) throw failed;
+        // The mailbox answered a round that fetched from it: an earlier
+        // failure to reach it is over.
+        if (reaches && lastError is MailboxException) lastError = null;
+        return const Done(null);
+      });
+
+  Future<void> _pollSession() async {
+    while (_inbox.isNotEmpty && _session != null) {
+      await _process(_inbox.first);
+    }
+    final s = _session;
+    if (s == null) return;
+    final relay = _relay;
+    if (relay == null) return;
+    final now = _clock();
+    final window = _pollWindow(now);
+    final ids = s.pollIds(window).ids;
+    bool go() => _session == s && _relay == relay && !_disposed;
+    final fetch = _Fetches(_mailbox(relay), ids, getsInFlight, go);
+    try {
+      for (var i = 0; i < ids.length; i++) {
+        if (!go()) return;
+        final id = ids[i];
+        final frame = await fetch.answer(i);
+        if (frame == null) continue;
+        // The frame stays at the mailbox until it is persisted here: a GET
+        // whose answer was lost, or a crash before this save, fetches it
+        // again. Only after the save is it deleted at the mailbox.
+        final f = StoredFrame(relay, id, frame);
+        _inbox.add(f);
+        _deletes.add(MailboxRef(relay, id));
+        await _save();
+        await _flushDeletes();
+        await _process(f);
+      }
+    } finally {
+      fetch.stop();
+    }
+    // Only a wide poll that read every id counts; one that failed or was
+    // cut short leaves the next poll wide.
+    if (window == widePollWindow && go()) _lastWidePoll = now;
+    final live = _session;
+    if (live == null) return;
+    // Due at the epoch's interval, or when this side's offer has gone 14
+    // days unaccepted and is sent again with the same key (§5.3).
+    if (live.rekeyDue(_clock())) {
+      final out = live.startRekey(_clock());
+      _outbox.add(StoredFrame(_relay!, out.id, out.frame));
+    }
+    // rekey_due records the epoch start on first call; persist it.
+    await _save();
+    await _flush();
+  }
+
+  /// The ids a poll reads: the next [shortPollWindow], or once per run and
+  /// every [widePollEvery] seconds after, every id the session can still
+  /// open (`poll_ids` caps the window at MAX_SKIP + 1, core/src/session.rs).
+  /// A frame lost at the directory (a restart of its store, or retention,
+  /// §3) leaves the next id empty; four lost in a row put every later frame
+  /// past a short poll, and only the wide one reaches them.
+  int _pollWindow(int now) {
+    final last = _lastWidePoll;
+    // A clock set back counts as the interval passed.
+    if (last != null && now >= last && now - last < widePollEvery) return shortPollWindow;
+    return widePollWindow;
+  }
+
+  /// Ids a regular poll reads.
+  static const int shortPollWindow = 4;
+
+  /// A window above `poll_ids`'s cap, so the session returns all it can open.
+  static const int widePollWindow = 1 << 16;
+
+  /// Seconds between wide polls in one run.
+  static const int widePollEvery = 1800;
+
+  /// GETs of one poll out at once. Each is a round trip through the
+  /// Oblivious HTTP relay; in sequence, a wide poll of `MAX_SKIP` + 1 ids
+  /// costs that many round trips before a frame past the first empty id is
+  /// read again.
+  static const int getsInFlight = 8;
+
+  /// Hands one fetched frame to the session and persists the session, the
+  /// inbox and whatever the frame produced in one write.
+  Future<void> _process(StoredFrame f) async {
+    final s = _session!;
+    Event? ev;
+    try {
+      ev = s.receive(Fetched(id: f.id, frame: f.frame));
+    } on ConnectErrorException catch (e) {
+      // Refused frames are dropped. A request that opened but broke a §6.2
+      // rule still advanced the receive chain, so the session is saved.
+      lastError = e;
+    }
+    _inbox.remove(f);
+    switch (ev) {
+      case EventPaymentRequest(:final requestId, :final uri, :final payments):
+        _requests.add(IncomingRequest(requestId, uri, payments));
+      case EventSwapPaymentRequest(:final requestId, :final payment):
+        _swapRequests.add(IncomingSwapRequest(requestId, payment));
+      case EventRequestStatusQuery(:final queryId, :final requestId):
+        final out = await _answerRequestStatus(s, queryId, requestId);
+        _outbox.add(StoredFrame(f.relay, out.id, out.frame));
+      case EventTxStatusQuery(:final queryId, :final txids):
+        final out = await _answerTxStatus(s, queryId, txids);
+        _outbox.add(StoredFrame(f.relay, out.id, out.frame));
+      case EventRekeyed(:final reply):
+        if (reply != null) _outbox.add(StoredFrame(f.relay, reply.id, reply.frame));
+      case EventRevoked():
+        _endSession(SessionEnd.byApp);
+      case EventPaymentResult():
+      case EventSwapPaymentResult():
+      case EventRequestStatus():
+      case EventTxStatus():
+      case EventIgnored():
+      case null:
+        break;
+    }
+    await _save();
+    _notify();
+  }
+
+  /// Asks [requestStatus] and seals its answer. A handler that throws, or
+  /// an answer the core refuses (for example unknown for a request this
+  /// session received), is answered as built, not sent: in doubt (§6.4).
+  Future<Outgoing> _answerRequestStatus(Session s, Uint8List queryId, Uint8List requestId) async {
+    RequestReport r;
+    try {
+      final h = requestStatus;
+      r = h == null ? const RequestReport.inDoubt() : await h(requestId);
+    } on Object catch (e) {
+      lastError = e;
+      r = const RequestReport.inDoubt();
+    }
+    RequestStatusAnswer answer(RequestReport r) => RequestStatusAnswer(
+        queryId: queryId, requestId: requestId, state: r.state, txid: r.txid ?? Uint8List(32), height: r.height);
+    try {
+      return s.answerRequestStatus(answer(r));
+    } on ConnectErrorException catch (e) {
+      lastError = e;
+      return s.answerRequestStatus(answer(const RequestReport.inDoubt()));
+    }
+  }
+
+  /// Asks [txStatus] and seals its answer. A handler that throws, returns
+  /// the wrong number of reports, or gives an answer the core refuses, is
+  /// answered unread for every txid: in doubt (§6.5).
+  Future<Outgoing> _answerTxStatus(Session s, Uint8List queryId, List<Uint8List> txids) async {
+    List<TxReport> unread() => List.filled(txids.length, TxReport.unread);
+    List<TxReport> reports;
+    try {
+      final h = txStatus;
+      reports = h == null ? unread() : await h(txids);
+      if (reports.length != txids.length) {
+        throw StateError('txStatus returned ${reports.length} reports for ${txids.length} txids');
+      }
+    } on Object catch (e) {
+      lastError = e;
+      reports = unread();
+    }
+    TxStatusAnswer answer(List<TxReport> rs) => TxStatusAnswer(queryId: queryId, entries: [
+          for (var i = 0; i < txids.length; i++)
+            TxStatus(txid: txids[i], state: rs[i].state, height: rs[i].height, receivedZat: rs[i].receivedZat),
+        ]);
+    try {
+      return s.answerTxStatus(answer(reports));
+    } on ConnectErrorException catch (e) {
+      lastError = e;
+      return s.answerTxStatus(answer(unread()));
+    }
+  }
+
+  // ------------------------------------------------------------- timer
+
+  /// Polls every [pollEvery] until [stop] or [dispose].
+  void start() {
+    _timer?.cancel();
+    _timer = Timer.periodic(pollEvery, (_) => poll());
+  }
+
+  void stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    stop();
+    _pairing?.close();
+    _unconfirmed?.close();
+    _session?.close();
+    _http.close();
+    super.dispose();
+  }
+}
+
+/// GETs of [ids], at most [inFlight] out at once, started in id order;
+/// [answer] gives the i-th answer, or its error, in any order of arrival.
+/// A GET starts only while [_go] holds and before [stop].
+class _Fetches {
+  _Fetches(this._mailbox, this._ids, int inFlight, this._go)
+      : _answers = List.generate(_ids.length, (_) => Completer<Uint8List?>()) {
+    for (final c in _answers) {
+      c.future.ignore(); // an answer never read is not an unhandled error
+    }
+    for (var k = 0; k < inFlight && k < _ids.length; k++) {
+      _start();
+    }
+  }
+
+  final Mailbox _mailbox;
+  final List<Uint8List> _ids;
+  final bool Function() _go;
+  final List<Completer<Uint8List?>> _answers;
+  var _next = 0;
+  var _stopped = false;
+
+  void _start() {
+    if (_stopped || _next >= _ids.length || !_go()) return;
+    final i = _next++;
+    _mailbox.get(_ids[i]).then(_answers[i].complete, onError: _answers[i].completeError).whenComplete(_start);
+  }
+
+  Future<Uint8List?> answer(int i) => _answers[i].future;
+
+  void stop() => _stopped = true;
+}

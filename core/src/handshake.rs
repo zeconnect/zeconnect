@@ -1,0 +1,351 @@
+//! Pairing handshake (docs/CONNECT.md §3–§4): KEM NKpsk0 over X-Wing.
+
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use crate::codec::{block, unblock};
+use crate::crypto::{
+    self, Entropy, FRAME_LEN, KEM_CT_LEN, KEM_PK_LEN, KemSecret, TAG_LEN, hkdf, hkdf_expand,
+    hkdf_extract, sha256,
+};
+use crate::messages::{AppHello, WalletHello};
+use crate::offer::{MAX_TTL_SECS, Offer, Route, commit_to};
+use crate::session::{Role, Session};
+use crate::{Error, Outgoing};
+
+pub const MSG1_BLOCK: usize = 1744;
+pub const MSG2_BLOCK: usize = 2944;
+pub const MSG0_PT: usize = FRAME_LEN - TAG_LEN;
+
+const _: () = assert!(KEM_CT_LEN + KEM_PK_LEN + MSG1_BLOCK + TAG_LEN == FRAME_LEN);
+const _: () = assert!(KEM_CT_LEN + TAG_LEN + MSG2_BLOCK + TAG_LEN == FRAME_LEN);
+
+pub fn handshake_id(psk: &[u8; 32], i: u8) -> [u8; 16] {
+    let prk = Zeroizing::new(hkdf_extract(b"zeconnect/v1/mailbox", psk));
+    hkdf_expand(&prk, &[b'h', b's', i])
+}
+
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+struct Transcript {
+    h: [u8; 32],
+    ck: [u8; 32],
+    k: [u8; 32],
+    n: u64,
+}
+
+impl Transcript {
+    fn new(offer_bytes: &[u8], pk_a: &[u8], psk: &[u8; 32]) -> Self {
+        let h = sha256(&[b"zeconnect/v1/handshake"]);
+        let mut t = Transcript { h, ck: h, k: [0; 32], n: 0 };
+        t.mix_hash(offer_bytes);
+        t.mix_hash(pk_a);
+        t.mix_key(psk);
+        t
+    }
+    fn mix_hash(&mut self, x: &[u8]) {
+        self.h = sha256(&[&self.h, x]);
+    }
+    fn mix_key(&mut self, ikm: &[u8]) {
+        let out: Zeroizing<[u8; 64]> = Zeroizing::new(hkdf(&self.ck, ikm, b""));
+        self.ck.copy_from_slice(&out[..32]);
+        self.k.copy_from_slice(&out[32..]);
+        self.n = 0;
+    }
+    fn seal(&mut self, pt: &[u8]) -> Vec<u8> {
+        let c = crypto::seal(&self.k, self.n, &self.h, pt);
+        self.n += 1;
+        self.mix_hash(&c);
+        c
+    }
+    fn open(&mut self, c: &[u8]) -> Result<Vec<u8>, Error> {
+        let pt = crypto::open(&self.k, self.n, &self.h, c)?;
+        self.n += 1;
+        self.mix_hash(c);
+        Ok(pt)
+    }
+    /// (root, sas, code key) (§4.4)
+    fn split(&self) -> ([u8; 32], [u8; 32], [u8; 32]) {
+        let out: Zeroizing<[u8; 96]> = Zeroizing::new(hkdf(&self.ck, b"", b"zeconnect/v1/split"));
+        (out[..32].try_into().unwrap(), out[32..64].try_into().unwrap(), out[64..].try_into().unwrap())
+    }
+}
+
+/// Six-digit confirmation code (§4.4).
+pub fn confirmation_code(sas: &[u8; 32]) -> String {
+    let v = u32::from_be_bytes(sas[..4].try_into().unwrap()) % 1_000_000;
+    format!("{v:06}")
+}
+
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_msg0_key(psk: &[u8; 32]) -> [u8; 32] {
+    msg0_key(psk)
+}
+
+pub(crate) fn msg0_key(psk: &[u8; 32]) -> [u8; 32] {
+    hkdf(b"zeconnect/v1/msg0", psk, b"")
+}
+
+/// A completed pairing.
+pub struct Paired<H> {
+    pub session: Session,
+    pub peer_hello: H,
+    pub confirmation_code: String,
+}
+
+// ---------------------------------------------------------------- app side
+
+pub struct AppPairing {
+    offer: Offer,
+    offer_bytes: Zeroizing<Vec<u8>>,
+    sk_a: Option<KemSecret>,
+    pk_a: [u8; KEM_PK_LEN],
+    app_hello: AppHello,
+}
+
+impl AppPairing {
+    /// Creates an offer valid for `ttl_secs` (1..=300) and message 0.
+    pub fn new(
+        route: &Route,
+        app_hello: AppHello,
+        now: u64,
+        ttl_secs: u64,
+        rng: &mut dyn Entropy,
+    ) -> Result<(Self, Outgoing), Error> {
+        if ttl_secs == 0 || ttl_secs > MAX_TTL_SECS {
+            return Err(Error::State("offer lifetime must be 1..=300 s"));
+        }
+        app_hello.encode()?;
+        let mut psk = [0u8; 32];
+        rng.fill(&mut psk);
+        let (sk_a, pk_a) = crypto::kem_keygen(rng);
+        let offer = Offer {
+            psk,
+            commit: commit_to(&pk_a),
+            expiry: now.checked_add(ttl_secs).ok_or(Error::State("clock"))?,
+            relay: route.relay.clone(),
+            ohttp_relay: route.ohttp_relay.clone(),
+            keys_hash: route.keys_hash,
+            app_name: app_hello.app_name.clone(),
+        };
+        let offer_bytes = offer.encode()?;
+        let id0 = handshake_id(&psk, 0);
+        let mut pt = pk_a.to_vec();
+        pt.resize(MSG0_PT, 0);
+        let frame = crypto::seal(&msg0_key(&psk), 0, &id0, &pt);
+        psk.zeroize();
+        let me = AppPairing { offer, offer_bytes, sk_a: Some(sk_a), pk_a, app_hello };
+        Ok((me, Outgoing { id: id0, frame }))
+    }
+
+    pub fn offer_text(&self) -> Result<String, Error> {
+        self.offer.to_text()
+    }
+
+    pub fn expiry(&self) -> u64 {
+        self.offer.expiry
+    }
+
+    /// Mailbox id to poll for message 1.
+    pub fn msg1_id(&self) -> [u8; 16] {
+        handshake_id(&self.offer.psk, 1)
+    }
+
+    /// Accepts message 1; returns the session and message 2. A frame that
+    /// fails leaves the pairing usable; success consumes it.
+    pub fn on_msg1(
+        &mut self,
+        frame: &[u8],
+        now: u64,
+        rng: &mut dyn Entropy,
+    ) -> Result<(Paired<WalletHello>, Outgoing), Error> {
+        self.on_msg1_inner(frame, now, rng, None)
+    }
+
+    /// [`AppPairing::on_msg1`] sealing `block2` in place of the blocked
+    /// AppHello: the wallet's message 2 parser then reads arbitrary bytes.
+    #[cfg(feature = "fuzzing")]
+    pub fn fuzz_on_msg1(
+        &mut self,
+        frame: &[u8],
+        now: u64,
+        rng: &mut dyn Entropy,
+        block2: &[u8; MSG2_BLOCK],
+    ) -> Result<(Paired<WalletHello>, Outgoing), Error> {
+        self.on_msg1_inner(frame, now, rng, Some(block2))
+    }
+
+    fn on_msg1_inner(
+        &mut self,
+        frame: &[u8],
+        now: u64,
+        rng: &mut dyn Entropy,
+        block2: Option<&[u8; MSG2_BLOCK]>,
+    ) -> Result<(Paired<WalletHello>, Outgoing), Error> {
+        let sk_a = self.sk_a.as_ref().ok_or(Error::State("offer already used"))?;
+        if now > self.offer.expiry {
+            return Err(Error::Expired);
+        }
+        if frame.len() != FRAME_LEN {
+            return Err(Error::Malformed("frame length"));
+        }
+        let (ct1, c1) = frame.split_at(KEM_CT_LEN);
+        let mut t = Transcript::new(&self.offer_bytes, &self.pk_a, &self.offer.psk);
+        t.mix_hash(ct1);
+        let ss1 = crypto::kem_decaps(sk_a, ct1)?;
+        t.mix_key(&*ss1);
+        let pt = t.open(c1)?;
+        let (pk_e, blk) = pt.split_at(KEM_PK_LEN);
+        crypto::kem_check_public(pk_e)?;
+        let wallet_hello = WalletHello::decode(unblock(blk)?)?;
+
+        let (ss2, ct2) = crypto::kem_encaps(pk_e, rng)?;
+        let mut frame2 = t.seal(&ct2);
+        t.mix_key(&*ss2);
+        let blk2 = match block2 {
+            Some(b) => b.to_vec(),
+            None => block(MSG2_BLOCK, &self.app_hello.encode()?)?,
+        };
+        frame2.extend_from_slice(&t.seal(&blk2));
+        debug_assert_eq!(frame2.len(), FRAME_LEN);
+        let (root, sas, code_key) = t.split();
+
+        self.sk_a = None; // consumed; KemSecret zeroizes on drop
+        let id2 = handshake_id(&self.offer.psk, 2);
+        let session = Session::new(Role::App, root, code_key, wallet_hello.clone(), self.app_hello.clone());
+        Ok((
+            Paired { session, peer_hello: wallet_hello, confirmation_code: confirmation_code(&sas) },
+            Outgoing { id: id2, frame: frame2 },
+        ))
+    }
+}
+
+// ------------------------------------------------------------- wallet side
+
+enum WalletState {
+    AwaitMsg0,
+    AwaitMsg2 { t: Transcript, sk_e: KemSecret },
+    Done,
+}
+
+pub struct WalletPairing {
+    offer: Offer,
+    offer_bytes: Zeroizing<Vec<u8>>,
+    wallet_hello: WalletHello,
+    state: WalletState,
+}
+
+impl WalletPairing {
+    pub fn from_offer_text(text: &str, now: u64, wallet_hello: WalletHello) -> Result<Self, Error> {
+        let (offer, offer_bytes) = Offer::from_text(text)?;
+        if now > offer.expiry {
+            return Err(Error::Expired);
+        }
+        wallet_hello.encode()?;
+        Ok(WalletPairing { offer, offer_bytes, wallet_hello, state: WalletState::AwaitMsg0 })
+    }
+
+    /// Display name from the offer; not authenticated.
+    pub fn app_name(&self) -> &str {
+        &self.offer.app_name
+    }
+    /// Where to reach the mailbox, from the offer.
+    pub fn route(&self) -> Route {
+        self.offer.route()
+    }
+    pub fn msg0_id(&self) -> [u8; 16] {
+        handshake_id(&self.offer.psk, 0)
+    }
+    pub fn msg2_id(&self) -> [u8; 16] {
+        handshake_id(&self.offer.psk, 2)
+    }
+
+    /// Checks A's key against the offer; returns message 1. Refused after
+    /// the offer's expiry at `now` (unix seconds, §2).
+    pub fn on_msg0(&mut self, frame: &[u8], now: u64, rng: &mut dyn Entropy) -> Result<Outgoing, Error> {
+        self.on_msg0_inner(frame, now, rng, None)
+    }
+
+    /// [`WalletPairing::on_msg0`] sealing `pt1` in place of `pkE` and the
+    /// blocked WalletHello: the app's message 1 parser then reads arbitrary
+    /// bytes.
+    #[cfg(feature = "fuzzing")]
+    pub fn fuzz_on_msg0(
+        &mut self,
+        frame: &[u8],
+        now: u64,
+        rng: &mut dyn Entropy,
+        pt1: &[u8; KEM_PK_LEN + MSG1_BLOCK],
+    ) -> Result<Outgoing, Error> {
+        self.on_msg0_inner(frame, now, rng, Some(pt1))
+    }
+
+    fn on_msg0_inner(
+        &mut self,
+        frame: &[u8],
+        now: u64,
+        rng: &mut dyn Entropy,
+        pt1_override: Option<&[u8; KEM_PK_LEN + MSG1_BLOCK]>,
+    ) -> Result<Outgoing, Error> {
+        if !matches!(self.state, WalletState::AwaitMsg0) {
+            return Err(Error::State("message 0 already processed"));
+        }
+        if now > self.offer.expiry {
+            return Err(Error::Expired);
+        }
+        if frame.len() != FRAME_LEN {
+            return Err(Error::Malformed("frame length"));
+        }
+        let psk = Zeroizing::new(self.offer.psk);
+        let pt = crypto::open(&msg0_key(&psk), 0, &handshake_id(&psk, 0), frame)?;
+        let (pk_a, pad) = pt.split_at(KEM_PK_LEN);
+        if pad.iter().any(|&b| b != 0) {
+            return Err(Error::Malformed("message 0 padding"));
+        }
+        if commit_to(pk_a) != self.offer.commit {
+            return Err(Error::CommitMismatch);
+        }
+        crypto::kem_check_public(pk_a)?;
+
+        let mut t = Transcript::new(&self.offer_bytes, pk_a, &psk);
+        let (ss1, ct1) = crypto::kem_encaps(pk_a, rng)?;
+        t.mix_hash(&ct1);
+        t.mix_key(&*ss1);
+        let (sk_e, pk_e) = crypto::kem_keygen(rng);
+        let pt1 = match pt1_override {
+            Some(p) => p.to_vec(),
+            None => {
+                let mut pt1 = pk_e.to_vec();
+                pt1.extend_from_slice(&block(MSG1_BLOCK, &self.wallet_hello.encode()?)?);
+                pt1
+            }
+        };
+        let mut frame1 = ct1.to_vec();
+        frame1.extend_from_slice(&t.seal(&pt1));
+        debug_assert_eq!(frame1.len(), FRAME_LEN);
+        self.state = WalletState::AwaitMsg2 { t, sk_e };
+        Ok(Outgoing { id: handshake_id(&psk, 1), frame: frame1 })
+    }
+
+    /// Accepts message 2. A frame that fails leaves the pairing waiting;
+    /// after the offer's expiry at `now` every frame is refused (§2).
+    pub fn on_msg2(&mut self, frame: &[u8], now: u64) -> Result<Paired<AppHello>, Error> {
+        let WalletState::AwaitMsg2 { t, sk_e } = &self.state else {
+            return Err(Error::State("not waiting for message 2"));
+        };
+        if now > self.offer.expiry {
+            return Err(Error::Expired);
+        }
+        if frame.len() != FRAME_LEN {
+            return Err(Error::Malformed("frame length"));
+        }
+        let mut t = t.clone();
+        let (c2a, c2b) = frame.split_at(KEM_CT_LEN + TAG_LEN);
+        let ct2 = t.open(c2a)?;
+        let ss2 = crypto::kem_decaps(sk_e, &ct2)?;
+        t.mix_key(&*ss2);
+        let app_hello = AppHello::decode(unblock(&t.open(c2b)?)?)?;
+        let (root, sas, code_key) = t.split();
+        self.state = WalletState::Done;
+        let session = Session::new(Role::Wallet, root, code_key, self.wallet_hello.clone(), app_hello.clone());
+        Ok(Paired { session, peer_hello: app_hello, confirmation_code: confirmation_code(&sas) })
+    }
+}

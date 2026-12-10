@@ -1,0 +1,327 @@
+//! The two binaries together: a mailbox client posts to zeconnect-ohttp-relay,
+//! which forwards to zeconnect-mailbox's gateway (docs/CONNECT.md §3.1).
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use zeconnect::ohttp::{GATEWAY_PATH, Op, encapsulate, keys_hash};
+
+mod support;
+
+struct Kill(Child);
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn wait_up(port: u16) {
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("port {port} never opened");
+}
+
+#[test]
+fn through_the_relay_and_a_persisted_key() {
+    let dir = std::env::temp_dir().join(format!("zc-relay-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let seed = dir.join("gateway.seed");
+    let _ = std::fs::remove_file(&seed);
+    let (mp, rp) = (free_port(), free_port());
+    let start_mailbox = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
+            .args([format!("127.0.0.1:{mp}"), "--seed-file".into(), seed.display().to_string()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        wait_up(mp);
+        (Kill(c), line.trim().strip_prefix("keys_hash ").unwrap().to_owned())
+    };
+    let (mailbox, printed) = start_mailbox();
+    let gateway = format!("http://127.0.0.1:{mp}{GATEWAY_PATH}");
+    let _relay = Kill(
+        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
+            .args([format!("127.0.0.1:{rp}"), gateway.clone()])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_up(rp);
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let keys = agent.get(&gateway).call().unwrap().body_mut().read_to_vec().unwrap();
+    let hash = keys_hash(&keys);
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, printed, "printed keys_hash is the served configuration's");
+    let relay = format!("http://127.0.0.1:{rp}/");
+    let call = |op, id: &[u8; 16], frame: &[u8]| {
+        let (req, key) = encapsulate(&keys, &hash, op, id, frame).unwrap();
+        let mut r = agent.post(&relay).header("Content-Type", "message/ohttp-req").send(&req[..]).unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(r.headers().get("content-type").unwrap(), "message/ohttp-res");
+        key.open_mailbox(&r.body_mut().read_to_vec().unwrap()).unwrap()
+    };
+    let id = [0x44u8; 16];
+    assert_eq!(call(Op::Put, &id, &vec![1u8; 4096]).0, 201);
+    assert_eq!(call(Op::Get, &id, &[]), (200, vec![1u8; 4096]));
+    // one byte past an encapsulated request is refused, by the relay's read
+    // and by the gateway's, not cut back to a request that opens
+    let (mut long, _) = encapsulate(&keys, &hash, Op::Get, &id, &[]).unwrap();
+    long.push(0);
+    for url in [&relay, &gateway] {
+        let r = agent.post(url).header("Content-Type", "message/ohttp-req").send(&long[..]).unwrap();
+        assert_eq!(r.status().as_u16(), 400, "{url}");
+        assert_eq!(r.headers().get("content-type").unwrap(), "text/plain", "{url}");
+    }
+    // a request of the right length under no known key: the gateway's problem
+    // document comes back through the relay with its type
+    let zeros = vec![0u8; zeconnect::ohttp::ENC_REQUEST_LEN];
+    let r = agent.post(&relay).header("Content-Type", "message/ohttp-req").send(&zeros[..]).unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+    assert_eq!(r.headers().get("content-type").unwrap(), "application/problem+json");
+    // an empty body is the relay's own refusal, never forwarded
+    assert_eq!(agent.post(&relay).send(&b""[..]).unwrap().status().as_u16(), 400);
+    // the relay refuses other paths and methods
+    assert_eq!(agent.get(&relay).call().unwrap().status().as_u16(), 404);
+    assert_eq!(agent.post(&format!("{relay}x")).send(&b"a"[..]).unwrap().status().as_u16(), 404);
+    // seed file: 32 bytes, mode 0600; a restart serves the same key
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(&seed).unwrap();
+    assert_eq!((meta.len(), meta.permissions().mode() & 0o777), (32, 0o600));
+    drop(mailbox);
+    let (_mailbox, printed2) = start_mailbox();
+    assert_eq!(printed2, printed);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn exit_with_seed(seed: &std::path::Path) -> (Option<i32>, String) {
+    exit_with(&[&format!("127.0.0.1:{}", free_port()), "--seed-file", &seed.display().to_string()])
+}
+
+#[test]
+fn a_seed_file_of_another_length_is_refused() {
+    let dir = std::env::temp_dir().join(format!("zc-seed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in [0usize, 5, 31, 33] {
+        let p = dir.join(format!("s{n}"));
+        std::fs::write(&p, vec![1u8; n]).unwrap();
+        let (code, err) = exit_with_seed(&p);
+        assert_eq!(code, Some(2), "{n} bytes");
+        assert!(err.contains("exactly 32 bytes"), "{err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_seed_file_that_cannot_be_created_is_refused() {
+    let p = std::env::temp_dir().join(format!("zc-no-such-dir-{}", std::process::id())).join("seed");
+    let (code, err) = exit_with_seed(&p);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("cannot create"), "{err}");
+}
+
+/// Runs the mailbox with `args` and returns its exit code and stderr; one
+/// still running after 10 s is killed and reads as no exit code.
+fn exit_with(args: &[&str]) -> (Option<i32>, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if let Some(status) = c.try_wait().unwrap() {
+            let mut err = String::new();
+            std::io::Read::read_to_string(&mut c.stderr.take().unwrap(), &mut err).unwrap();
+            return (status.code(), err);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = c.kill();
+    let _ = c.wait();
+    (None, "still running".to_owned())
+}
+
+#[test]
+fn retention_must_be_seconds_above_zero() {
+    let addr = format!("127.0.0.1:{}", free_port());
+    for bad in ["0", "-1", "x", ""] {
+        let (code, err) = exit_with(&[&addr, "--retention-secs", bad]);
+        assert_eq!(code, Some(2), "{bad:?}");
+        assert!(err.contains("--retention-secs needs"), "{bad:?}: {err}");
+    }
+}
+
+/// Starts the mailbox with `args` after its address and returns it with the
+/// key configuration it serves.
+fn started(args: &[&str]) -> (Kill, Vec<u8>) {
+    let (k, keys, _) = started_on(args);
+    (k, keys)
+}
+
+/// [`started`], with the port it listens on.
+fn started_on(args: &[&str]) -> (Kill, Vec<u8>, u16) {
+    let port = free_port();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
+        .arg(format!("127.0.0.1:{port}"))
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    wait_up(port);
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let keys =
+        agent.get(&format!("http://127.0.0.1:{port}{GATEWAY_PATH}")).call().unwrap().body_mut().read_to_vec().unwrap();
+    (Kill(c), keys, port)
+}
+
+#[test]
+fn max_frames_and_a_store_file_are_used() {
+    let dir = std::env::temp_dir().join(format!("zc-storefile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("frames");
+    let p = path.display().to_string();
+    let (_m, _, port) = started_on(&["--max-frames", "1", "--store-file", &p]);
+    let c = support::Client::new(&format!("http://127.0.0.1:{port}"));
+    let frame = vec![7u8; zeconnect_mailbox::FRAME_LEN];
+    assert_eq!(c.call(Op::Put, &[1; 16], &frame).0, 201);
+    assert_eq!(c.call(Op::Put, &[2; 16], &frame).0, 503, "one past --max-frames");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), zeconnect_mailbox::SLOT_LEN as u64);
+    assert_eq!(c.call(Op::Get, &[1; 16], &[]), (200, frame));
+    // without --store-file nothing is written there, and the default holds more than one
+    drop(_m);
+    std::fs::remove_file(&path).unwrap();
+    let (_m2, _, port2) = started_on(&[]);
+    let c2 = support::Client::new(&format!("http://127.0.0.1:{port2}"));
+    for i in 0..3u8 {
+        assert_eq!(c2.call(Op::Put, &[i; 16], &vec![i; zeconnect_mailbox::FRAME_LEN]).0, 201);
+    }
+    assert!(!path.exists());
+    // --max-frames holds in memory too
+    let (_m3, _, port3) = started_on(&["--max-frames", "2"]);
+    let c3 = support::Client::new(&format!("http://127.0.0.1:{port3}"));
+    let statuses: Vec<u16> = (0..3u8).map(|i| c3.call(Op::Put, &[i; 16], &vec![i; zeconnect_mailbox::FRAME_LEN]).0).collect();
+    assert_eq!(statuses, [201, 201, 503]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn max_frames_must_fit_a_slot_number_and_the_store_file_must_open() {
+    let addr = format!("127.0.0.1:{}", free_port());
+    for bad in ["0", "-1", "x", "", "4294967296"] {
+        let (code, err) = exit_with(&[&addr, "--max-frames", bad]);
+        assert_eq!(code, Some(2), "{bad:?}");
+        assert!(err.contains("--max-frames needs 1..=4294967295"), "{bad:?}: {err}");
+    }
+    let (_m, _, _) = started_on(&["--max-frames", "4294967295"]);
+    let missing = std::env::temp_dir().join(format!("zc-no-dir-{}", std::process::id())).join("frames");
+    let (code, err) = exit_with(&[&addr, "--store-file", &missing.display().to_string()]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("cannot open"), "{err}");
+    let (code, err) = exit_with(&[&addr, "--store-file"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--store-file needs a path"), "{err}");
+}
+
+#[test]
+fn a_retention_of_one_second_starts() {
+    let (_m, keys) = started(&["--retention-secs", "1"]);
+    assert!(!keys.is_empty());
+}
+
+#[test]
+fn the_key_id_given_is_the_configuration_served() {
+    // application/ohttp-keys: a 2-byte length, then the configuration,
+    // which begins with its key id (RFC 9458 §3; core/src/ohttp.rs from_seed).
+    assert_eq!(started(&["--key-id", "7"]).1[2], 7);
+    assert_eq!(started(&[]).1[2], 1, "the default key id");
+    let (code, err) = exit_with(&[&format!("127.0.0.1:{}", free_port()), "--key-id", "256"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--key-id needs"), "{err}");
+}
+
+#[test]
+fn a_seed_path_that_cannot_be_read_is_refused_not_overwritten() {
+    let dir = std::env::temp_dir().join(format!("zc-seed-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (code, err) = exit_with_seed(&dir);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("cannot read"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A gateway stand-in that answers each POST with the request's own
+/// Content-Type (none when the request had none), so the relay's mapping of
+/// the gateway's answer type is seen whole.
+fn echo_type_gateway() -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap() == 1 {
+                head.push(b[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            let field = |name: &str| head.lines().find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_owned()));
+            let n: usize = field("content-length:").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let mut body = vec![0u8; n];
+            s.read_exact(&mut body).unwrap();
+            let ct = field("content-type:").filter(|v| !v.is_empty()).map(|v| format!("Content-Type: {v}\r\n")).unwrap_or_default();
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\n{ct}Content-Length: 2\r\nConnection: close\r\n\r\nok").as_bytes());
+        }
+    });
+    port
+}
+
+#[test]
+fn the_relay_answers_with_the_gateway_type_or_octet_stream() {
+    let gp = echo_type_gateway();
+    let rp = free_port();
+    let _relay = Kill(
+        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
+            .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_up(rp);
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let relay = format!("http://127.0.0.1:{rp}/");
+    for (sent, answered) in [
+        ("message/ohttp-res", "message/ohttp-res"),
+        ("Message/OHTTP-Res; charset=binary", "message/ohttp-res"),
+        ("application/problem+json", "application/problem+json"),
+        ("text/plain", "text/plain"),
+        ("text/plain;charset=utf-8", "text/plain"),
+        ("application/ohttp-keys", "application/octet-stream"),
+        ("text/html", "application/octet-stream"),
+        ("message/ohttp-resx", "application/octet-stream"),
+    ] {
+        let mut r = agent.post(&relay).header("Content-Type", sent).send(&b"a"[..]).unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{sent}");
+        assert_eq!(r.headers().get("content-type").unwrap(), answered, "{sent}");
+        assert_eq!(r.body_mut().read_to_vec().unwrap(), b"ok", "{sent}");
+    }
+    // a gateway answer with no type is text/plain
+    let r = agent.post(&relay).send(&b"a"[..]).unwrap();
+    assert_eq!(r.headers().get("content-type").unwrap(), "text/plain");
+}

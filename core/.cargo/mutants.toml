@@ -1,0 +1,26 @@
+# cargo-mutants: mutants left out, each with the reason no test can tell it
+# from the original. A line-anchored entry stops matching when its line
+# moves, and the mutant is then tested again.
+exclude_re = [
+    # fuzz_* entry points exist only under the `fuzzing` feature, for
+    # core/fuzz; the ffi crate never enables it.
+    "fuzz_",
+    # the length of the fuzz override's array type; the product passes None.
+    "src/handshake.rs:286:47: replace \\+ with \\* in WalletPairing::on_msg0_inner",
+    # 1 << 0 and 1 >> 0 are both 1.
+    "src/messages.rs:6:40: replace << with >>",
+    # | and ^ agree on disjoint bits: the capability flags, and the three
+    # shifted bytes of the request code.
+    "src/messages.rs:15:(45|56|70|89): replace \\| with \\^",
+    "src/session.rs:175:(38|63): replace \\| with \\^ in request_code",
+    # check_txids, called after it, refuses the same counts with the same error.
+    "src/messages.rs:396:19: replace \\|\\| with && in TxStatusQuery::decode",
+    # cfg!(feature = \"dev-relay\") is already false in a build without it.
+    "src/offer.rs:65:17: replace match guard cfg!\\(feature = \"dev-relay\"\\) with false in check_relay",
+    # check_request refuses several payments to a wallet without the
+    # capability with the same error.
+    "src/payment.rs:199:20: replace > with < in build_request",
+    # with a previous epoch, its send chain is present exactly when a sent
+    # accept is (advance_epoch; enforced by from_bytes).
+    "src/session.rs:834:38: replace match guard prev.send.is_some\\(\\) with true in Session::revoke",
+]

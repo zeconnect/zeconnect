@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Runs the ProVerif model and two controls; exits non-zero on any unexpected result.
+#   connect.pv          every query true except the six reachability controls
+#   offer channel public  secrecy and authentication fail
+#   wallet ephemeral leaked after the session  pre-rekey secrets fail, the rekeyed secret holds
+#   accept copy with a fresh ciphertext  the rekeyed roots no longer agree
+#   wallet state leaked after the switch  what §5.3 keeps (new root, the old
+#       epoch's receive chain past the frames read, the request code key):
+#       old-epoch traffic stays secret; the rekeyed secret and the code do not
+#   wallet state leaked with the old root  old-epoch traffic is exposed
+set -u
+cd "$(dirname "$0")"
+PV=${PROVERIF:-proverif}
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail=0
+
+sed 's/^free oob: channel \[private\]\./free oob: channel./' connect.pv > "$tmp/offer_public.pv"
+sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, skE))./' connect.pv > "$tmp/leak_ske.pv"
+sed 's/^\(  out(c, aenc(kdf2(kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), l_msg), t_rekey_accept, \)kemct(pkR, rR)));$/  new rR2: bitstring;\
+\1kemct(pkR, rR2)));/' connect.pv > "$tmp/fresh_copy.pv"
+sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, root2, kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), kdf3(ck2, l_split)))./' connect.pv > "$tmp/leak_state.pv"
+sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, root2, kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), kdf3(ck2, l_split), root))./' connect.pv > "$tmp/leak_old_root.pv"
+for f in "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/leak_state.pv" "$tmp/leak_old_root.pv"; do
+  cmp -s connect.pv "$f" && { echo "control $(basename "$f"): edit did not apply"; fail=1; }
+done
+
+expect() { # file query-substring expected(true|false)
+  local got
+  got=$(grep -F "RESULT" "$1.out" | grep -F -- "$2" | head -1 | sed -E 's/.* is (true|false)\.$/\1/')
+  if [ "$got" = "$3" ]; then echo "ok   $(basename "$1") :: $2 = $3"
+  else echo "FAIL $(basename "$1") :: $2 expected $3 got '${got:-missing}'"; fail=1; fi
+}
+
+for f in connect.pv "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/leak_state.pv" "$tmp/leak_old_root.pv"; do
+  "$PV" "$f" > "$f.out" 2>&1 || { echo "proverif failed on $f"; tail -5 "$f.out"; fail=1; }
+done
+
+M=connect.pv
+expect $M "attacker_p1(secret_req[])" true
+expect $M "attacker_p1(secret_res[])" true
+expect $M "attacker_p1(secret_rk[])" true
+expect $M "attacker_p1(secret_ans[])" true
+expect $M "attacker_p1(secret_code[])" true
+expect $M "inj-event(WAccepted(o,r)) ==> inj-event(AAccepted(o,r))" true
+expect $M "inj-event(AGotMsg1(o,r)) ==> inj-event(WSentMsg1(o,r))" true
+expect $M "inj-event(WGotReq(r,m)) ==> inj-event(ASentReq(r,m))" true
+expect $M "inj-event(AGotRes(r,m)) ==> inj-event(WSentRes(r,m))" true
+expect $M "inj-event(WGotQuery(r,q,x)) ==> inj-event(ASentQuery(r,q,x))" true
+expect $M "inj-event(AGotAns(r,q,a)) ==> inj-event(WSentAns(r,q,a))" true
+expect $M "event(WRekeyed(r,r2_1)) ==> event(ARekeyed(r,r2_1))" true
+expect $M "event(WCode(r,x,k)) ==> event(ACode(r,x,k))" true
+expect $M "not event(AGotRes(r,m))" false
+expect $M "not event(AGotAns(r,q,a))" false
+expect $M "not event(WRekeyed(r,r2_1))" false
+expect $M "not event(WCode(r,x,k))" false
+expect $M "not event(AReadCopy(false))" false
+expect $M "not event(WReadCopy(false))" false
+
+O="$tmp/offer_public.pv"
+expect "$O" "attacker_p1(secret_req[])" false
+expect "$O" "inj-event(WAccepted(o,r)) ==> inj-event(AAccepted(o,r))" false
+expect "$O" "inj-event(AGotMsg1(o,r)) ==> inj-event(WSentMsg1(o,r))" false
+expect "$O" "attacker_p1(secret_ans[])" false
+expect "$O" "inj-event(AGotAns(r,q,a)) ==> inj-event(WSentAns(r,q,a))" false
+expect "$O" "attacker_p1(secret_code[])" false
+
+L="$tmp/leak_ske.pv"
+expect "$L" "attacker_p1(secret_req[])" false
+expect "$L" "attacker_p1(secret_ans[])" false
+expect "$L" "attacker_p1(secret_code[])" false
+expect "$L" "attacker_p1(secret_rk[])" true
+
+F="$tmp/fresh_copy.pv"
+expect "$F" "event(WRekeyed(r,r2_1)) ==> event(ARekeyed(r,r2_1))" false
+expect "$F" "not event(WReadCopy(false))" false
+
+S="$tmp/leak_state.pv"
+expect "$S" "attacker_p1(secret_req[])" true
+expect "$S" "attacker_p1(secret_res[])" true
+expect "$S" "attacker_p1(secret_ans[])" true
+expect "$S" "attacker_p1(secret_rk[])" false
+expect "$S" "attacker_p1(secret_code[])" false
+
+R="$tmp/leak_old_root.pv"
+expect "$R" "attacker_p1(secret_req[])" false
+expect "$R" "attacker_p1(secret_res[])" false
+expect "$R" "attacker_p1(secret_ans[])" false
+
+# ohttp.pv (§3.1) and three controls:
+#   offer channel public        keys_hash no longer pins the gateway: secrecy fails
+#   keys_hash not checked       the client seals to any key: secrecy fails
+#   response key without ss     anyone can answer: response authentication fails
+cp ohttp.pv "$tmp/ohttp.pv"
+sed 's/^free oob: channel \[private\]\./free oob: channel./' ohttp.pv > "$tmp/ohttp_offer_public.pv"
+sed 's/if H((l_keys, keys)) = kh(\*CHECK\*) then/if true then/' ohttp.pv > "$tmp/ohttp_no_check.pv"
+sed 's/kdf1(kdf2(ss, l_res), (enc, rn))/kdf1(l_res, (enc, rn))/g' ohttp.pv > "$tmp/ohttp_res_unbound.pv"
+for f in "$tmp/ohttp_offer_public.pv" "$tmp/ohttp_no_check.pv" "$tmp/ohttp_res_unbound.pv"; do
+  cmp -s ohttp.pv "$f" && { echo "control $(basename "$f"): edit did not apply"; fail=1; }
+done
+for f in "$tmp/ohttp.pv" "$tmp/ohttp_offer_public.pv" "$tmp/ohttp_no_check.pv" "$tmp/ohttp_res_unbound.pv"; do
+  "$PV" "$f" > "$f.out" 2>&1 || { echo "proverif failed on $f"; tail -5 "$f.out"; fail=1; }
+done
+O="$tmp/ohttp.pv"
+expect "$O" "not attacker(secret_req[])" true
+expect "$O" "not attacker(answer(secret_req[]))" true
+expect "$O" "inj-event(CAccepted(n_2)) ==> inj-event(GAnswered(n_2))" true
+expect "$O" "event(GGot(n_2)) ==> event(CSent(n_2))" false
+expect "$O" "not event(CAccepted(n_2))" false
+expect "$tmp/ohttp_offer_public.pv" "not attacker(secret_req[])" false
+expect "$tmp/ohttp_no_check.pv" "not attacker(secret_req[])" false
+expect "$tmp/ohttp_res_unbound.pv" "inj-event(CAccepted(n_2)) ==> inj-event(GAnswered(n_2))" false
+
+rm -f connect.pv.out
+[ $fail -eq 0 ] && echo "model: all expectations met" || echo "model: FAILED"
+exit $fail

@@ -1,0 +1,91 @@
+# cargo-deny policy for the core, ffi, mailbox and tls-front lockfiles:
+#   cargo deny --manifest-path <crate>/Cargo.toml --config deny.toml check
+# The fuzz crates (core/fuzz, mailbox/fuzz) are test tooling and not covered.
+
+[graph]
+all-features = true
+
+[advisories]
+# Vulnerabilities and yanked crates fail; unmaintained crates fail unless
+# ignored below with the path that pulls them in.
+yanked = "deny"
+unmaintained = "all"
+ignore = [
+    # proc-macro-error2 2.0.1: compile-time proc-macro helper of
+    # hax-lib-macros 0.3.7 <- hax-lib 0.3.7 <- core-models 0.0.7 <-
+    # libcrux-intrinsics 0.0.10, held by the pinned libcrux-kem =0.0.11.
+    # No code of it is in the built library; leaves with the libcrux pins.
+    { id = "RUSTSEC-2026-0173", reason = "build-time proc-macro under the pinned libcrux crates" },
+    # basic-toml 0.1.10: askama_derive 0.14.0 <- uniffi_bindgen 0.31.0
+    # (ffi only), which reads askama templates when generating bindings.
+    # Not linked into the app's library; leaves with a uniffi upgrade.
+    { id = "RUSTSEC-2026-0374", reason = "binding-generator dependency of the pinned uniffi 0.31.0" },
+]
+
+[licenses]
+# The project is MIT OR Apache-2.0. Allowed: permissive licences, which
+# keep that choice open, and MPL-2.0 (file-level copyleft) for uniffi, which the ffi crate
+# needs. No GPL, LGPL or AGPL licence is allowed as the only option.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+]
+# webpki-roots: Mozilla's root certificate list as data, which the relay
+# verifies an https gateway against.
+exceptions = [
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
+confidence-threshold = 0.93
+private = { ignore = true }
+
+[bans]
+# One version of every crate, the exceptions listed in `skip` with what
+# needs each extra version; none of them is a cryptographic primitive.
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+# Second implementations of a primitive libcrux already provides here
+# (X25519, ML-KEM/X-Wing, ChaCha20-Poly1305, HKDF/HMAC, SHA-2 for the
+# protocol): one implementation of each is what the KATs cover.
+deny = [
+    # ring is allowed only as rustls's provider: TLS between servers and in
+    # zeconnect-tls-front (mailbox, tls-front), never under the protocol.
+    { crate = "ring", wrappers = ["rustls", "rustls-webpki"], reason = "second implementation of primitives libcrux provides" },
+    { crate = "openssl", reason = "second implementation of primitives libcrux provides" },
+    { crate = "openssl-sys", reason = "second implementation of primitives libcrux provides" },
+    { crate = "x25519-dalek", reason = "second X25519 implementation" },
+    { crate = "curve25519-dalek", reason = "second X25519 implementation" },
+    { crate = "ml-kem", reason = "second ML-KEM implementation" },
+    { crate = "x-wing", reason = "second X-Wing implementation" },
+    { crate = "pqcrypto-mlkem", reason = "second ML-KEM implementation" },
+    { crate = "pqcrypto-kyber", reason = "second ML-KEM implementation" },
+    { crate = "chacha20poly1305", reason = "second ChaCha20-Poly1305 implementation" },
+    { crate = "hkdf", reason = "second HKDF implementation" },
+    { crate = "hmac", reason = "second HMAC implementation" },
+]
+skip = [
+    { crate = "base64@0.22.1", reason = "zip321 0.10.0; the core uses 0.23.1 for the offer text" },
+    { crate = "getrandom@0.2.17", reason = "ring 0.17.14 (rustls provider, mailbox and tls-front only); rand uses 0.4" },
+    { crate = "windows-sys@0.52.0", reason = "ring 0.17.14 on Windows targets (tls-front); tokio uses 0.61" },
+    { crate = "cpufeatures@0.2.17", reason = "CPU feature detection for sha2 0.10.9 <- bs58 <- zcash_address; chacha20 0.10.2 (rand) uses 0.3.1" },
+    { crate = "hax-lib@0.3.7", reason = "verification annotations: core-models 0.0.7 <- libcrux-intrinsics 0.0.10 next to 0.4.2; no runtime code" },
+    { crate = "hax-lib-macros@0.3.7", reason = "as hax-lib 0.3.7" },
+    { crate = "hax-lib-macros-types@0.3.7", reason = "as hax-lib 0.3.7" },
+    { crate = "syn@3.0.10", reason = "bindgen 0.73.2, a build dependency; proc-macros use 2.0.119" },
+    { crate = "winnow@0.7.15", reason = "toml 0.9.12 under uniffi_bindgen (ffi binding generator); toml_parser uses 1.0.5" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

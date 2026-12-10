@@ -1,0 +1,34 @@
+# Installed by the zeconnect deploy kit (mailbox/deploy); uninstall.sh removes it.
+[Unit]
+Description=zeconnect certificate for @HOST@ (lego, DNS-01 through Cloudflare)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=zeconnect
+Group=zeconnect
+UMask=0077
+# The token file holds one Cloudflare API token with Zone:DNS:Edit and
+# Zone:Zone:Read on the one zone; lego reads *_FILE variables from files.
+Environment=CF_DNS_API_TOKEN_FILE=/opt/zeconnect/cloudflare.token
+Environment=CF_ZONE_API_TOKEN_FILE=/opt/zeconnect/cloudflare.token
+# `run` obtains the certificate, or renews it when due; the deploy hook
+# copies a new pair into /opt/zeconnect/var/tls, where the front reloads it.
+ExecStart=/opt/zeconnect/bin/lego run --accept-tos --dns cloudflare --domains @HOST@ --path /opt/zeconnect/var/lego --deploy-hook /opt/zeconnect/bin/zeconnect-cert-deploy --log.format text
+TimeoutStartSec=15min
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=100
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/zeconnect/var
+# Each unit sees only its own secrets: the token only in zeconnect-cert, the gateway seed only in zeconnect-mailbox.
+InaccessiblePaths=-/opt/zeconnect/var/gateway.seed
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true

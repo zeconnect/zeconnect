@@ -1,0 +1,230 @@
+(* zeconnect v1 — pairing, handshake, one request/result with its request
+   code, one status query/answer, one rekey whose offer is sent twice and
+   whose accept is sent twice (the §5.3 re-sends: the second accept is the
+   same ctR sealed under the next key of the old epoch). Mirrors docs/CONNECT.md §2–§6.4. The §6.4 and
+   §6.5 queries share one shape (A→W query naming a query id, W→A answer
+   echoing it); one RequestStatus exchange stands for both. X-Wing is modelled as one IND-CCA KEM.
+   The offer channel (QR / OS intent) is the private channel oob;
+   the mailbox is the public channel c. *)
+
+free c: channel.
+free oob: channel [private].
+
+type skey.
+
+(* KEM *)
+fun pk(skey): bitstring.
+fun kemct(bitstring, bitstring): bitstring.            (* kemct(pk, coins) *)
+fun kemss(bitstring, bitstring): bitstring.            (* kemss(pk, coins) *)
+fun decaps(skey, bitstring): bitstring
+  reduc forall sk: skey, r: bitstring; decaps(sk, kemct(pk(sk), r)) = kemss(pk(sk), r).
+
+(* hash, kdf, aead *)
+fun H(bitstring): bitstring.
+fun kdf1(bitstring, bitstring): bitstring.            (* first 32 bytes of HKDF(salt, ikm) *)
+fun kdf2(bitstring, bitstring): bitstring.            (* second 32 bytes *)
+fun kdf3(bitstring, bitstring): bitstring.            (* third *)
+fun kdf4(bitstring, bitstring): bitstring.            (* fourth *)
+fun aenc(bitstring, bitstring, bitstring): bitstring. (* aenc(key, ad, pt) *)
+(* pick(sel, a, b): the attacker chooses which copy of a re-sent offer A reads *)
+fun pick(bool, bitstring, bitstring): bitstring
+  reduc forall a: bitstring, b: bitstring; pick(true, a, b) = a
+  otherwise forall a: bitstring, b: bitstring; pick(false, a, b) = b.
+fun adec(bitstring, bitstring, bitstring): bitstring
+  reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+
+const l_commit, l_hs, l_msg0, l_split, l_epoch, l_msg, l_rekey, l_id0, l_id1, l_id2: bitstring.
+const l_code: bitstring.
+const empty, t_req, t_res, t_query, t_answer, t_rekey_offer, t_rekey_accept: bitstring.
+
+(* events *)
+event AOfferSent(bitstring).
+event WSentMsg1(bitstring, bitstring).               (* offer, ct1 *)
+event WAccepted(bitstring, bitstring).                 (* offer, root *)
+event AAccepted(bitstring, bitstring).
+event AGotMsg1(bitstring, bitstring).
+event ASentReq(bitstring, bitstring).                  (* root, request *)
+event WGotReq(bitstring, bitstring).
+event WSentRes(bitstring, bitstring).
+event AGotRes(bitstring, bitstring).
+event ASentQuery(bitstring, bitstring, bitstring).     (* root, query id, request asked about *)
+event WGotQuery(bitstring, bitstring, bitstring).
+event WSentAns(bitstring, bitstring, bitstring).       (* root, query id, answer *)
+event AGotAns(bitstring, bitstring, bitstring).
+event ACode(bitstring, bitstring, bitstring).          (* root, request id, request code *)
+event WCode(bitstring, bitstring, bitstring).
+event ARekeyed(bitstring, bitstring).                  (* old root, new root *)
+event AReadCopy(bool).                                 (* which copy of the offer A accepted *)
+event WRekeyed(bitstring, bitstring).
+event WReadCopy(bool).                                 (* which copy of the accept W took *)
+
+(* secrets checked *)
+free secret_req: bitstring [private].
+free secret_res: bitstring [private].
+free secret_rk: bitstring [private].   (* sent under the rekeyed root *)
+free secret_ans: bitstring [private].  (* the wallet's status answer *)
+free secret_code: bitstring [private]. (* sealed under the request code: secret iff the code is *)
+
+query attacker(secret_req).
+query attacker(secret_res).
+query attacker(secret_rk).
+query attacker(secret_ans).
+query attacker(secret_code).
+
+(* W accepts a root only if A derived the same root for the same offer *)
+query o: bitstring, r: bitstring; inj-event(WAccepted(o, r)) ==> inj-event(AAccepted(o, r)).
+(* A accepts message 1 only from the W that scanned the offer *)
+query o: bitstring, r: bitstring; event(AAccepted(o, r)) ==> event(AOfferSent(o)).
+query o: bitstring, r: bitstring; inj-event(AGotMsg1(o, r)) ==> inj-event(WSentMsg1(o, r)).
+(* request and result integrity *)
+query r: bitstring, m: bitstring; inj-event(WGotReq(r, m)) ==> inj-event(ASentReq(r, m)).
+query r: bitstring, m: bitstring; inj-event(AGotRes(r, m)) ==> inj-event(WSentRes(r, m)).
+(* a query reaches W as A sent it; an answer is accepted once, for the query it names *)
+query r: bitstring, q: bitstring, x: bitstring; inj-event(WGotQuery(r, q, x)) ==> inj-event(ASentQuery(r, q, x)).
+query r: bitstring, q: bitstring, a: bitstring; inj-event(AGotAns(r, q, a)) ==> inj-event(WSentAns(r, q, a)).
+(* the request code W shows for a request is the one A computed for the request it sent *)
+query r: bitstring, x: bitstring, k: bitstring; event(WCode(r, x, k)) ==> event(ACode(r, x, k)).
+(* rekeyed roots agree, whichever copy of the offer A accepted *)
+query r: bitstring, r2: bitstring; event(WRekeyed(r, r2)) ==> event(ARekeyed(r, r2)).
+(* positive controls: each must come back false (the end is reachable) *)
+query r: bitstring, m: bitstring; event(AGotRes(r, m)).
+query r: bitstring, q: bitstring, a: bitstring; event(AGotAns(r, q, a)).
+query r: bitstring, r2: bitstring; event(WRekeyed(r, r2)).
+query r: bitstring, x: bitstring, k: bitstring; event(WCode(r, x, k)).
+query event(AReadCopy(false)).
+query event(WReadCopy(false)).
+
+
+(* ---- App ---- *)
+let App(relay: bitstring, req: bitstring) =
+  new psk: bitstring;
+  new skA: skey;
+  let offer = (psk, H((l_commit, pk(skA))), relay) in
+  event AOfferSent(offer);
+  out(oob, offer);
+  (* message 0 *)
+  out(c, aenc(kdf1(l_msg0, psk), kdf1(l_id0, psk), pk(skA)));
+  (* message 1 *)
+  in(c, (ct1: bitstring, c1: bitstring));
+  let h0 = H((H(l_hs), offer, pk(skA))) in
+  let ck0 = kdf1(h0, psk) in
+  let h1 = H((h0, ct1)) in
+  let ss1 = decaps(skA, ct1) in
+  let ck1 = kdf1(ck0, ss1) in
+  let k1 = kdf2(ck0, ss1) in
+  let pkE = adec(k1, h1, c1) in
+  event AGotMsg1(offer, ct1);
+  let h2 = H((h1, c1)) in
+  (* message 2 *)
+  new r2: bitstring;
+  let ct2 = kemct(pkE, r2) in
+  let ss2 = kemss(pkE, r2) in
+  let c2a = aenc(k1, h2, ct2) in
+  let h3 = H((h2, c2a)) in
+  let ck2 = kdf1(ck1, ss2) in
+  let k2 = kdf2(ck1, ss2) in
+  let c2b = aenc(k2, h3, empty) in
+  let h4 = H((h3, c2b)) in
+  let root = kdf1(ck2, l_split) in
+  event AAccepted(offer, root);
+  out(c, (c2a, c2b));
+  (* session: one request A->W, one result W->A *)
+  let ckAW = kdf1(root, l_epoch) in
+  let ckWA = kdf2(root, l_epoch) in
+  let mkAW = kdf2(ckAW, l_msg) in
+  new rid: bitstring;
+  let code = kdf1(kdf3(ck2, l_split), (l_code, rid)) in
+  event ASentReq(root, req);
+  event ACode(root, rid, code);
+  out(c, rid);
+  out(c, aenc(mkAW, t_req, (rid, req)));
+  out(c, aenc(code, empty, secret_code));
+  in(c, cres: bitstring);
+  let mkWA = kdf2(ckWA, l_msg) in
+  let res = adec(mkWA, t_res, cres) in
+  event AGotRes(root, res);
+  (* status query A->W (second A->W key), answer W->A (second W->A key) *)
+  new qid: bitstring;
+  event ASentQuery(root, qid, req);
+  out(c, aenc(kdf2(kdf1(ckAW, l_msg), l_msg), t_query, (qid, req)));
+  in(c, cans: bitstring);
+  let (=qid, =req, ans: bitstring) = adec(kdf2(kdf1(ckWA, l_msg), l_msg), t_answer, cans) in
+  event AGotAns(root, qid, ans);
+  (* rekey: A accepts either copy of W's offer (third or fourth W->A key) *)
+  in(c, (sel: bool, crk: bitstring));
+  let kWA3 = kdf2(kdf1(kdf1(ckWA, l_msg), l_msg), l_msg) in
+  let kWA4 = kdf2(kdf1(kdf1(kdf1(ckWA, l_msg), l_msg), l_msg), l_msg) in
+  let pkR = adec(pick(sel, kWA3, kWA4), t_rekey_offer, crk) in
+  event AReadCopy(sel);
+  new rR: bitstring;
+  let ssR = kemss(pkR, rR) in
+  let root2 = kdf1(root, ssR) in
+  event ARekeyed(root, root2);
+  (* the accept, then the same ctR again under the next A->W key of the old
+     epoch: sent unconditionally here, a superset of §5.3's "only on a
+     re-sent offer of the accepted key" *)
+  out(c, aenc(kdf2(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), t_rekey_accept, kemct(pkR, rR)));
+  out(c, aenc(kdf2(kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), l_msg), t_rekey_accept, kemct(pkR, rR)));
+  out(c, aenc(kdf1(root2, l_epoch), t_req, secret_rk));
+  (* forward secrecy: long-term pairing secrets leak after the session *)
+  phase 1;
+  out(c, (psk, skA)).
+
+(* ---- Wallet ---- *)
+let Wallet(res: bitstring, ans: bitstring) =
+  in(oob, offer: bitstring);
+  let (psk: bitstring, commit: bitstring, relay: bitstring) = offer in
+  in(c, f0: bitstring);
+  let pkA = adec(kdf1(l_msg0, psk), kdf1(l_id0, psk), f0) in
+  if H((l_commit, pkA)) = commit then
+  let h0 = H((H(l_hs), offer, pkA)) in
+  let ck0 = kdf1(h0, psk) in
+  new r1: bitstring;
+  let ct1 = kemct(pkA, r1) in
+  let ss1 = kemss(pkA, r1) in
+  let h1 = H((h0, ct1)) in
+  let ck1 = kdf1(ck0, ss1) in
+  let k1 = kdf2(ck0, ss1) in
+  new skE: skey;
+  let c1 = aenc(k1, h1, pk(skE)) in
+  let h2 = H((h1, c1)) in
+  event WSentMsg1(offer, ct1);
+  out(c, (ct1, c1));
+  in(c, (c2a: bitstring, c2b: bitstring));
+  let ct2 = adec(k1, h2, c2a) in
+  let h3 = H((h2, c2a)) in
+  let ss2 = decaps(skE, ct2) in
+  let ck2 = kdf1(ck1, ss2) in
+  let k2 = kdf2(ck1, ss2) in
+  let hello = adec(k2, h3, c2b) in
+  let root = kdf1(ck2, l_split) in
+  event WAccepted(offer, root);
+  let ckAW = kdf1(root, l_epoch) in
+  let ckWA = kdf2(root, l_epoch) in
+  in(c, creq: bitstring);
+  let (rid: bitstring, req: bitstring) = adec(kdf2(ckAW, l_msg), t_req, creq) in
+  event WGotReq(root, req);
+  event WCode(root, rid, kdf1(kdf3(ck2, l_split), (l_code, rid)));
+  event WSentRes(root, res);
+  out(c, aenc(kdf2(ckWA, l_msg), t_res, res));
+  in(c, cq: bitstring);
+  let (qid: bitstring, asked: bitstring) = adec(kdf2(kdf1(ckAW, l_msg), l_msg), t_query, cq) in
+  event WGotQuery(root, qid, asked);
+  event WSentAns(root, qid, ans);
+  out(c, aenc(kdf2(kdf1(ckWA, l_msg), l_msg), t_answer, (qid, asked, ans)));
+  (* rekey: W offers, and sends the same key again in its next frame (§5.3) *)
+  new skR: skey;
+  out(c, aenc(kdf2(kdf1(kdf1(ckWA, l_msg), l_msg), l_msg), t_rekey_offer, pk(skR)));
+  out(c, aenc(kdf2(kdf1(kdf1(kdf1(ckWA, l_msg), l_msg), l_msg), l_msg), t_rekey_offer, pk(skR)));
+  in(c, (wsel: bool, crka: bitstring));
+  let kAW3 = kdf2(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg) in
+  let kAW4 = kdf2(kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), l_msg) in
+  let ctR = adec(pick(wsel, kAW3, kAW4), t_rekey_accept, crka) in
+  event WReadCopy(wsel);
+  let root2 = kdf1(root, decaps(skR, ctR)) in
+  event WRekeyed(root, root2);
+  phase 1;
+  out(c, psk)(*LEAK_SKE*).
+
+process
+  ( !App(empty, secret_req) ) | ( !Wallet(secret_res, secret_ans) )

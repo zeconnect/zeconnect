@@ -1,0 +1,10 @@
+# cargo-mutants: mutants left out, each with the reason no test can tell it
+# from the original. A line-anchored entry stops matching when its line
+# moves, and the mutant is then tested again.
+exclude_re = [
+    # The read bound is one encapsulated request and one byte more. With
+    # ENC_REQUEST_LEN * 1 a body one byte over is refused unread instead of
+    # read and refused by the gateway: the same 400 text/plain, empty.
+    "src/lib.rs:262:52: replace \\+ with \\*",
+    "src/bin/zeconnect-ohttp-relay.rs:39:81: replace \\+ with \\* in main",
+]

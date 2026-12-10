@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Differential lane: the Rust core and diff/connect_ref.py (an independent
+# implementation from docs/CONNECT.md) must agree on every byte.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+venv=${ZECONNECT_DIFF_VENV:-$root/diff/.venv}
+[ -x "$venv/bin/python" ] || python3 -m venv "$venv"
+"$venv/bin/pip" install -q -r "$root/diff/requirements.txt"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+n=${1:-64}
+(cd "$root/core" && cargo run -q --example gen_vectors -- "$n") > "$tmp/v.json"
+"$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/v.json" "$root/core/tests/vectors/xwing-draft06.json" \
+  "$root/core/tests/vectors/txid-order.json" "$root/core/tests/vectors/ua-revisions.json"
+"$venv/bin/python" -I "$root/diff/connect_ref.py" "$root/core/tests/vectors/connect-v1.json"
+# Oblivious HTTP (§3.1): Rust client and gateway against diff/ohttp_ref.py,
+# and the committed Python-made requests regenerate byte for byte.
+(cd "$root/core" && cargo run -q --example gen_ohttp_vectors -- "$n") > "$tmp/ohttp.json"
+"$venv/bin/python" -I "$root/diff/ohttp_ref.py" check "$tmp/ohttp.json"
+"$venv/bin/python" -I "$root/diff/ohttp_ref.py" make "$tmp/ohttp-python.json" 6 >/dev/null
+cmp "$tmp/ohttp-python.json" "$root/core/tests/vectors/ohttp-python.json"
+echo "ohttp python vectors: regenerate identically"
+python3 - "$tmp/ohttp.json" "$tmp/ohttp-bad.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); c = d["cases"][1]
+c["enc_response"] = c["enc_response"][:-2] + ("00" if c["enc_response"][-2:] != "00" else "01")
+json.dump(d, open(sys.argv[2], "w"))
+PY
+if out=$("$venv/bin/python" -I "$root/diff/ohttp_ref.py" check "$tmp/ohttp-bad.json" 2>&1); then
+  echo "control FAILED: altered ohttp response accepted"; exit 1
+fi
+case "$out" in
+  *"response bytes"*) echo "control: altered ohttp response refused" ;;
+  *) echo "control FAILED: refused for another reason: $out"; exit 1 ;;
+esac
+# control: one flipped byte in a frame must be caught
+python3 - "$tmp/v.json" "$tmp/bad.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); f = d["cases"][0]["outputs"]["frame1"]
+d["cases"][0]["outputs"]["frame1"] = f[:-2] + ("00" if f[-2:] != "00" else "01")
+json.dump(d, open(sys.argv[2], "w"))
+PY
+if "$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/bad.json" >/dev/null 2>&1; then
+  echo "control FAILED: corrupted vector accepted"; exit 1
+fi
+echo "control: corrupted vector refused"
+# control: §6.2 rule 7 — an Orchard payee to a wallet without nu63 must be refused
+python3 - "$tmp/v.json" "$tmp/nonu63.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+c = next(c for c in d["cases"] if c["inputs"]["caps"] & 2)
+c["inputs"]["caps"] &= ~2
+d["cases"] = [c]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+if out=$("$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/nonu63.json" 2>&1); then
+  echo "control FAILED: Orchard payee accepted without nu63"; exit 1
+fi
+case "$out" in
+  *OrchardNeedsNu63*) echo "control: Orchard payee without nu63 refused" ;;
+  *) echo "control FAILED: refused for another reason: $out"; exit 1 ;;
+esac
+# controls: §6.3 — each must be refused by the Python side for the reason named.
+# "body" edits reach the parser; field edits reach the builder.
+result_control() { # name python-edit expected-reason
+  python3 - "$tmp/v.json" "$tmp/res.json" "$2" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+def step(status):
+    for c in d["cases"]:
+        for s in c["session"]:
+            if s["type"] == 0x11 and s["status"] == status:
+                d["cases"] = [c]
+                return s
+def body_status(s, v):
+    s["body"] = s["body"][:32] + "%02x" % v + s["body"][34:]
+exec(sys.argv[3])
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  if out=$("$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/res.json" 2>&1); then
+    echo "control FAILED: $1 accepted"; exit 1
+  fi
+  case "$out" in
+    *"$3"*) echo "control: $1 refused" ;;
+    *) echo "control FAILED: $1 refused for another reason: $out"; exit 1 ;;
+  esac
+}
+result_control "result status 4 on the wire" 'body_status(step(3), 4)' UnknownStatus
+result_control "result status 255 on the wire" 'body_status(step(3), 255)' UnknownStatus
+result_control "result status 4 built" 's = step(3); s["status"] = 4' UnknownStatus
+result_control "declined with a txid" 's = step(1); s["txid"] = "ab" * 32' TxidWithoutTransaction
+result_control "not built with a txid on the wire" 'body_status(step(0), 2)' TxidWithoutTransaction
+result_control "broadcast with no txid" 's = step(0); s["txid"] = "00" * 32' BroadcastNeedsTxid
+
+# controls: §6.2 rule 8, §6.4, §6.5 — each refused by the Python side for the reason named.
+# `find(type, pred)` keeps only the case holding the first matching step and returns it;
+# `case()` is the case being searched, or the one kept.
+step_control() { # name python-edit expected-reason
+  python3 - "$tmp/v.json" "$tmp/q.json" "$2" <<'PY'
+import json, struct, sys
+d = json.load(open(sys.argv[1]))
+CUR = None
+def find(ty, pred=lambda s: True):
+    global CUR
+    for c in d["cases"]:
+        CUR = c
+        for s in c["session"]:
+            if s["type"] == ty and pred(s):
+                d["cases"] = [c]
+                return s
+    raise SystemExit("control found no step of type %#x" % ty)
+def case():
+    return CUR
+def set_byte(s, at, v):
+    s["body"] = s["body"][:2 * at] + "%02x" % v + s["body"][2 * at + 2:]
+exec(sys.argv[3])
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  if out=$("$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/q.json" 2>&1); then
+    echo "control FAILED: $1 accepted"; exit 1
+  fi
+  case "$out" in
+    *"$3"*) echo "control: $1 refused" ;;
+    *) echo "control FAILED: $1 refused for another reason: $out"; exit 1 ;;
+  esac
+}
+has_label='lambda s: "label=Ana" in s["uri"]'
+step_control "label with a line feed" "s = find(0x10, $has_label); s['uri'] = s['uri'].replace('label=Ana', 'label=An%0Aa'); s['labels'] = ['An\\na']" LabelControl
+step_control "label with a C1 control" "s = find(0x10, $has_label); s['uri'] = s['uri'].replace('label=Ana', 'label=%C2%85Ana'); s['labels'] = ['\\x85Ana']" LabelControl
+step_control "label with a bidi override" "s = find(0x10, $has_label); s['uri'] = s['uri'].replace('label=Ana', 'label=%E2%80%AEAna'); s['labels'] = ['\\u202eAna']" LabelControl
+step_control "label of 97 bytes" "s = find(0x10, $has_label); s['uri'] = s['uri'].replace('label=Ana', 'label=' + 'l' * 97); s['labels'] = ['l' * 97]" LabelLength
+step_control "message with a line separator" "s = find(0x10); s['uri'] += '&message=a%E2%80%A8b'" LabelControl
+step_control "message with a zero-width space" "s = find(0x10); s['uri'] += '&message=a%E2%80%8Bb'" LabelControl
+step_control "message with a line feed" "s = find(0x10); s['uri'] += '&message=a%0Ab'" LabelControl
+step_control "payment with no amount" "import re; s = find(0x10, lambda s: 'amount.1=' in s['uri']); s['uri'] = re.sub(r'&amount\\.1=[0-9.]+', '', s['uri'])" AmountMissing
+step_control "amounts over max_zat" "find(0x10); case()['inputs']['max_zat'] = 1" AmountOverMax
+step_control "amount with nine decimals" "import re; s = find(0x10); s['uri'] = re.sub(r'(amount=[0-9]+\\.[0-9]+)', r'\\g<1>0', s['uri'], count=1)" AmountSyntax
+step_control "query to a wallet without queries" "find(0x12); case()['inputs']['caps'] &= ~4" QueriesUnsupported
+step_control "request state 7 on the wire" "set_byte(find(0x13), 32, 7)" UnknownRequestState
+step_control "declined state with a txid" "s = find(0x13, lambda s: s['state'] == 1); s['txid'] = 'ab' * 32" TxidWithoutTransaction
+step_control "unknown state with a txid" "s = find(0x13, lambda s: s['state'] == 6); s['txid'] = 'ab' * 32" TxidWithoutTransaction
+step_control "mined state with no height" "s = find(0x13, lambda s: s['state'] == 4); s['height'] = 0" HeightRule
+step_control "broadcast state with no txid on the wire" "s = find(0x13, lambda s: s['state'] == 0); s['body'] = s['body'][:66] + '00' * 32 + s['body'][130:]" StateNeedsTxid
+step_control "request answer naming another request" "s = find(0x13); s['request_id'] = 'ee' * 16; s['body'] = s['body'][:32] + 'ee' * 16 + s['body'][64:]" AnswerMismatch
+step_control "query about a request this session never sent" "s = find(0x12); s['request_id'] = 'ee' * 16; s['body'] = s['body'][:32] + 'ee' * 16" UnknownRequest
+step_control "unknown for a request the wallet received" "s = find(0x13, lambda s: s['state'] == 6); next(x for x in case()['session'] if x['type'] == 0x10 and x.get('delivered') is False)['delivered'] = True" UnknownForReceived
+step_control "absent with zatoshi received" "s = find(0x15, lambda s: any(e['state'] == 3 for e in s['entries'])); e = next(e for e in s['entries'] if e['state'] == 3); e['received_zat'] = 1" ReceivedWithoutTx
+step_control "unread with zatoshi received" "s = find(0x15, lambda s: any(e['state'] == 4 for e in s['entries'])); e = next(e for e in s['entries'] if e['state'] == 4); e['received_zat'] = 1" ReceivedWithoutTx
+step_control "tx state 5 on the wire" "set_byte(find(0x15), 18 + 32, 5)" UnknownTxState
+step_control "91 txids in one query" "s = find(0x14, lambda s: len(s['txids']) == 90); s['txids'].append('ee' * 32)" TooManyTxids
+step_control "tx answer in another order" "s = find(0x15, lambda s: len(s['entries']) > 1); s['entries'][0], s['entries'][1] = s['entries'][1], s['entries'][0]; b = s['body']; n = 2 * 45; s['body'] = b[:36] + b[36 + n:36 + 2 * n] + b[36:36 + n] + b[36 + 2 * n:]" AnswerMismatch
+# controls: §6.1 max_payments, §6.2.1 request code, §5.3 re-sent offer
+has_limit='lambda s: case()["inputs"]["max_payments"] == 3 and len(s["labels"]) == 3'
+step_control "3 payments to a wallet that takes 2" "find(0x10, $has_limit); case()['inputs']['max_payments'] = 2" TooManyPayments
+step_control "max_payments of 1" "find(0x10, $has_limit); case()['inputs']['max_payments'] = 1" MaxPaymentsRule
+step_control "max_payments without multiRecipient" "find(0x10, $has_limit); case()['inputs']['caps'] &= ~1" MaxPaymentsRule
+step_control "max_payments cap with no field" "find(0x10, $has_limit); case()['inputs']['max_payments'] = 0" MaxPaymentsField
+step_control "max_payments field with no cap" "find(0x10, lambda s: case()['inputs']['max_payments'] == 0 and len(s['labels']) > 1); case()['inputs']['max_payments'] = 5" MaxPaymentsField
+step_control "unknown capability bit 5" "find(0x10); case()['inputs']['caps'] |= 32" UnknownCap
+# controls: §6.6 swap payments
+step_control "swap request to a wallet without swaps" "find(0x16); case()['inputs']['caps'] &= ~16" SwapsUnsupported
+step_control "swap result answering a payment request" "s = find(0x17); s['request_id'] = next(x for x in case()['session'] if x['type'] == 0x10)['request_id']" ResultKind
+step_control "payment result answering a swap request" "s = find(0x17); s['type'] = 0x11" ResultKind
+step_control "swap details on a declined result" "s = find(0x17, lambda s: s['status'] == 1); s['provider'] = 'x'" SwapDetailsWithoutDeposit
+step_control "swap zat past max_zat" "s = find(0x16); s['zat'] = case()['inputs']['max_zat'] + 1" "Amount(swap zat)"
+step_control "swap asset with a space" "s = find(0x16); s['asset'] = 'US DC'" "Swap(asset)"
+step_control "broadcast swap result with no provider" "s = find(0x17, lambda s: s['status'] == 0); s['provider'] = ''" "Swap(provider)"
+step_control "request code one symbol off" "s = find(0x10); s['code'] = s['code'][:3] + ('A' if s['code'][3] != 'A' else 'B')" RequestCode
+step_control "request code of the next request id" "s = find(0x10); rid = bytes.fromhex(s['request_id']); s['request_id'] = (rid[:15] + bytes([rid[15] ^ 1])).hex()" RequestCode
+# controls: §6.1 network — a regtest request checked as test, and network 3
+step_control "regtest payee to a test wallet" "find(0x10, lambda s: case()['inputs']['network'] == 2); case()['inputs']['network'] = 1" WrongNetwork
+step_control "test payee to a regtest wallet" "find(0x10, lambda s: case()['inputs']['network'] == 1); case()['inputs']['network'] = 2" WrongNetwork
+step_control "network value 3" "find(0x10, lambda s: case()['inputs']['network'] == 2); case()['inputs']['network'] = 3" UnknownNetwork
+step_control "re-sent offer with a new key" "s = find(0x30, lambda s: s.get('delivered') is False); nxt = case()['session'][case()['session'].index(s) + 1]; nxt['seed'] = 'ee' * 32" ResendNewKey
+# controls: §5.3 accept copy — a fresh ciphertext, and a copy with no re-sent offer before it
+step_control "accept copy with a new ciphertext" "s = find(0x31, lambda s: s.get('copy')); s['eseed'] = 'ee' * 64" AcceptCopyChanged
+step_control "accept copy with no re-sent offer" "s = find(0x31, lambda s: s.get('copy')); ss = case()['session']; del ss[ss.index(s) - 1]" CopyWithoutReSentOffer
+step_control "accept copy of an accept that arrived" "s = find(0x31, lambda s: s.get('copy')); ss = case()['session']; i = ss.index(s); ss[i - 2]['delivered'] = True; del ss[i - 1]" CopyWithoutLostAccept
+# control: §6.3 txid order — the explorer hex in digest order must be refused
+python3 - "$root/core/tests/vectors/txid-order.json" "$tmp/order.json" <<'PY'
+import json, sys
+v = json.load(open(sys.argv[1])); v["explorer_hex"] = v["digest_order_hex"]
+json.dump(v, open(sys.argv[2], "w"))
+PY
+if out=$("$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/v.json" "$root/core/tests/vectors/xwing-draft06.json" "$tmp/order.json" 2>&1); then
+  echo "control FAILED: txid in digest order accepted"; exit 1
+fi
+case "$out" in
+  *TxidOrder*) echo "control: txid in digest order refused" ;;
+  *) echo "control FAILED: txid order refused for another reason: $out"; exit 1 ;;
+esac
+# control: §6.1, §6.2 rules 1, 2 — a revision 2 address recorded with another outcome must be refused
+python3 - "$root/core/tests/vectors/ua-revisions.json" "$tmp/ua.json" <<'PY'
+import json, sys
+v = json.load(open(sys.argv[1]))
+a = next(a for a in v["addresses"] if a["address"].startswith("zuregtest1") and a["outcome"] == "orchard")
+a["outcome"] = "NotShielded"
+json.dump(v, open(sys.argv[2], "w"))
+PY
+if out=$("$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/v.json" "$root/core/tests/vectors/xwing-draft06.json" \
+  "$root/core/tests/vectors/txid-order.json" "$tmp/ua.json" 2>&1); then
+  echo "control FAILED: revision 2 address with a changed outcome accepted"; exit 1
+fi
+case "$out" in
+  *"UA vector"*) echo "control: revision 2 address with a changed outcome refused" ;;
+  *) echo "control FAILED: UA vector refused for another reason: $out"; exit 1 ;;
+esac

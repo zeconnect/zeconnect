@@ -1,0 +1,805 @@
+"""Second implementation of zeconnect v1, written from docs/CONNECT.md and
+draft-connolly-cfrg-xwing-kem-06 only. Test-only: it recomputes every byte of
+the Rust core's vectors from their recorded inputs, applies the receiver
+rules of §6.2 (rules 1, 3, 7 and 8) to every payment request, the §6.3 rules
+to every payment result, and the §6.4 / §6.5 rules to every query and
+answer, which must match the query it names. A request status query names
+a request the app sent in the same session; an unknown (6) answer names
+one the wallet never received (a step with "delivered": false was sealed
+by the app and lost in the mailbox). Every payment request carries the
+request code (§6.2.1) both sides show, recomputed here from the handshake
+split; a payment request holds no more payments than a declared
+max_payments (§6.1); a rekey offer sent while one is outstanding carries
+the same key (§5.3), and a RekeyAccept that did not arrive is sent again,
+when the offer is, with the same ctR under the offerer's epoch (§5.3).
+Address decoding
+follows BIP 173 / BIP 350 (Bech32, Bech32m) and ZIP 316 (F4Jumble, UA items).
+
+Primitives: ML-KEM-768 from kyber-py (FIPS 203), X25519 and ChaCha20-Poly1305
+from pyca/cryptography, SHA-256 / SHA3-256 / SHAKE256 / HMAC from hashlib.
+
+usage: python -I connect_ref.py <vectors.json> [<xwing-draft06.json>] [<txid-order.json>]
+"""
+
+import base64
+import hashlib
+import hmac
+import json
+import struct
+import sys
+import urllib.parse
+
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives import serialization
+from kyber_py.ml_kem import ML_KEM_768
+
+FRAME = 4096
+
+# ---------------------------------------------------------------- primitives (§1)
+
+def H(*parts):
+    return hashlib.sha256(b"".join(parts)).digest()
+
+def hkdf_extract(salt, ikm):
+    return hmac.new(salt, ikm, hashlib.sha256).digest()
+
+def hkdf_expand(prk, info, length):
+    out, t, i = b"", b"", 1
+    while len(out) < length:
+        t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest()
+        out += t
+        i += 1
+    return out[:length]
+
+def HKDF(salt, ikm, info, length):
+    return hkdf_expand(hkdf_extract(salt, ikm), info, length)
+
+def nonce(n):
+    return b"\x00" * 4 + struct.pack(">Q", n)
+
+def aead(k, n, ad, pt):
+    return ChaCha20Poly1305(k).encrypt(nonce(n), pt, ad)
+
+def aead_open(k, n, ad, ct):
+    return ChaCha20Poly1305(k).decrypt(nonce(n), ct, ad)
+
+def u16(v): return struct.pack(">H", v)
+def u32(v): return struct.pack(">I", v)
+def u64(v): return struct.pack(">Q", v)
+
+# X-Wing, draft-06 §5
+XWING_LABEL = bytes.fromhex("5c2e2f2f5e5c")
+
+def x25519(sk, pk):
+    return X25519PrivateKey.from_private_bytes(sk).exchange(X25519PublicKey.from_public_bytes(pk))
+
+def x25519_base(sk):
+    return X25519PrivateKey.from_private_bytes(sk).public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+def xwing_expand(sk):
+    expanded = hashlib.shake_256(sk).digest(96)
+    pk_m, sk_m = ML_KEM_768.key_derive(expanded[0:64])
+    sk_x = expanded[64:96]
+    return sk_m, sk_x, pk_m, x25519_base(sk_x)
+
+def xwing_public(sk):
+    _, _, pk_m, pk_x = xwing_expand(sk)
+    return pk_m + pk_x
+
+def xwing_combiner(ss_m, ss_x, ct_x, pk_x):
+    return hashlib.sha3_256(ss_m + ss_x + ct_x + pk_x + XWING_LABEL).digest()
+
+def xwing_encaps(pk, eseed):
+    pk_m, pk_x = pk[0:1184], pk[1184:1216]
+    ek_x = eseed[32:64]
+    ct_x = x25519_base(ek_x)
+    ss_x = x25519(ek_x, pk_x)
+    ss_m, ct_m = ML_KEM_768._encaps_internal(pk_m, eseed[0:32])
+    return xwing_combiner(ss_m, ss_x, ct_x, pk_x), ct_m + ct_x
+
+def xwing_decaps(ct, sk):
+    sk_m, sk_x, _, pk_x = xwing_expand(sk)
+    ct_m, ct_x = ct[0:1088], ct[1088:1120]
+    ss_m = ML_KEM_768.decaps(sk_m, ct_m)
+    return xwing_combiner(ss_m, x25519(sk_x, ct_x), ct_x, pk_x)
+
+# ---------------------------------------------------------------- encodings
+
+def str8(s):
+    b = s.encode("utf-8")
+    assert 1 <= len(b) <= 200
+    return bytes([len(b)]) + b
+
+def str16(s):
+    b = s.encode("utf-8")
+    return u16(len(b)) + b
+
+def block(n, body):
+    assert len(body) <= n - 2
+    return u16(len(body)) + body + b"\x00" * (n - 2 - len(body))
+
+def unblock(b):
+    n = struct.unpack(">H", b[:2])[0]
+    assert n <= len(b) - 2 and not any(b[2 + n:]), "block padding"
+    return b[2:2 + n]
+
+def offer_bytes(psk, commit, expiry, relay, ohttp_relay, keys_hash, app_name):  # §2
+    assert len(keys_hash) == 32
+    return (b"\x02" + psk + commit + u64(expiry) + str8(relay) + str8(ohttp_relay)
+            + keys_hash + str8(app_name))
+
+def wallet_hello(name, network, caps, max_payments):               # §6.1
+    assert network in NETWORKS, "UnknownNetwork %d" % network
+    assert caps & ~(CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS) == 0, "UnknownCap"
+    declared = bool(caps & CAP_MAX_PAYMENTS)
+    assert declared == (max_payments != 0), "MaxPaymentsField"
+    if not declared:
+        return str16(name) + bytes([network]) + u32(caps)
+    assert caps & CAP_MULTI_RECIPIENT and 2 <= max_payments <= 0xFFFF, "MaxPaymentsRule"
+    return str16(name) + bytes([network]) + u32(caps) + u16(max_payments)
+
+def app_hello(name, max_zat):
+    return str16(name) + u64(max_zat)
+
+# ---------------------------------------------------------------- addresses (§6.2)
+
+CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_MAX_PAYMENTS, CAP_SWAPS = 1 << 0, 1 << 1, 1 << 2, 1 << 3, 1 << 4
+BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+BECH32_CONST, BECH32M_CONST = 1, 0x2BC830A3
+
+def bech32_polymod(values):
+    gen = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3]
+    chk = 1
+    for v in values:
+        b = chk >> 25
+        chk = (chk & 0x1FFFFFF) << 5 ^ v
+        for i in range(5):
+            chk ^= gen[i] if (b >> i) & 1 else 0
+    return chk
+
+def bech32_decode(s):
+    """Returns (hrp, 8-bit payload, checksum constant). No length limit (ZIP 316)."""
+    assert s == s.lower(), "mixed case"
+    pos = s.rindex("1")
+    hrp, data = s[:pos], [BECH32_CHARSET.index(c) for c in s[pos + 1:]]
+    assert len(data) >= 6
+    const = bech32_polymod([ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + data)
+    assert const in (BECH32_CONST, BECH32M_CONST), "checksum"
+    acc, bits, out = 0, 0, bytearray()
+    for v in data[:-6]:
+        acc, bits = (acc << 5) | v, bits + 5
+        if bits >= 8:
+            bits -= 8
+            out.append((acc >> bits) & 0xFF)
+    assert bits < 5 and not (acc & ((1 << bits) - 1)), "padding"
+    return hrp, bytes(out), const
+
+def f4_h(i, u, n):
+    return hashlib.blake2b(u, digest_size=n, person=b"UA_F4Jumble_H" + bytes([i, 0, 0])).digest()
+
+def f4_g(i, u, n):
+    out, j = b"", 0
+    while len(out) < n:
+        out += hashlib.blake2b(u, digest_size=64, person=b"UA_F4Jumble_G" + bytes([i]) + struct.pack("<H", j)).digest()
+        j += 1
+    return out[:n]
+
+def xor(a, b):
+    return bytes(x ^ y for x, y in zip(a, b))
+
+def f4jumble_inv(m):
+    ll = min(64, len(m) // 2)
+    c, d = m[:ll], m[ll:]
+    y = xor(c, f4_h(1, d, ll))
+    x = xor(d, f4_g(1, y, len(d)))
+    a = xor(y, f4_h(0, x, ll))
+    b = xor(x, f4_g(0, a, len(d)))
+    return a + b
+
+def compact_size(b, i):
+    v = b[i]
+    if v < 0xFD:
+        return v, i + 1
+    n = {0xFD: 2, 0xFE: 4, 0xFF: 8}[v]
+    return int.from_bytes(b[i + 1:i + 1 + n], "little"), i + 1 + n
+
+# §6.1 network values: 0 main, 1 test, 2 regtest, and the HRPs of the §6.1
+# table. Base58Check addresses are never shielded and are not decoded.
+NETWORKS = (0, 1, 2)
+SAPLING_HRP = {"zs": 0, "ztestsapling": 1, "zregtestsapling": 2}
+# Unified Address HRP -> (network, revision, transparent receivers allowed):
+# ZIP 316 revision 0, and revision 2 shielded-only (zu) and
+# transparent-including (tu), as zcash_address 0.14.0 src/constants.rs
+# defines them (mainnet :47-81, testnet :133-167, regtest :214-248).
+UA_HRP = {
+    "u": (0, 0, True), "utest": (1, 0, True), "uregtest": (2, 0, True),
+    "zu": (0, 2, False), "zutest": (1, 2, False), "zuregtest": (2, 2, False),
+    "tu": (0, 2, True), "tutest": (1, 2, True), "turegtest": (2, 2, True),
+}
+# ZIP 316 typecodes: receivers 0x00 P2PKH, 0x01 P2SH (20 bytes), 0x02
+# Sapling, 0x03 Orchard (43 bytes); metadata 0xC0..=0xFC, 0xE0 expiry height
+# (4 bytes), 0xE1 expiry time (8 bytes), 0xE0 and up MUST-understand; data
+# typecodes above 0x02000000 invalid.
+RECEIVER_LEN = {0x00: 20, 0x01: 20, 0x02: 43, 0x03: 43}
+METADATA_LEN = {0xE0: 4, 0xE1: 8}
+
+def ua_items(hrp, payload, revision, transparent_ok):
+    """ZIP 316 container rules (zcash_address 0.14.0 src/kind/unified.rs
+    parse_items, try_from_items_internal, parse_internal). Returns the data
+    typecodes; metadata items carry no receiver."""
+    assert 48 <= len(payload) <= 4194368, "UA length"
+    raw = f4jumble_inv(payload)
+    assert raw[-16:] == hrp.encode().ljust(16, b"\x00"), "UA padding"
+    body, data, prev, i = raw[:-16], [], None, 0
+    while i < len(body):
+        tc, i = compact_size(body, i)
+        n, i = compact_size(body, i)
+        assert i + n <= len(body), "UA item length"
+        item, i = body[i:i + n], i + n
+        assert tc <= 0x02000000, "UA typecode value"
+        assert prev is None or tc > prev, "UA typecode order or duplicate"
+        if 0xC0 <= tc <= 0xFC:
+            assert tc < 0xE0 or (revision == 2 and tc in METADATA_LEN), "UA metadata not understood"
+            assert tc not in METADATA_LEN or len(item) == METADATA_LEN[tc], "UA metadata length"
+        else:
+            assert tc not in RECEIVER_LEN or len(item) == RECEIVER_LEN[tc], "UA receiver length"
+            assert not (tc == 0x01 and prev == 0x00), "UA P2PKH and P2SH"
+            data.append(tc)
+        prev = tc
+    assert data, "UA without a data item"
+    transparent = {0x00, 0x01} & set(data)
+    assert revision == 2 or set(data) - {0x00, 0x01}, "UA only transparent"
+    assert transparent_ok or not transparent, "UA transparent receiver under a zu HRP"
+    return set(data)
+
+def receiver_typecodes(addr, network):
+    """Data typecodes an address offers: {0x02} for Sapling, the UA's data
+    item typecodes for a Unified Address. The address is decoded in full
+    before its network is compared, as the core does. Raises for any other
+    kind."""
+    try:
+        hrp, payload, const = bech32_decode(addr)
+    except (AssertionError, ValueError):
+        raise AssertionError("NotShielded: not a Bech32 address")
+    if hrp in SAPLING_HRP:
+        assert const == BECH32_CONST and len(payload) == 43, "NotShielded: sapling encoding"
+        assert SAPLING_HRP[hrp] == network, "WrongNetwork"
+        return {0x02}
+    assert hrp in UA_HRP and const == BECH32M_CONST, "NotShielded"
+    net, revision, transparent_ok = UA_HRP[hrp]
+    try:
+        items = ua_items(hrp, payload, revision, transparent_ok)
+    except (AssertionError, IndexError, KeyError) as e:
+        raise AssertionError("NotShielded: %s" % e)
+    assert net == network, "WrongNetwork"
+    return items
+
+def check_ua_vectors(path):
+    """Each address of tests/vectors/ua-revisions.json gets the outcome the
+    core recorded for it: orchard, sapling, NotShielded or WrongNetwork."""
+    v = json.load(open(path))["addresses"]
+    for a in v:
+        try:
+            tcs = receiver_typecodes(a["address"], a["network"])
+            assert tcs & {0x02, 0x03}, "NotShielded"
+            got = "orchard" if 0x03 in tcs else "sapling"
+        except AssertionError as e:
+            got = str(e).split(":")[0]
+        assert got == a["outcome"], "UA vector %r: %s, recorded %s" % (a["name"], got, a["outcome"])
+    return len(v)
+
+def uri_addresses(uri):
+    """Recipient addresses of a ZIP 321 URI, in payment-index order."""
+    assert uri.startswith("zcash:")
+    head, _, query = uri[6:].partition("?")
+    found = {0: head} if head else {}
+    for kv in filter(None, query.split("&")):
+        k, _, v = kv.partition("=")
+        if k == "address":
+            found[0] = v
+        elif k.startswith("address."):
+            found[int(k[8:])] = v
+    return [found[k] for k in sorted(found)]
+
+MAX_LABEL = 96
+HIDDEN = ({0x00AD, 0x180E, 0x200B, 0xFEFF}
+          | set(range(0x2028, 0x202F)) | set(range(0x2060, 0x2065))
+          | set(range(0x2066, 0x206A)) | set(range(0xFFF9, 0xFFFC))
+          | set(range(0xE0000, 0xE0080)))
+
+def shown_text_rules(text):
+    """§6.2 rule 8's characters: no Cc (C0, DEL, C1), no line or paragraph
+    separator, no bidi embedding, override or isolate, no invisible
+    character; bidi marks and U+200C, U+200D are allowed."""
+    for ch in text:
+        c = ord(ch)
+        assert not (c < 0x20 or 0x7F <= c <= 0x9F or c in HIDDEN), "LabelControl %#x" % c
+
+def label_rules(label):
+    """§6.2 rule 8: 1..=96 bytes of UTF-8 and shown_text_rules."""
+    assert 1 <= len(label.encode("utf-8")) <= MAX_LABEL, "LabelLength"
+    shown_text_rules(label)
+
+def uri_labels(uri):
+    """Decoded `label` parameters of a ZIP 321 URI by payment index, None
+    where absent. Percent-decoding as RFC 3986: '+' is a literal."""
+    _, _, query = uri[6:].partition("?")
+    found = {}
+    for kv in filter(None, query.split("&")):
+        k, _, v = kv.partition("=")
+        if k == "label" or k.startswith("label."):
+            idx = 0 if k == "label" else int(k[6:])
+            found[idx] = urllib.parse.unquote_to_bytes(v).decode("utf-8")
+    n = len(uri_addresses(uri))
+    return [found.get(i) for i in range(n)]
+
+def check_payees(uri, network, caps, max_payments):
+    """§6.2 rule 1 (shielded receiver present), rule 7 (Orchard needs nu63),
+    and §6.1 max_payments (0: no declared limit)."""
+    addrs = uri_addresses(uri)
+    assert addrs, "no payments"
+    assert len(addrs) == 1 or caps & CAP_MULTI_RECIPIENT, "MultiRecipientUnsupported"
+    assert max_payments == 0 or len(addrs) <= max_payments, "TooManyPayments %d > %d" % (len(addrs), max_payments)
+    for a in addrs:
+        tcs = receiver_typecodes(a, network)
+        assert tcs & {0x02, 0x03}, "NotShielded"
+        assert 0x03 not in tcs or caps & CAP_NU63, "OrchardNeedsNu63: %s" % a
+    for label in uri_labels(uri):
+        if label is not None:
+            label_rules(label)
+    _, _, query = uri[6:].partition("?")
+    for kv in filter(None, query.split("&")):
+        k, _, v = kv.partition("=")
+        if k == "message" or k.startswith("message."):
+            shown_text_rules(urllib.parse.unquote_to_bytes(v).decode("utf-8"))
+
+MAX_MONEY_ZAT = 21_000_000 * 10**8
+
+def amount_rules(uri, max_zat):
+    """§6.2 rule 3: every payment carries an amount, ZIP 321's decimal ZEC
+    with at most 8 fractional digits, read as integer zatoshi; their sum is at
+    most max_zat and 21 000 000 ZEC."""
+    _, _, query = uri[6:].partition("?")
+    found = {}
+    for kv in filter(None, query.split("&")):
+        k, _, v = kv.partition("=")
+        if k == "amount" or k.startswith("amount."):
+            idx = 0 if k == "amount" else int(k[7:])
+            assert idx not in found, "AmountTwice"
+            whole, dot, frac = v.partition(".")
+            assert whole.isdigit() and whole.isascii() and (not dot or (frac.isdigit() and frac.isascii() and 1 <= len(frac) <= 8)), \
+                "AmountSyntax %r" % v
+            found[idx] = int(whole) * 10**8 + int(frac.ljust(8, "0") if dot else "0")
+    n = len(uri_addresses(uri))
+    assert all(i in found for i in range(n)), "AmountMissing"
+    total = sum(found.values())
+    assert total <= max_zat and total <= MAX_MONEY_ZAT, "AmountOverMax %d > %d" % (total, max_zat)
+
+# ---------------------------------------------------------------- payment result (§6.3)
+
+RESULT_STATUSES = (0, 1, 2, 3)  # broadcast, declined, not built, built not sent
+
+def result_rules(status, txid, reason):
+    assert status in RESULT_STATUSES, "UnknownStatus %d" % status
+    assert len(txid) == 32 and len(reason.encode("utf-8")) <= 200
+    zero = txid == bytes(32)
+    if status == 0:
+        assert not zero and reason == "", "BroadcastNeedsTxid"
+    elif status in (1, 2):
+        assert zero, "TxidWithoutTransaction"
+
+def payment_result(request_id, status, txid, reason):
+    result_rules(status, txid, reason)
+    return request_id + bytes([status]) + txid + str16(reason)
+
+def parse_payment_result(body):
+    assert len(body) >= 16 + 1 + 32 + 2, "short result"
+    request_id, status, txid = body[:16], body[16], body[17:49]
+    n = struct.unpack(">H", body[49:51])[0]
+    assert len(body) == 51 + n, "result length"
+    reason = body[51:].decode("utf-8")
+    result_rules(status, txid, reason)
+    return request_id, status, txid, reason
+
+# ---------------------------------------------------------------- swaps (§6.6)
+
+def printable_ascii(text, lo, hi, what):
+    raw = text.encode("utf-8")
+    assert lo <= len(raw) <= hi and all(0x21 <= c <= 0x7E for c in raw), "Swap(%s)" % what
+
+def read_str16(body, at):
+    n = struct.unpack(">H", body[at:at + 2])[0]
+    assert at + 2 + n <= len(body), "short str16"
+    return body[at + 2:at + 2 + n].decode("utf-8"), at + 2 + n
+
+def swap_request_rules(zat, asset, chain, recipient, label, max_zat):
+    assert 1 <= zat <= max_zat and zat <= MAX_MONEY_ZAT, "Amount(swap zat)"
+    printable_ascii(asset, 1, 32, "asset")
+    printable_ascii(chain, 1, 32, "chain")
+    printable_ascii(recipient, 1, 128, "recipient")
+    if label != "":
+        label_rules(label)
+
+def swap_request(request_id, zat, asset, chain, recipient, label, max_zat):
+    swap_request_rules(zat, asset, chain, recipient, label, max_zat)
+    return request_id + u64(zat) + str16(asset) + str16(chain) + str16(recipient) + str16(label)
+
+def parse_swap_request(body, max_zat):
+    assert len(body) >= 24, "short swap request"
+    request_id, zat = body[:16], struct.unpack(">Q", body[16:24])[0]
+    at, fields = 24, []
+    for _ in range(4):
+        v, at = read_str16(body, at)
+        fields.append(v)
+    assert at == len(body), "swap request length"
+    swap_request_rules(zat, *fields, max_zat)
+    return (request_id, zat, *fields)
+
+def swap_result_rules(status, txid, provider, deposit_address, deposit_memo, reference, reason):
+    result_rules(status, txid, reason)
+    if status in (0, 3):
+        printable_ascii(provider, 1, 64, "provider")
+        printable_ascii(deposit_address, 1, 128, "deposit address")
+        printable_ascii(deposit_memo, 0, 128, "deposit memo")
+        printable_ascii(reference, 0, 128, "reference")
+    else:
+        assert (provider, deposit_address, deposit_memo, reference) == ("", "", "", ""), "SwapDetailsWithoutDeposit"
+
+def swap_result(request_id, status, txid, provider, deposit_address, deposit_memo, reference, reason):
+    swap_result_rules(status, txid, provider, deposit_address, deposit_memo, reference, reason)
+    return (request_id + bytes([status]) + txid + str16(provider) + str16(deposit_address)
+            + str16(deposit_memo) + str16(reference) + str16(reason))
+
+def parse_swap_result(body):
+    assert len(body) >= 49, "short swap result"
+    request_id, status, txid = body[:16], body[16], body[17:49]
+    at, fields = 49, []
+    for _ in range(5):
+        v, at = read_str16(body, at)
+        fields.append(v)
+    assert at == len(body), "swap result length"
+    assert len(fields[4].encode("utf-8")) <= 200, "reason length"
+    swap_result_rules(status, txid, *fields)
+    return (request_id, status, txid, *fields)
+
+# ---------------------------------------------------------------- queries (§6.4, §6.5)
+
+MAX_MONEY = 21_000_000 * 100_000_000
+# One session body: FRAME - 16 (AEAD tag) - 2 (block length) - 1 (type).
+MAX_BODY = FRAME - 16 - 2 - 1
+TX_ENTRY = 32 + 1 + 4 + 8
+# Largest n with 16 (query id) + 2 (count) + n entries inside one body.
+MAX_TXIDS = (MAX_BODY - 16 - 2) // TX_ENTRY
+REQUEST_STATES = range(7)  # broadcast, declined, not built, built not sent, mined, expired, unknown
+TX_STATES = range(5)       # mined, waiting, expired, absent, unread
+
+def request_state_rules(state, txid, height):
+    assert state in REQUEST_STATES, "UnknownRequestState %d" % state
+    zero = txid == bytes(32)
+    if state in (0, 4, 5):
+        assert not zero, "StateNeedsTxid"
+    elif state in (1, 2, 6):
+        assert zero, "TxidWithoutTransaction"
+    assert (height > 0) == (state == 4), "HeightRule"
+
+def request_status_query(query_id, request_id):
+    assert len(query_id) == 16 and len(request_id) == 16
+    return query_id + request_id
+
+def request_status_answer(query_id, request_id, state, txid, height):
+    request_state_rules(state, txid, height)
+    return query_id + request_id + bytes([state]) + txid + u32(height)
+
+def parse_request_status_answer(body):
+    assert len(body) == 16 + 16 + 1 + 32 + 4, "answer length"
+    q, r, state, txid = body[:16], body[16:32], body[32], body[33:65]
+    height = struct.unpack(">I", body[65:69])[0]
+    request_state_rules(state, txid, height)
+    return q, r, state, txid, height
+
+def txid_list_rules(txids):
+    assert 1 <= len(txids) <= MAX_TXIDS, "TooManyTxids %d" % len(txids)
+    assert all(t != bytes(32) for t in txids), "ZeroTxid"
+    assert len(set(txids)) == len(txids), "DuplicateTxid"
+
+def tx_status_query(query_id, txids):
+    txid_list_rules(txids)
+    return query_id + u16(len(txids)) + b"".join(txids)
+
+def tx_entry_rules(state, height, received):
+    assert state in TX_STATES, "UnknownTxState %d" % state
+    assert (height > 0) == (state == 0), "HeightRule"
+    assert 0 <= received <= MAX_MONEY, "ReceivedAboveMax"
+    assert received == 0 or state in (0, 1, 2), "ReceivedWithoutTx"
+
+def tx_status_answer(query_id, entries):
+    txid_list_rules([e[0] for e in entries])
+    out = query_id + u16(len(entries))
+    for txid, state, height, received in entries:
+        tx_entry_rules(state, height, received)
+        out += txid + bytes([state]) + u32(height) + u64(received)
+    return out
+
+def parse_tx_status_answer(body):
+    n = struct.unpack(">H", body[16:18])[0]
+    assert len(body) == 18 + n * TX_ENTRY, "answer length"
+    entries = []
+    for i in range(n):
+        e = body[18 + i * TX_ENTRY:18 + (i + 1) * TX_ENTRY]
+        entries.append((e[:32], e[32], struct.unpack(">I", e[33:37])[0], struct.unpack(">Q", e[37:45])[0]))
+    txid_list_rules([e[0] for e in entries])
+    for _, state, height, received in entries:
+        tx_entry_rules(state, height, received)
+    return body[:16], entries
+
+def check_txid_order(path):
+    """§6.3: a txid field holds the explorer byte order, the reverse of the
+    double-SHA-256 digest of a v4 transaction."""
+    v = json.load(open(path))
+    digest = hashlib.sha256(hashlib.sha256(bytes.fromhex(v["tx"])).digest()).digest()
+    assert digest.hex() == v["digest_order_hex"], "TxidDigest"
+    assert digest[::-1].hex() == v["explorer_hex"], "TxidOrder"
+    explorer = bytes.fromhex(v["explorer_hex"])
+    assert explorer != digest
+    body = payment_result(bytes(16), 0, explorer, "")
+    assert body[17:49].hex() == v["explorer_hex"], "TxidOrder"
+
+# ---------------------------------------------------------------- handshake (§3, §4)
+
+def id_hs(psk, i):
+    return hkdf_expand(hkdf_extract(b"zeconnect/v1/mailbox", psk), b"hs" + bytes([i]), 16)
+
+class State:
+    def __init__(self, offer, pk_a, psk):
+        self.h = H(b"zeconnect/v1/handshake")
+        self.ck = self.h
+        self.k, self.n = None, 0
+        self.mix_hash(offer)
+        self.mix_hash(pk_a)
+        self.mix_key(psk)
+
+    def mix_hash(self, x):
+        self.h = H(self.h, x)
+
+    def mix_key(self, ikm):
+        out = HKDF(self.ck, ikm, b"", 64)
+        self.ck, self.k, self.n = out[:32], out[32:], 0
+
+    def seal(self, pt):
+        c = aead(self.k, self.n, self.h, pt)
+        self.n += 1
+        self.mix_hash(c)
+        return c
+
+    def open(self, c):
+        pt = aead_open(self.k, self.n, self.h, c)
+        self.n += 1
+        self.mix_hash(c)
+        return pt
+
+    def split(self):
+        """(root, sas, code key), §4.4."""
+        out = HKDF(self.ck, b"", b"zeconnect/v1/split", 96)
+        return out[0:32], out[32:64], out[64:96]
+
+# ---------------------------------------------------------------- request code (§6.2.1)
+
+CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # Crockford base32: no I, L, O, U
+
+def request_code(code_key, request_id):
+    v = int.from_bytes(HKDF(code_key, request_id, b"zeconnect/v1/request-code", 3), "big") >> 4
+    return "".join(CODE_ALPHABET[(v >> shift) & 31] for shift in (15, 10, 5, 0))
+
+# ---------------------------------------------------------------- session (§5)
+
+class Direction:
+    def __init__(self, ck, mb):
+        self.ck, self.mb, self.n = ck, mb, 0
+
+    def next(self, e):
+        mid = hkdf_expand(self.mb, b"id" + u32(e) + u64(self.n), 16)
+        out = HKDF(self.ck, b"", b"zeconnect/v1/msg", 64)
+        self.ck = out[:32]
+        self.n += 1
+        return mid, out[32:]
+
+def epoch(root):
+    out = HKDF(root, b"", b"zeconnect/v1/epoch", 128)
+    return {"aw": Direction(out[0:32], out[64:96]), "wa": Direction(out[32:64], out[96:128])}
+
+def session_frame(mk, mid, ty, body):
+    return aead(mk, 0, b"\x01" + mid, block(FRAME - 16, bytes([ty]) + body))
+
+# ---------------------------------------------------------------- checks
+
+def check_xwing(path):
+    for v in json.load(open(path)):
+        seed, pk = bytes.fromhex(v["seed"]), bytes.fromhex(v["pk"])
+        assert xwing_public(seed) == pk, "xwing pk"
+        ss, ct = xwing_encaps(pk, bytes.fromhex(v["eseed"]))
+        assert ct.hex() == v["ct"] and ss.hex() == v["ss"], "xwing encaps"
+        assert xwing_decaps(ct, seed).hex() == v["ss"], "xwing decaps"
+
+def check_case(c):
+    i, o = c["inputs"], c["outputs"]
+    b = bytes.fromhex
+    wh = wallet_hello(i["wallet_name"], i["network"], i["caps"], i["max_payments"])
+    for s in c["session"]:
+        if s["type"] == 0x10:
+            check_payees(s["uri"], i["network"], i["caps"], i["max_payments"])
+            amount_rules(s["uri"], i["max_zat"])
+            assert uri_labels(s["uri"]) == s["labels"], "labels"
+        if s["type"] in (0x12, 0x14):
+            assert i["caps"] & CAP_QUERIES, "QueriesUnsupported"
+        if s["type"] == 0x16:
+            assert i["caps"] & CAP_SWAPS, "SwapsUnsupported"
+    psk, ska = b(i["psk"]), b(i["ska_seed"])
+    pk_a = xwing_public(ska)
+    commit = H(b"zeconnect/v1/commit", pk_a)
+    expiry = i["now"] + i["ttl"]
+    offer = offer_bytes(psk, commit, expiry, i["relay"], i["ohttp_relay"], b(i["keys_hash"]), i["app_name"])
+    text = "zeconnect1:" + base64.urlsafe_b64encode(offer).decode().rstrip("=")
+    assert text == o["offer_text"], "offer text"
+
+    # message 0
+    id0 = id_hs(psk, 0)
+    k0 = HKDF(b"zeconnect/v1/msg0", psk, b"", 32)
+    frame0 = aead(k0, 0, id0, pk_a + b"\x00" * (4080 - 1216))
+    assert (id0.hex(), frame0.hex()) == (o["id0"], o["frame0"]), "message 0"
+
+    # message 1 (wallet)
+    w = State(offer, pk_a, psk)
+    ss1, ct1 = xwing_encaps(pk_a, b(i["eseed1"]))
+    w.mix_hash(ct1)
+    w.mix_key(ss1)
+    ske = b(i["ske_seed"])
+    pk_e = xwing_public(ske)
+    frame1 = ct1 + w.seal(pk_e + block(1744, wh))
+    assert len(frame1) == FRAME
+    assert (id_hs(psk, 1).hex(), frame1.hex()) == (o["id1"], o["frame1"]), "message 1"
+
+    # message 2 (app), built from the app's own transcript after opening message 1
+    a = State(offer, pk_a, psk)
+    a.mix_hash(frame1[:1120])
+    a.mix_key(xwing_decaps(frame1[:1120], ska))
+    pt = a.open(frame1[1120:])
+    assert pt[:1216] == pk_e and unblock(pt[1216:]) == wh
+    ss2, ct2 = xwing_encaps(pk_e, b(i["eseed2"]))
+    frame2 = a.seal(ct2)
+    a.mix_key(ss2)
+    frame2 += a.seal(block(2944, app_hello(i["app_name"], i["max_zat"])))
+    assert len(frame2) == FRAME
+    assert (id_hs(psk, 2).hex(), frame2.hex()) == (o["id2"], o["frame2"]), "message 2"
+
+    # wallet completes from its side and must agree
+    assert w.open(frame2[:1136]) == ct2
+    w.mix_key(xwing_decaps(ct2, ske))
+    assert unblock(w.open(frame2[1136:])) == app_hello(i["app_name"], i["max_zat"])
+    root, sas, code_key = a.split()
+    assert w.split() == (root, sas, code_key)
+    assert "%06d" % (struct.unpack(">I", sas[:4])[0] % 1000000) == o["code"], "code"
+
+    # session
+    e, ep, rekey_sk = 0, epoch(root), None
+    lost_accept = None              # (eseed, ss, ct) of an accept that did not arrive
+    prev_step = None
+    prev = None                     # (e, chains) of the epoch before the last switch
+    holder = None                   # the accepter, until the offerer's first frame of e+1
+    open_queries = {}
+    sent, received = set(), set()   # request ids: sealed by A; delivered to W
+    swap_sent = set()               # the ids in `sent` that are swap requests (§6.6)
+    for s in c["session"]:
+        ty = s["type"]
+        if holder is not None and s["from"] != holder:
+            holder = None           # the offerer has switched and sent in e+1
+        # §5.4: an accepter still holding its accept revokes on the previous
+        # epoch's send chain, which the offerer opens whether or not it switched
+        se, sep = prev if ty == 0x20 and holder == s["from"] else (e, ep)
+        d = sep["aw"] if s["from"] == "app" else sep["wa"]
+        mid, mk = d.next(se)
+        if ty == 0x10:
+            body = b(s["request_id"]) + str16(s["uri"])
+            assert request_code(code_key, b(s["request_id"])) == s["code"], "RequestCode"
+            sent.add(s["request_id"])
+            if s.get("delivered", True):
+                received.add(s["request_id"])
+        elif ty == 0x16:
+            assert s["request_id"] not in sent, "DuplicateRequest"
+            fields = (b(s["request_id"]), s["zat"], s["asset"], s["chain"], s["recipient"], s["label"])
+            body = swap_request(*fields, i["max_zat"])
+            assert parse_swap_request(body, i["max_zat"]) == fields, "swap request fields"
+            assert body.hex() == s["body"], "swap request body"
+            sent.add(s["request_id"])
+            swap_sent.add(s["request_id"])
+            received.add(s["request_id"])
+        elif ty == 0x17:
+            assert s["request_id"] in swap_sent, "ResultKind"
+            fields = (b(s["request_id"]), s["status"], b(s["txid"]), s["provider"], s["deposit_address"],
+                      s["deposit_memo"], s["reference"], s["reason"])
+            body = swap_result(*fields)
+            assert parse_swap_result(b(s["body"])) == fields, "swap result fields"
+            assert body.hex() == s["body"], "swap result body"
+        elif ty == 0x11:
+            assert s["request_id"] not in swap_sent, "ResultKind"
+            fields = (b(s["request_id"]), s["status"], b(s["txid"]), s["reason"])
+            parsed = parse_payment_result(b(s["body"]))
+            body = payment_result(*fields)
+            assert parsed == fields, "result fields"
+            assert body.hex() == s["body"], "result body"
+        elif ty == 0x12:
+            assert s["request_id"] in sent, "UnknownRequest"
+            body = request_status_query(b(s["query_id"]), b(s["request_id"]))
+            assert body.hex() == s["body"], "query body"
+            assert s["query_id"] not in open_queries, "DuplicateQuery"
+            open_queries[s["query_id"]] = ("request", s["request_id"])
+        elif ty == 0x13:
+            fields = (b(s["query_id"]), b(s["request_id"]), s["state"], b(s["txid"]), s["height"])
+            assert s["state"] != 6 or s["request_id"] not in received, "UnknownForReceived"
+            parsed = parse_request_status_answer(b(s["body"]))
+            body = request_status_answer(*fields)
+            assert parsed == fields, "answer fields"
+            assert body.hex() == s["body"], "answer body"
+            assert open_queries.pop(s["query_id"], None) == ("request", s["request_id"]), "AnswerMismatch"
+        elif ty == 0x14:
+            txids = [b(t) for t in s["txids"]]
+            body = tx_status_query(b(s["query_id"]), txids)
+            assert body.hex() == s["body"], "query body"
+            assert s["query_id"] not in open_queries, "DuplicateQuery"
+            open_queries[s["query_id"]] = ("tx", s["txids"])
+        elif ty == 0x15:
+            entries = [(b(x["txid"]), x["state"], x["height"], x["received_zat"]) for x in s["entries"]]
+            parsed = parse_tx_status_answer(b(s["body"]))
+            body = tx_status_answer(b(s["query_id"]), entries)
+            assert parsed == (b(s["query_id"]), entries), "answer fields"
+            assert body.hex() == s["body"], "answer body"
+            want = ("tx", [x["txid"] for x in s["entries"]])
+            assert open_queries.pop(s["query_id"], None) == want, "AnswerMismatch"
+        elif ty == 0x30:
+            # §5.3: an offer sent while one is outstanding is the same key again
+            assert rekey_sk is None or rekey_sk == b(s["seed"]), "ResendNewKey"
+            rekey_sk = b(s["seed"])
+            body = xwing_public(rekey_sk)
+        elif ty == 0x31 and s.get("copy"):
+            # §5.3: the accepter answers a re-sent offer of the key it
+            # accepted with the same ctR, sealed under the epoch the offer
+            # opened in (the offerer's current one)
+            assert lost_accept is not None, "CopyWithoutLostAccept"
+            assert prev_step is not None and prev_step["type"] == 0x30 and b(prev_step["seed"]) == rekey_sk, \
+                "CopyWithoutReSentOffer"
+            assert b(s["eseed"]) == lost_accept[0], "AcceptCopyChanged"
+            _, ss, body = lost_accept
+            lost_accept = None
+        elif ty == 0x31:
+            ss, body = xwing_encaps(xwing_public(rekey_sk), b(s["eseed"]))
+            assert xwing_decaps(body, rekey_sk) == ss
+            if not s.get("delivered", True):
+                lost_accept = (b(s["eseed"]), ss, body)
+        else:
+            body = b""
+        f = session_frame(mk, mid, ty, body)
+        assert (mid.hex(), f.hex()) == (s["id"], s["frame"]), "session step type %#x" % ty
+        if ty == 0x31 and lost_accept is None:
+            root = HKDF(root, ss, b"zeconnect/v1/rekey", 32)
+            prev, holder = (e, ep), s["from"]
+            e, ep, rekey_sk = e + 1, epoch(root), None
+        prev_step = s
+
+def main():
+    data = json.load(open(sys.argv[1]))
+    if len(sys.argv) > 2:
+        check_xwing(sys.argv[2])
+        print("xwing draft-06 vectors: ok")
+    if len(sys.argv) > 3:
+        check_txid_order(sys.argv[3])
+        print("txid order vector: ok")
+    if len(sys.argv) > 4:
+        print("unified address vectors: %d ok" % check_ua_vectors(sys.argv[4]))
+    assert MAX_TXIDS == 90 and 16 + 2 + 90 * TX_ENTRY <= MAX_BODY < 16 + 2 + 91 * TX_ENTRY
+    for n, c in enumerate(data["cases"]):
+        check_case(c)
+    print("cases: %d ok" % len(data["cases"]))
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,13 @@
+#!/bin/sh
+# lego deploy hook: copies the new certificate chain and key into
+# /opt/zeconnect/var/tls. Each file is written beside its target and renamed
+# over it, so the TLS front never reads a partly written file; between the
+# two renames the pair does not match and the front keeps the previous one.
+set -eu
+d=/opt/zeconnect/var/tls
+umask 077
+mkdir -p "$d"
+cp "$LEGO_HOOK_CERT_KEY_PATH" "$d/.key.pem.new"
+cp "$LEGO_HOOK_CERT_PATH" "$d/.cert.pem.new"
+mv -f "$d/.key.pem.new" "$d/key.pem"
+mv -f "$d/.cert.pem.new" "$d/cert.pem"

@@ -1,0 +1,345 @@
+//! Shielded-only and multi-recipient rules (docs/CONNECT.md §6.2).
+
+use zeconnect::Error;
+use zeconnect::messages::{MAX_MONEY_ZAT, Network};
+use zeconnect::payment::*;
+use zcash_address::unified::{self, Encoding, Receiver, Revision, Uitem};
+use zcash_address::{ToAddress, ZcashAddress};
+use zcash_protocol::consensus::NetworkType;
+
+fn ua(net: NetworkType, rs: Vec<Receiver>) -> String {
+    let items = rs.into_iter().map(Uitem::Data).collect();
+    unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&net)
+}
+fn sapling(net: NetworkType, b: u8) -> String {
+    ZcashAddress::from_sapling(net, [b; 43]).encode()
+}
+const T: NetworkType = NetworkType::Test;
+
+#[test]
+fn shielded_receivers_accepted() {
+    for a in [
+        sapling(T, 1),
+        ua(T, vec![Receiver::Orchard([2; 43])]),
+        ua(T, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])]),
+        ua(T, vec![Receiver::Orchard([5; 43]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
+    ] {
+        assert!(check_address(&a, Network::Test).is_ok(), "{a}");
+    }
+}
+
+#[test]
+fn non_shielded_refused_by_typecode() {
+    let cases = [
+        ua(T, vec![Receiver::P2pkh([4; 20]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
+        ua(T, vec![Receiver::P2sh([6; 20]), Receiver::Unknown { typecode: 0x31, data: vec![2; 8] }]),
+        ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode(),
+        ZcashAddress::from_transparent_p2sh(T, [8; 20]).encode(),
+        ZcashAddress::from_tex(T, [9; 20]).encode(),
+        "not-an-address".to_string(),
+        String::new(),
+    ];
+    for a in cases {
+        assert_eq!(check_address(&a, Network::Test).err(), Some(Error::NotShielded), "{a}");
+    }
+}
+
+#[test]
+fn network_must_match() {
+    assert_eq!(check_address(&sapling(NetworkType::Main, 1), Network::Test).err(), Some(Error::WrongNetwork));
+    let main_ua = ua(NetworkType::Main, vec![Receiver::Orchard([2; 43])]);
+    assert_eq!(check_address(&main_ua, Network::Test).err(), Some(Error::WrongNetwork));
+    assert!(check_address(&main_ua, Network::Main).is_ok());
+}
+
+fn spec(a: String, z: u64) -> PaymentSpec {
+    PaymentSpec { address: a, amount_zat: z, label: None }
+}
+
+#[test]
+fn single_and_multi_recipient() {
+    let a = ua(T, vec![Receiver::Orchard([2; 43])]);
+    let b = sapling(T, 1);
+    let one = build_request(&[spec(a.clone(), 150_000)], Network::Test, 1_000_000, false, true, 0).unwrap();
+    assert_eq!(check_request(&one, Network::Test, 1_000_000, false, true, 0).unwrap().len(), 1);
+
+    let two = [spec(a.clone(), 150_000), spec(b.clone(), 250_000)];
+    assert_eq!(build_request(&two, Network::Test, 1_000_000, false, true, 0).err(), Some(Error::MultiRecipientUnsupported));
+    let uri = build_request(&two, Network::Test, 1_000_000, true, true, 0).unwrap();
+    let got = check_request(&uri, Network::Test, 1_000_000, true, true, 0).unwrap();
+    assert_eq!(got, vec![
+        CheckedPayment { address: a.clone(), amount_zat: 150_000, label: None },
+        CheckedPayment { address: b.clone(), amount_zat: 250_000, label: None },
+    ]);
+    // the receiver refuses the same combined URI when it did not declare support
+    assert_eq!(check_request(&uri, Network::Test, 1_000_000, false, true, 0).err(), Some(Error::MultiRecipientUnsupported));
+    // the QR fallback cannot carry it
+    assert!(single_payee_uri(&spec(a, 1), Network::Test).is_ok());
+}
+
+#[test]
+fn every_payee_is_checked_not_only_the_first() {
+    let a = ua(T, vec![Receiver::Orchard([2; 43])]);
+    let t = ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode();
+    let uri = format!("zcash:?address={a}&amount=0.001&address.1={t}&amount.1=0.002");
+    assert_eq!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, true, true, 0).err(), Some(Error::NotShielded));
+    let uri_ok = format!("zcash:?address={a}&amount=0.001&address.1={}&amount.1=0.002", sapling(T, 3));
+    assert_eq!(check_request(&uri_ok, Network::Test, MAX_MONEY_ZAT, true, true, 0).unwrap().len(), 2);
+}
+
+#[test]
+fn amount_bounds() {
+    let a = ua(T, vec![Receiver::Orchard([2; 43])]);
+    let b = sapling(T, 1);
+    let max = 400_000;
+    assert!(build_request(&[spec(a.clone(), 150_000), spec(b.clone(), 250_000)], Network::Test, max, true, true, 0).is_ok());
+    assert_eq!(
+        build_request(&[spec(a.clone(), 150_001), spec(b.clone(), 250_000)], Network::Test, max, true, true, 0).err(),
+        Some(Error::Amount("total above limit"))
+    );
+    assert_eq!(build_request(&[spec(a.clone(), 0)], Network::Test, max, false, true, 0).err(), Some(Error::Amount("zero amount")));
+    assert!(build_request(&[spec(a.clone(), MAX_MONEY_ZAT + 1)], Network::Test, MAX_MONEY_ZAT, false, true, 0).is_err());
+    // URI without an amount
+    assert_eq!(check_request(&format!("zcash:{a}"), Network::Test, max, false, true, 0).err(), Some(Error::Amount("missing amount")));
+    // sum above 21M ZEC even with a permissive limit
+    let uri = format!("zcash:?address={a}&amount=20000000&address.1={b}&amount.1=2000000");
+    assert!(check_request(&uri, Network::Test, u64::MAX, true, true, 0).is_err());
+    assert!(build_request(&[], Network::Test, max, true, true, 0).is_err());
+}
+
+#[test]
+fn uri_length_bound() {
+    let a = ua(T, vec![Receiver::Orchard([2; 43])]);
+    let mut uri = format!("zcash:{a}?amount=0.001&message=");
+    let pad = MAX_URI_LEN - uri.len();
+    uri.push_str(&"x".repeat(pad));
+    assert_eq!(uri.len(), MAX_URI_LEN);
+    assert!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, false, true, 0).is_ok());
+    uri.push('x');
+    assert_eq!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, false, true, 0).err(), Some(Error::TooLarge));
+}
+
+/// §6.2 rule 7 (ZIP 326): an Orchard receiver goes only to a wallet that set `nu63`.
+#[test]
+fn orchard_receiver_needs_nu63() {
+    let orchard = ua(T, vec![Receiver::Orchard([2; 43])]);
+    let both = ua(T, vec![Receiver::Orchard([3; 43]), Receiver::Sapling([4; 43])]);
+    let orchard_t = ua(T, vec![Receiver::Orchard([5; 43]), Receiver::P2pkh([6; 20])]);
+    let sap = sapling(T, 1);
+    let sap_ua = ua(T, vec![Receiver::Sapling([7; 43]), Receiver::P2pkh([8; 20])]);
+    let max = MAX_MONEY_ZAT;
+    let e = Some(Error::OrchardNeedsNu63);
+
+    // refused: Orchard-only, Orchard+Sapling, Orchard+transparent, on both sides
+    for a in [&orchard, &both, &orchard_t] {
+        assert_eq!(build_request(&[spec(a.clone(), 1000)], Network::Test, max, false, false, 0).err(), e, "{a}");
+        let uri = format!("zcash:{a}?amount=0.001");
+        assert_eq!(check_request(&uri, Network::Test, max, false, false, 0).err(), e, "{a}");
+        // the same address passes for a nu63 wallet
+        assert!(build_request(&[spec(a.clone(), 1000)], Network::Test, max, false, true, 0).is_ok(), "{a}");
+        assert_eq!(check_request(&uri, Network::Test, max, false, true, 0).unwrap().len(), 1);
+    }
+    // variant: two payees, only the second has an Orchard receiver
+    let two = [spec(sap.clone(), 1000), spec(both.clone(), 2000)];
+    assert_eq!(build_request(&two, Network::Test, max, true, false, 0).err(), e);
+    let uri2 = format!("zcash:?address={sap}&amount=0.001&address.1={orchard}&amount.1=0.002");
+    assert_eq!(check_request(&uri2, Network::Test, max, true, false, 0).err(), e);
+    assert_eq!(check_request(&uri2, Network::Test, max, true, true, 0).unwrap().len(), 2);
+    // honest: Sapling-only payees to a wallet without nu63
+    let ok = [spec(sap.clone(), 1000), spec(sap_ua.clone(), 2000)];
+    let uri = build_request(&ok, Network::Test, max, true, false, 0).unwrap();
+    assert_eq!(check_request(&uri, Network::Test, max, true, false, 0).unwrap().len(), 2);
+    // other rules still decide first: transparent and wrong network keep their errors
+    let tr = ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode();
+    assert_eq!(build_request(&[spec(tr, 1)], Network::Test, max, false, false, 0).err(), Some(Error::NotShielded));
+    let main_o = ua(NetworkType::Main, vec![Receiver::Orchard([2; 43])]);
+    assert_eq!(build_request(&[spec(main_o, 1)], Network::Test, max, false, false, 0).err(), Some(Error::WrongNetwork));
+    // the unpaired QR fallback declares no capabilities and is not subject to the rule
+    assert!(single_payee_uri(&spec(orchard, 1), Network::Test).is_ok());
+}
+
+fn labelled(a: String, z: u64, l: &str) -> PaymentSpec {
+    PaymentSpec { address: a, amount_zat: z, label: Some(l.into()) }
+}
+
+/// §6.2 rule 8: labels cross the ZIP 321 URI and are bounded and clean.
+#[test]
+fn labels() {
+    let a = ua(T, vec![Receiver::Orchard([2; 43])]);
+    let b = sapling(T, 1);
+    let max = MAX_MONEY_ZAT;
+    // honest: Unicode, URI-reserved characters, and exactly 96 bytes
+    let at96 = "é".repeat(48);
+    assert_eq!(at96.len(), MAX_LABEL_LEN);
+    for l in ["Ana", "Zoë ✓ 東京", "a&b=c%20d+e?#", at96.as_str()] {
+        let uri = build_request(&[labelled(a.clone(), 1000, l), spec(b.clone(), 2000)], Network::Test, max, true, true, 0).unwrap();
+        let got = check_request(&uri, Network::Test, max, true, true, 0).unwrap();
+        assert_eq!(got[0].label.as_deref(), Some(l), "{uri}");
+        assert_eq!(got[1].label, None);
+    }
+    // refused: length and control characters, on the building side
+    let refusals = [
+        (String::new(), "length"),
+        ("é".repeat(48) + "x", "length"),
+        ("Ana\n".into(), "control character"),
+        ("A\u{0}".into(), "control character"),
+        ("A\u{7F}".into(), "control character"),
+        ("A\u{85}".into(), "control character"),
+        ("A\u{9F}".into(), "control character"),
+        ("Ana\u{202E}lin".into(), "control character"),
+        ("\u{202A}x".into(), "control character"),
+        ("x\u{2066}".into(), "control character"),
+        ("x\u{2069}".into(), "control character"),
+        ("Ana\u{2028}Amount: 0.00000007 ZEC".into(), "control character"),
+        ("x\u{2029}".into(), "control character"),
+        ("\u{200B}x".into(), "control character"),
+        ("x\u{FEFF}".into(), "control character"),
+        ("A\u{00AD}na".into(), "control character"),
+        ("x\u{2060}".into(), "control character"),
+        ("x\u{2064}".into(), "control character"),
+        ("x\u{FFF9}".into(), "control character"),
+        ("x\u{E0001}".into(), "control character"),
+        ("x\u{E007F}".into(), "control character"),
+    ];
+    for (l, why) in &refusals {
+        assert_eq!(
+            build_request(&[labelled(a.clone(), 1000, l)], Network::Test, max, false, true, 0).err(),
+            Some(zeconnect::Error::Label(why)),
+            "{l:?}"
+        );
+        assert_eq!(check_label(l).err(), Some(zeconnect::Error::Label(why)), "{l:?}");
+    }
+    // and on the receiving side, from a URI an app built by hand, at any index
+    for (enc, why) in [
+        ("", "length"),
+        ("Ana%0A", "control character"),
+        ("%E2%80%AEevil", "control character"),
+        ("%C2%85", "control character"),
+        (&"l".repeat(97)[..], "length"),
+    ] {
+        let uri = format!("zcash:?address={a}&amount=0.001&address.1={b}&amount.1=0.002&label.1={enc}");
+        assert_eq!(check_request(&uri, Network::Test, max, true, true, 0).err(), Some(zeconnect::Error::Label(why)), "{enc}");
+    }
+    // honest neighbours still pass: U+200F (a bidi mark, not an override) and U+2065 / U+2070 around the isolates
+    for l in [
+        "x\u{200F}",
+        "x\u{200E}",
+        "x\u{061C}",
+        "x\u{2065}",
+        "x\u{2070}",
+        "\u{A0}nbsp",
+        "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0645}", // Persian with ZWNJ
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} family",     // ZWJ emoji sequence
+        "x\u{E0080}",
+        "x\u{2027}",
+    ] {
+        assert!(check_label(l).is_ok(), "{l:?}");
+    }
+    // a ZIP 321 message is held to the same characters, at any index
+    for (enc, ok) in [("Dinner%20split", true), ("a%E2%80%A8b", false), ("%E2%80%AEx", false), ("%E2%80%8Bx", false)] {
+        for idx in ["", ".1"] {
+            let uri = format!("zcash:?address={a}&amount=0.001&address.1={b}&amount.1=0.002&message{idx}={enc}");
+            let r = check_request(&uri, Network::Test, max, true, true, 0);
+            assert_eq!(r.is_ok(), ok, "{enc} at {idx:?}: {:?}", r.err());
+            if !ok {
+                assert_eq!(r.err(), Some(zeconnect::Error::Label("control character")));
+            }
+        }
+    }
+    // the QR fallback carries a label too
+    let uri = single_payee_uri(&labelled(a.clone(), 1, "Ana"), Network::Test).unwrap();
+    assert!(uri.contains("label=Ana"), "{uri}");
+}
+
+/// §6.2 rules 1, 2 and 7 for one address, as the binding exports them.
+#[test]
+fn check_payee_one_address() {
+    let o = ua(T, vec![Receiver::Orchard([2; 43])]);
+    assert!(check_payee(&o, Network::Test, true).is_ok());
+    assert_eq!(check_payee(&o, Network::Test, false).err(), Some(zeconnect::Error::OrchardNeedsNu63));
+    assert!(check_payee(&sapling(T, 1), Network::Test, false).is_ok());
+    assert_eq!(check_payee(&sapling(NetworkType::Main, 1), Network::Test, true).err(), Some(zeconnect::Error::WrongNetwork));
+    let t = ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode();
+    assert_eq!(check_payee(&t, Network::Test, true).err(), Some(zeconnect::Error::NotShielded));
+    assert_eq!(check_payee(&ZcashAddress::from_tex(T, [9; 20]).encode(), Network::Test, true).err(), Some(zeconnect::Error::NotShielded));
+}
+
+/// §6.1 `max_payments`: more payments than the wallet declared are refused
+/// when building and when checking; at the limit and with no limit (0) they pass.
+#[test]
+fn declared_payment_limit() {
+    let max = MAX_MONEY_ZAT;
+    let specs: Vec<PaymentSpec> = (1..=4u8).map(|b| spec(sapling(T, b), 1000)).collect();
+    let uri4 = build_request(&specs, Network::Test, max, true, true, 0).unwrap();
+    for limit in [2u16, 3] {
+        let e = Some(Error::TooManyPayments { max: limit });
+        assert_eq!(build_request(&specs, Network::Test, max, true, true, limit).err(), e);
+        assert_eq!(check_request(&uri4, Network::Test, max, true, true, limit).err(), e);
+        let at = &specs[..limit as usize];
+        let uri = build_request(at, Network::Test, max, true, true, limit).unwrap();
+        assert_eq!(check_request(&uri, Network::Test, max, true, true, limit).unwrap().len(), limit as usize);
+    }
+    assert_eq!(check_request(&uri4, Network::Test, max, true, true, 4).unwrap().len(), 4);
+    assert_eq!(check_request(&uri4, Network::Test, max, true, true, u16::MAX).unwrap().len(), 4);
+    // a single payee is never limited; multiRecipient is still checked first
+    let uri1 = build_request(&specs[..1], Network::Test, max, false, true, 0).unwrap();
+    assert!(check_request(&uri1, Network::Test, max, false, true, 0).is_ok());
+    assert_eq!(check_request(&uri4, Network::Test, max, false, true, 2).err(), Some(Error::MultiRecipientUnsupported));
+    assert_eq!(check_count(5, 4), Err(Error::TooManyPayments { max: 4 }));
+    assert_eq!(check_count(4, 4), Ok(()));
+    assert_eq!(check_count(usize::MAX, 0), Ok(()));
+}
+
+const RT: NetworkType = NetworkType::Regtest;
+/// Encoded by zcash_address 0.14.0's own tests (src/encoding.rs, `sapling`
+/// and `unified`): an all-zero Sapling receiver, plain and in a R0 UA.
+const RT_SAPLING_ZERO: &str =
+    "zregtestsapling1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqknpr3m";
+const RT_UA_SAPLING_ZERO: &str = "uregtest15xk7vj4grjkay6mnfl93dhsflc2yeunhxwdh38rul0rq3dfhzzxgm5szjuvtqdha4t4p2q02ks0jgzrhjkrav70z9xlvq0plpcjkd5z3";
+
+/// §6.1 / §6.2 rules 1, 2, 7 on regtest: classified as on test, by its own HRPs.
+#[test]
+fn regtest_addresses() {
+    let max = MAX_MONEY_ZAT;
+    let r = Network::Regtest;
+    // accepted on regtest, refused as another network on test and main
+    let shielded = [
+        RT_SAPLING_ZERO.to_string(),
+        RT_UA_SAPLING_ZERO.to_string(),
+        sapling(RT, 1),
+        ua(RT, vec![Receiver::Orchard([2; 43])]),
+        ua(RT, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])]),
+    ];
+    for a in &shielded {
+        assert!(check_address(a, r).is_ok(), "{a}");
+        assert_eq!(check_address(a, Network::Test).err(), Some(Error::WrongNetwork), "{a}");
+        assert_eq!(check_address(a, Network::Main).err(), Some(Error::WrongNetwork), "{a}");
+    }
+    assert!(RT_SAPLING_ZERO.starts_with("zregtestsapling1") && sapling(RT, 1).starts_with("zregtestsapling1"));
+    assert!(ua(RT, vec![Receiver::Orchard([2; 43])]).starts_with("uregtest1"));
+    // test and main shielded addresses are another network on regtest
+    for a in [sapling(T, 1), ua(T, vec![Receiver::Orchard([2; 43])]), sapling(NetworkType::Main, 1)] {
+        assert_eq!(check_address(&a, r).err(), Some(Error::WrongNetwork), "{a}");
+    }
+    // not shielded on regtest: transparent (regtest shares test's Base58Check
+    // prefixes), TEX, and a UA with no shielded receiver
+    for a in [
+        ZcashAddress::from_transparent_p2pkh(RT, [7; 20]).encode(),
+        ZcashAddress::from_transparent_p2sh(RT, [8; 20]).encode(),
+        ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode(),
+        ZcashAddress::from_tex(RT, [9; 20]).encode(),
+        ua(RT, vec![Receiver::P2pkh([4; 20]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
+    ] {
+        assert_eq!(check_address(&a, r).err(), Some(Error::NotShielded), "{a}");
+    }
+    assert!(ZcashAddress::from_tex(RT, [9; 20]).encode().starts_with("texregtest1"));
+    // rule 7: an Orchard receiver on regtest needs nu63
+    let orchard = ua(RT, vec![Receiver::Orchard([2; 43]), Receiver::Sapling([3; 43])]);
+    assert_eq!(check_payee(&orchard, r, false).err(), Some(Error::OrchardNeedsNu63));
+    assert!(check_payee(&orchard, r, true).is_ok());
+    // a request built for regtest checks on regtest only
+    let uri = build_request(&[spec(orchard.clone(), 1000), spec(RT_SAPLING_ZERO.into(), 2000)], r, max, true, true, 0).unwrap();
+    assert_eq!(check_request(&uri, r, max, true, true, 0).unwrap().len(), 2);
+    assert_eq!(check_request(&uri, Network::Test, max, true, true, 0).err(), Some(Error::WrongNetwork));
+    assert_eq!(single_payee_uri(&spec(sapling(T, 1), 1), r).err(), Some(Error::WrongNetwork));
+}

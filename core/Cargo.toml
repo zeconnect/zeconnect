@@ -1,0 +1,37 @@
+[package]
+name = "zeconnect"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+base64 = "0.23.1"
+bhttp = "=0.8.0"
+hpke-rs = { version = "=0.8.1", default-features = false, features = ["libcrux", "std"] }
+hpke-rs-crypto = "=0.8.0"
+libcrux-chacha20poly1305 = "=0.0.11"
+libcrux-hkdf = "=0.0.10"
+libcrux-kem = "=0.0.11"
+libcrux-sha2 = "=0.0.10"
+rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+zcash_address = "=0.14.0"
+zcash_protocol = "=0.11.0"
+zeroize = { version = "1", features = ["derive"] }
+zip321 = "=0.10.0"
+
+[dev-dependencies]
+bech32 = "=0.11.1"
+f4jumble = "=0.1.2"
+hex = "0.4"
+# The ML-KEM under libcrux-kem's X-Wing, at the version Cargo.lock holds.
+libcrux-ml-kem = "=0.0.12"
+# The X25519 under libcrux-kem's X-Wing, at the version Cargo.lock holds.
+libcrux-curve25519 = "=0.0.10"
+serde_json = "1"
+
+[features]
+dev-relay = []
+# Entry points for core/fuzz only: sealing arbitrary bodies and handshake
+# blocks. Never enabled by the ffi crate.
+fuzzing = []

@@ -1,0 +1,32 @@
+# Installed by the zeconnect deploy kit (mailbox/deploy); uninstall.sh removes it.
+[Unit]
+Description=zeconnect TLS front on :8443
+After=network-online.target @APP@.service
+Wants=network-online.target
+
+[Service]
+User=zeconnect
+Group=zeconnect
+ExecStart=/opt/zeconnect/bin/zeconnect-tls-front 0.0.0.0:8443 @UPSTREAM@ --cert /opt/zeconnect/var/tls/cert.pem --key /opt/zeconnect/var/tls/key.pem@FRONT_ARGS@
+Restart=on-failure
+RestartSec=5
+# MAX_CONNECTIONS (512) x 2 sockets, plus the listener and the files read.
+LimitNOFILE=4096
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=100
+NoNewPrivileges=true
+ProtectSystem=strict
+# Each unit sees only its own secrets: the token only in zeconnect-cert, the gateway seed only in zeconnect-mailbox.
+InaccessiblePaths=-/opt/zeconnect/cloudflare.token -/opt/zeconnect/var/lego -/opt/zeconnect/var/gateway.seed
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,228 @@
+//! Payment request rules (docs/CONNECT.md §6.2). One implementation, run by
+//! the app before sending and by the wallet before showing anything.
+
+use zcash_address::unified::{self, Container, Receiver};
+use zcash_address::{ConversionError, TryFromAddress, ZcashAddress};
+use zcash_protocol::consensus::NetworkType;
+use zcash_protocol::value::Zatoshis;
+use zip321::{Payment, TransactionRequest};
+
+use crate::Error;
+use crate::messages::{MAX_MONEY_ZAT, Network};
+
+pub const MAX_URI_LEN: usize = 3800;
+/// Longest payment label, in UTF-8 bytes (§6.2 rule 8).
+pub const MAX_LABEL_LEN: usize = 96;
+
+/// One payee as the app asks for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentSpec {
+    pub address: String,
+    pub amount_zat: u64,
+    /// Who is paid, as the wallet's approval screen shows it (ZIP 321 `label`).
+    pub label: Option<String>,
+}
+
+/// A payee that passed every rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedPayment {
+    pub address: String,
+    pub amount_zat: u64,
+    pub label: Option<String>,
+}
+
+/// §6.2 rule 8: 1..=96 bytes of UTF-8 with no control character (Unicode
+/// general category Cc) and no bidirectional embedding, override or
+/// isolate (U+202A..=U+202E, U+2066..=U+2069), which reorder what the
+/// approval screen shows.
+pub fn check_label(label: &str) -> Result<(), Error> {
+    if label.is_empty() || label.len() > MAX_LABEL_LEN {
+        return Err(Error::Label("length"));
+    }
+    check_shown_text(label)
+}
+
+/// §6.2 rule 8's characters: no control character (Cc), no line or
+/// paragraph separator, no bidi embedding, override or isolate, and no
+/// invisible character. Bidi marks (U+061C, U+200E, U+200F) and U+200C and
+/// U+200D (zero-width non-joiner and joiner) are allowed: right-to-left
+/// text, scripts and emoji sequences need them.
+pub fn check_shown_text(text: &str) -> Result<(), Error> {
+    let hidden = |c: char| {
+        matches!(
+            c,
+            '\u{00AD}'
+                | '\u{180E}'
+                | '\u{200B}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+    };
+    if text.chars().any(|c| c.is_control() || hidden(c)) {
+        return Err(Error::Label("control character"));
+    }
+    Ok(())
+}
+
+/// Accepts Sapling addresses and Unified Addresses holding an Orchard or
+/// Sapling receiver; every other address kind is unsupported. `orchard` is
+/// set when the address carries an Orchard receiver (typecode 0x03).
+struct Shielded {
+    orchard: bool,
+}
+
+impl TryFromAddress for Shielded {
+    type Error = &'static str;
+
+    fn try_from_sapling(_: NetworkType, _: [u8; 43]) -> Result<Self, ConversionError<Self::Error>> {
+        Ok(Shielded { orchard: false })
+    }
+
+    fn try_from_unified(
+        _: NetworkType,
+        ua: unified::Address,
+    ) -> Result<Self, ConversionError<Self::Error>> {
+        let items = ua.items();
+        let orchard = items.iter().any(|r| matches!(r, Receiver::Orchard(_)));
+        let sapling = items.iter().any(|r| matches!(r, Receiver::Sapling(_)));
+        if orchard || sapling { Ok(Shielded { orchard }) } else { Err(ConversionError::User("no shielded receiver")) }
+    }
+}
+
+fn network_type(n: Network) -> NetworkType {
+    match n {
+        Network::Main => NetworkType::Main,
+        Network::Test => NetworkType::Test,
+        Network::Regtest => NetworkType::Regtest,
+    }
+}
+
+/// Refuses anything but a shielded recipient on `network`.
+pub fn check_address(addr: &str, network: Network) -> Result<ZcashAddress, Error> {
+    classify(addr, network).map(|(a, _)| a)
+}
+
+/// [`check_address`], also reporting whether the address has an Orchard receiver.
+fn classify(addr: &str, network: Network) -> Result<(ZcashAddress, bool), Error> {
+    let parsed = ZcashAddress::try_from_encoded(addr).map_err(|_| Error::NotShielded)?;
+    match parsed.clone().convert_if_network::<Shielded>(network_type(network)) {
+        Ok(Shielded { orchard }) => Ok((parsed, orchard)),
+        Err(ConversionError::IncorrectNetwork { .. }) => Err(Error::WrongNetwork),
+        Err(_) => Err(Error::NotShielded),
+    }
+}
+
+/// Rules 1, 2 and 7 of §6.2 for one payee. An address with an Orchard
+/// receiver goes only to a wallet that declared `nu63`, even when it also
+/// has a Sapling receiver: the wallet chooses the receiver, so it could pay
+/// the Orchard one.
+pub fn check_payee(addr: &str, network: Network, nu63: bool) -> Result<ZcashAddress, Error> {
+    let (parsed, orchard) = classify(addr, network)?;
+    if orchard && !nu63 {
+        return Err(Error::OrchardNeedsNu63);
+    }
+    Ok(parsed)
+}
+
+/// Refuses more payments than a wallet that declared `max_payments` takes
+/// in one request (§6.1); 0 is no declared limit.
+pub fn check_count(count: usize, max_payments: u16) -> Result<(), Error> {
+    if max_payments != 0 && count > max_payments as usize {
+        return Err(Error::TooManyPayments { max: max_payments });
+    }
+    Ok(())
+}
+
+/// Parses a ZIP 321 URI and applies every rule of §6.2. `max_payments` is
+/// the wallet's declared limit, 0 for none.
+pub fn check_request(
+    uri: &str,
+    network: Network,
+    max_zat: u64,
+    multi_recipient: bool,
+    nu63: bool,
+    max_payments: u16,
+) -> Result<Vec<CheckedPayment>, Error> {
+    if uri.len() > MAX_URI_LEN {
+        return Err(Error::TooLarge);
+    }
+    let req = TransactionRequest::from_uri(uri).map_err(|_| Error::Malformed("ZIP 321 URI"))?;
+    let payments = req.payments();
+    if payments.is_empty() {
+        return Err(Error::Malformed("no payments"));
+    }
+    if payments.len() > 1 && !multi_recipient {
+        return Err(Error::MultiRecipientUnsupported);
+    }
+    check_count(payments.len(), max_payments)?;
+    let mut total: u64 = 0;
+    let mut out = Vec::with_capacity(payments.len());
+    for p in payments.values() {
+        let address = p.recipient_address().encode();
+        check_payee(&address, network, nu63)?;
+        let amount = p.amount().ok_or(Error::Amount("missing amount"))?.into_u64();
+        if amount == 0 {
+            return Err(Error::Amount("zero amount"));
+        }
+        let label = p.label().cloned();
+        if let Some(l) = &label {
+            check_label(l)?;
+        }
+        if let Some(m) = p.message() {
+            check_shown_text(m)?;
+        }
+        total = total.checked_add(amount).ok_or(Error::Amount("total overflows"))?;
+        out.push(CheckedPayment { address, amount_zat: amount, label });
+    }
+    if total > max_zat || total > MAX_MONEY_ZAT {
+        return Err(Error::Amount("total above limit"));
+    }
+    Ok(out)
+}
+
+/// Builds the ZIP 321 URI for `specs` and checks it with [`check_request`].
+pub fn build_request(
+    specs: &[PaymentSpec],
+    network: Network,
+    max_zat: u64,
+    multi_recipient: bool,
+    nu63: bool,
+    max_payments: u16,
+) -> Result<String, Error> {
+    if specs.is_empty() {
+        return Err(Error::Malformed("no payments"));
+    }
+    if specs.len() > 1 && !multi_recipient {
+        return Err(Error::MultiRecipientUnsupported);
+    }
+    check_count(specs.len(), max_payments)?;
+    let mut payments = Vec::with_capacity(specs.len());
+    for s in specs {
+        let addr = check_payee(&s.address, network, nu63)?;
+        if s.amount_zat == 0 {
+            return Err(Error::Amount("zero amount"));
+        }
+        let amount = Zatoshis::from_u64(s.amount_zat).map_err(|_| Error::Amount("above 21M ZEC"))?;
+        if let Some(l) = &s.label {
+            check_label(l)?;
+        }
+        let payment = Payment::new(addr, Some(amount), None, s.label.clone(), None, Vec::new())
+            .map_err(|_| Error::Malformed("ZIP 321 payment"))?;
+        payments.push(payment);
+    }
+    let uri = TransactionRequest::new(payments).map_err(|_| Error::Malformed("ZIP 321"))?.to_uri();
+    check_request(&uri, network, max_zat, multi_recipient, nu63, max_payments)?;
+    Ok(uri)
+}
+
+/// A plain `zcash:` URI for a wallet that is not paired (QR fallback).
+/// Exactly one payee: today's wallets drop every payee after the first.
+/// The scanning wallet declares no capabilities, so rule 7 does not apply:
+/// ZIP 326 binds that wallet directly.
+pub fn single_payee_uri(spec: &PaymentSpec, network: Network) -> Result<String, Error> {
+    build_request(std::slice::from_ref(spec), network, MAX_MONEY_ZAT, false, true, 0)
+}

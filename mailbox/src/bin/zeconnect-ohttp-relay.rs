@@ -1,0 +1,89 @@
+//! zeconnect-ohttp-relay LISTEN GATEWAY_URL
+//!
+//! Oblivious HTTP relay (RFC 9458 §6.2): forwards each `POST /` carrying
+//! `message/ohttp-req` to GATEWAY_URL (an http or https URL ending in
+//! /.well-known/ohttp-gateway; https is verified against the webpki roots)
+//! with only the content type and the body, and returns the gateway's
+//! status, content type and body. It logs nothing. Unlinkability holds only
+//! when the relay is run by a party other than the directory's operator
+//! (docs/CONNECT.md §3.1).
+use std::sync::Arc;
+use std::time::Duration;
+
+use zeconnect::ohttp::ENC_REQUEST_LEN;
+use zeconnect_mailbox::HttpAnswer;
+use zeconnect_mailbox::http::{LIMITS, Req};
+
+/// Gateway requests in flight at once; each holds one blocking thread for
+/// at most the agent's 20 s timeout.
+const UPSTREAM: usize = 64;
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let (Some(listen), Some(gateway)) = (args.next(), args.next()) else {
+        eprintln!("usage: zeconnect-ohttp-relay LISTEN GATEWAY_URL");
+        std::process::exit(2)
+    };
+    let listener = std::net::TcpListener::bind(&listen).unwrap_or_else(|e| {
+        eprintln!("bind {listen}: {e}");
+        std::process::exit(2)
+    });
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .into();
+    eprintln!("zeconnect-ohttp-relay on {listen} -> {gateway}");
+    let gateway: Arc<str> = gateway.into();
+    let upstream = Arc::new(tokio::sync::Semaphore::new(UPSTREAM));
+    let served = zeconnect_mailbox::http::run(listener, LIMITS, ENC_REQUEST_LEN + 1, move |r: Req| {
+        let (agent, gateway, upstream) = (agent.clone(), gateway.clone(), upstream.clone());
+        async move {
+            if r.method != "POST" || r.path != "/" {
+                return answer(404, "text/plain", Vec::new());
+            }
+            if r.body.is_empty() {
+                return answer(400, "text/plain", Vec::new());
+            }
+            let Ok(_slot) = upstream.acquire_owned().await else {
+                return answer(503, "text/plain", Vec::new());
+            };
+            tokio::task::spawn_blocking(move || forward(&agent, &gateway, r))
+                .await
+                .unwrap_or_else(|_| answer(502, "text/plain", Vec::new()))
+        }
+    });
+    eprintln!("serve {listen}: {served:?}");
+    std::process::exit(2)
+}
+
+fn answer(status: u16, content_type: &'static str, body: Vec<u8>) -> HttpAnswer {
+    HttpAnswer { status, content_type, body }
+}
+
+/// The types the gateway answers a POST with (zeconnect_mailbox::handle_http);
+/// any other is answered as octet-stream.
+fn known_type(ct: &str) -> &'static str {
+    let t = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    match t.as_str() {
+        "message/ohttp-res" => "message/ohttp-res",
+        "application/problem+json" => "application/problem+json",
+        "text/plain" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+fn forward(agent: &ureq::Agent, gateway: &str, r: Req) -> HttpAnswer {
+    let ct = r.content_type.unwrap_or_default();
+    match agent.post(gateway).header("Content-Type", &ct).send(&r.body[..]) {
+        Ok(mut resp) => {
+            let status = resp.status().as_u16();
+            let rct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).map_or("text/plain", known_type);
+            match resp.body_mut().with_config().limit(1 << 16).read_to_vec() {
+                Ok(b) => answer(status, rct, b),
+                Err(_) => answer(502, "text/plain", Vec::new()),
+            }
+        }
+        Err(_) => answer(502, "text/plain", Vec::new()),
+    }
+}

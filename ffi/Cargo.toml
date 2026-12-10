@@ -1,0 +1,30 @@
+[package]
+name = "zeconnect_ffi"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Task-level zeconnect API across a foreign function boundary."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+name = "zeconnect_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+zeconnect = { path = "../core" }
+uniffi = { version = "=0.31.0", features = ["cli", "scaffolding-ffi-buffer-fns"] }
+
+[features]
+# Allows an http relay for a local mailbox; never in a release build.
+dev-relay = ["zeconnect/dev-relay"]
+
+# No `panic = "abort"` in any profile: uniffi's catch_unwind turns a panic
+# into an error only when panics unwind.
+
+[dev-dependencies]
+zcash_address = "=0.14.0"
+zcash_protocol = "=0.11.0"

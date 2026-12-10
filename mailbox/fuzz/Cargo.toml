@@ -1,0 +1,33 @@
+[package]
+name = "zeconnect-mailbox-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.10"
+zeconnect_mailbox = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "mailbox_path"
+path = "fuzz_targets/mailbox_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mailbox_store"
+path = "fuzz_targets/mailbox_store.rs"
+test = false
+doc = false
+bench = false

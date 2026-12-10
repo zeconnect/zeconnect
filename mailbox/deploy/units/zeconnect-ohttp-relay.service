@@ -1,0 +1,32 @@
+# Installed by the zeconnect deploy kit (mailbox/deploy); uninstall.sh removes it.
+[Unit]
+Description=zeconnect Oblivious HTTP relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=zeconnect
+Group=zeconnect
+ExecStart=/opt/zeconnect/bin/zeconnect-ohttp-relay 127.0.0.1:8788 https://@MAILBOX_HOST@:8443/.well-known/ohttp-gateway
+Restart=on-failure
+# Above the 1024 connections the server takes at once (mailbox/src/http.rs).
+LimitNOFILE=8192
+RestartSec=5
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=100
+NoNewPrivileges=true
+ProtectSystem=strict
+# Each unit sees only its own secrets: the token only in zeconnect-cert, the gateway seed only in zeconnect-mailbox.
+InaccessiblePaths=-/opt/zeconnect/cloudflare.token -/opt/zeconnect/var
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,490 @@
+{
+  "addresses": [
+    {
+      "address": "zu1k48e7edzgj2vdurrnjqw8dpv3yht98zq6hvpzhrwsn492e3k0jm94ctx3gvn9sk4znu6qvy7rsk9ddq96493vmacfejvcm3xsgtzdufh",
+      "name": "r2 orchard",
+      "network": 0,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zu1ntuuchdfns2v3excydkfzpefx5x0jrtswya52ut2azmj8pau46ppm6us2e08v5w6r7ycmh4c53c9pwgvwy8ngln89cesm5l5ng8zq5u7",
+      "name": "r2 sapling",
+      "network": 0,
+      "outcome": "sapling"
+    },
+    {
+      "address": "zu17svpgt7a6slscaytswkwyegypnv9spz9fjzt79aswg4yqmqczawwheppgs5daedggwzfh7vxkmrz4hayyg8u82yzpsu9ncg974mm3ssle488eyzu68c5jylh20majgg6eqqj4pz5djgzx3chfg9frvy6r4scdlgjajyl7td42kg53gysfgmq66zm5y",
+      "name": "r2 sapling+orchard, expiry height",
+      "network": 0,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zu1thgx35yuymxqe3na9a6npaapsk9afcvehsxj83kh04pzfn5lcfv44mu255qmylakxnphwfaas5xlu2n060trk4ampl8vfw73zs7n7p3d923lrdllls4h6qg5",
+      "name": "r2 orchard, expiry time",
+      "network": 0,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zu1zjkfenhw29sevdjvvrtpv9lsxcxfhxpu8vujk73l8yg97xg2udw8p4prhtuyc49y6rzj4cdhhyr7mvatvfeansfdy4w6yn4aj070yj23gyn2x5xc4yu",
+      "name": "r2 sapling, should-understand metadata 0xC0",
+      "network": 0,
+      "outcome": "sapling"
+    },
+    {
+      "address": "tu1rmqqp2zdn227v4jag62xgxrx244q4e02leaj8fxweyv980m90ysgrlt8gce0ykqx54lh7rntkwgv6zewqvdqwepej9ls3t4ghwe5uwu0svgftgj3kahztxawqpm4yhy2mh60qa80gll",
+      "name": "r2 p2pkh+orchard (tu)",
+      "network": 0,
+      "outcome": "orchard"
+    },
+    {
+      "address": "tu1pm75uxh53yxwh0uzcqqtkk8aqxjdph3m8d9lt9euazq7fex3v4f7a7xlkna9ytaapn0hy0ryp0nznpgnw8ja5yljd6qt3vqd9eq5a8",
+      "name": "r2 p2pkh+unknown data (tu)",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu1hvutx3uer5l4m97mdaph6k6crphd8l8yr49zk8ps62q0nkr326uatn574s44gr273d25p3mktqsmmpuhl7uhvjs9knvmjtm2szx2t7tum8egaq985qkyqvnewej",
+      "name": "r2 orchard+unknown data 0x30",
+      "network": 0,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zu1gk7y2ngl3yrwdxhyng07jp2hs8755u20d5lqrgj7jm7l5zg0f2hmpxfl3wklwalgcfmspl7xpkmr33ygr5k90z4tdv5xurcxvxa",
+      "name": "r2 unknown data only",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "u1lle85f4qkaeht7wlvatc9hnr2dge3d697s8qlq03f04sr9d5mtw9fl4vwc6na0ma8mh3x2qgv0wq2slqmcmgtme72s2t869w6v4hhepe",
+      "name": "r0 orchard",
+      "network": 0,
+      "outcome": "orchard"
+    },
+    {
+      "address": "u1lv0snv6zzjtwrrl692v0r9fxk2z8n8h2z6v2q340gn32mccxks2p46z8jdth2dse2ktmanrz3ywh9z36qa5ka8pqydcemlazaywqs7x8usy3cnmss5z",
+      "name": "r0 sapling, should-understand metadata 0xC0",
+      "network": 0,
+      "outcome": "sapling"
+    },
+    {
+      "address": "zutest1q82nz3uu7wf9p49sruzja4gg8q4fvucqtw88f9nzr4nszrvcy5pknwd8xyp2kmvffq5730zfywqhcju7r798flnfl8utta44qv002794",
+      "name": "r2 orchard on another network",
+      "network": 0,
+      "outcome": "WrongNetwork"
+    },
+    {
+      "address": "tutest1gflcxje9a8cpqz5l9lntz6mq523yzzm78mkv6kr36xq3dwfhxxl4p9dcf3z8lt24z9f4sudlnylma4ckwt68hvx7ljsdx0cg0ss57s78k560jxxn6fmmc6g30h069rp9vcr7jpv04k5",
+      "name": "r2 p2pkh+sapling (tu) on another network",
+      "network": 0,
+      "outcome": "WrongNetwork"
+    },
+    {
+      "address": "zu1s6ma9azr9zajmxur8qlrshwvrd27el0z38rljgs2yranlxkcq0qukc8sk0dkev9tjxtyh32p7de7w0ygts9n6xp9pt46t0sy7dj0dxe00ea98p4wejzdhkguf4vz5gnq0hds7qkjpwn",
+      "name": "zu holding a p2pkh receiver",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu1szgpn82ulgrp62335eyp67am2euqcugfxql72f22flae8z8kpw8kjczpvtmds60aglm078ny7x9l0rmephhrdrgeuh4nyqped0xry67vmrwsg7hdp5",
+      "name": "zu, must-understand metadata 0xE2",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "u1yspg6a9d3zwan6nr605ykemvgrc0kek0k8hlmat3lzesq904s4yqzpuzj5cclvlv6rm78j373fmqf00y4k2znxu0gj7jxq422khmclpun9nqv48zlv",
+      "name": "r0, expiry height",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu1zrm9w5dpuccuukl66d8h68ny8ja2gwsntlscjlxt7qfqsu6xl9jyg66g3m693f2l6jrnrvmnz0lf6h5p875sqghte67q5ah7x23xjh7r7pz3vqteyfyn2v285qh0u9dc8tfyz4rkvrzaghyrnp07aa2vkasmfzs4pmc9prrauv2wrcvn",
+      "name": "zu, items out of order",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu12sjase9dd2psls7mxdj98ckejqtn4euk0x4g93wru3q7r7ftswtyyq7k0ytelaat88du4m2zhgdg0pldc9qp30qq8r49wf4sh825mu8khxmfs6xd3gcph9pujqs3fd7dqtycaqea6pl022uy7fpl92098zd7pplllepu3xuegcjx0f3p",
+      "name": "zu, duplicate orchard",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu1uagv6w0kd5r3r553fj82t0vy2h6me3q572nssgj4q4dlurpky8eh04p5ate57dr9kn3kktla38f7mqtcml6evdnjr8quw0pknn6ypgfl4qs0en0e",
+      "name": "zu, expiry height of 3 bytes",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu1u9xucnme0ljy4jwzw4ylepvmqz3cap5lzm4ezfas0czn7uzedr2duyfng9gsscmu5wu55zj02ese2gm2h787hf9tysahrcswmzgj2da9ucaslhrvhz",
+      "name": "zu, expiry time of 4 bytes",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu1jsgp3r6tl77qdt7fqtsdnaf2tgxglqaerne0z7vfrkz0n8jsvxmf23d722833q3fjwt0jg92u5hdy9twe9gawc4eslgvjn5w3q5qtm",
+      "name": "zu, orchard receiver of 42 bytes",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu167v4z020ek5th4zsfcxsa7ft8m00yr5rr5twxvdaxuz8cx6836q87uqfqel8n3w4kkvtuhs9yeh4kcz8ers9r9auggztxctkzvr92hsq",
+      "name": "zu padded with the r0 hrp",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "tu1dxygg8mv8mulpeeegmgwtky838g69g83qjde37ft5344d023kuz4eh0engzm58tw2d23k5j3h4cs3xnax2m5r6vd4v34wyv2m48gffcr8xjaz78c5upqnuy3n0xzgnmwnvz876p4qz62ckm7g6mc8gjq0gymzzaf8el39jk60c438l",
+      "name": "tu, p2pkh and p2sh",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu1n2mtrkmhwu39vfgpq73t40wrpmg9dgfcxhm3h7v6rxw7x5893m6ll6p3gwngm9tjn424rvv5a0c7mt8vur5d04khtrv0k6vue6f",
+      "name": "zu, metadata only",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest19cy9xjfqmxfqr9pdjphx29hmg7nkaemcz4u64ak4atfmf6d0vhxuaekfug5cnzqlel80sef9ed4uwqu4c4w0x52xu8gc7es8wqkvqyfw2g6ch5rgm377fnhru6y6kamwx9ma5r3y626",
+      "name": "zu of another network holding a p2pkh receiver",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu1leyqh9vz3puez9hz05fn0thha738duf25kkc6p08jrnl5wkslkz00rdc706vm467hew8y6zwnpdzf00pzdmgdz5zcy3gyy2dqv3qxq0u",
+      "name": "zu framed, orchard",
+      "network": 0,
+      "outcome": "orchard"
+    },
+    {
+      "address": "tu13rypdemdaf75tdvyyaseuk0wn8k78ey6zcxaxwq52stnhz34q2cj6n9cgne4hczc4lfa58xsf88ntzfjct5spu93z4hwvwn3tk9zkkufuf7mj7guhphq7ckcwvanyt4cem9mcvh5eyx9npsu9zqqj",
+      "name": "tu framed, p2pkh+sapling+expiry",
+      "network": 0,
+      "outcome": "sapling"
+    },
+    {
+      "address": "zutest1va7ew9qzrdgq4htswl3dsu5pe6l47phnv5mkjreupyy7nz55nmga0sa8a06pq2zct4kwqztxnhdnyzcmcr37puvrys4q22492gvzz27d",
+      "name": "r2 orchard",
+      "network": 1,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zutest1cz4nt4jsyzzxe558c5gkkd7qgfgkthrhpn46rjze4v2m27wtewpv3crzwqjklwr8a5yx4tuywa487fpw87gc0yhjfh68anjzav0vjkyg",
+      "name": "r2 sapling",
+      "network": 1,
+      "outcome": "sapling"
+    },
+    {
+      "address": "zutest1cqaew8efcm69x2xytq4jfcgpdx0lagp9u72m9grjlzjjj56z4es62tf34d52vx9z59nm24scejkgn0clqgk968dfway42ekylshfj2wju0vexljnz8h2ua52229wzkfpkn3tdx7x97utvkx9kzhj8czr052fmchpdn758ck7rwn4cmnfpmqq05znm7",
+      "name": "r2 sapling+orchard, expiry height",
+      "network": 1,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zutest14rz7qzwvrsxkdtp86c2jh488wjj7s9j77d0khzn76hu6g76rngmmfuv0kvauns7qmfy8xxpqt56zsqdsycgajkzluagkyjr5028mjwdjs6tsmt87ku5lu0dx",
+      "name": "r2 orchard, expiry time",
+      "network": 1,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zutest1j5psywu3qszmd480um6pss6lz7s9u97weqv9el3qajw26vvzlkqd0wgw8p3s989n9paywqq0sasdx8dz0qzr05jwts6t52la9r82ugqtew6fjt2ruvy",
+      "name": "r2 sapling, should-understand metadata 0xC0",
+      "network": 1,
+      "outcome": "sapling"
+    },
+    {
+      "address": "tutest1yfdpgwjcxutmrnwkkca3yx2rer2n07g7q0vwmmsgf9gj2yt0z5qeqgnx5f4j7ewjsvvym6uwvpdv37ag0xgxan5qfyxxug5cxe0pvjtxjz7wna9aynakl4p96ngglh2hukx4v8zaxas",
+      "name": "r2 p2pkh+orchard (tu)",
+      "network": 1,
+      "outcome": "orchard"
+    },
+    {
+      "address": "tutest1gkpp4wpy0vvuad8quvnj0zul7v7ae68prcw9tkhun4sks6v2rmtuuf25xrr9nved0g3j3x06hmwwacc2jgp00k5jkqc0lg4clxzuj4",
+      "name": "r2 p2pkh+unknown data (tu)",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest18nfgsdju37rlaj8xnugfjdreemevpchl4sdsyrsy9r3v72tsd0j0kldupla8uhqz5cke54wsqtvrvgf62nl07a7vmwzmvrk3qgrv92w7f9ahktusn6xzy9q63d3",
+      "name": "r2 orchard+unknown data 0x30",
+      "network": 1,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zutest1m22d0uuz8ccg398qrm0rtuffu26ux8x69tctlrl99r88eq040k7ddq5fvr6mfw6vp45ccnm67mjdlhr2zs8lvx8kp9rgwsdpd8s",
+      "name": "r2 unknown data only",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "utest12d253gvlnjdwr0l252rw7462g8puqr4kw0u0jeyr4t6rmgjlglvjuh8qc2yrsd8jc5k8cznlt8wzg8flzfyqkyqh2uah082ygc32dfu8",
+      "name": "r0 orchard",
+      "network": 1,
+      "outcome": "orchard"
+    },
+    {
+      "address": "utest19m05wm96vkzz68adxuje48yuw0crl4787wetehkh2vzdqaraw26jamkupgr07t2u7yrl34yna30xm39958qhmf2ktcz7cntvvwwh3sm5l0p8su9mf94",
+      "name": "r0 sapling, should-understand metadata 0xC0",
+      "network": 1,
+      "outcome": "sapling"
+    },
+    {
+      "address": "zuregtest1qvuqhwgzzgzzmtvtntc7te8w6dwwywpcyvf77gxrjkewhg2hu8l689jqxfumscal3sy5y4eqlvgjr3yqtg90ftvd09w3gtw9cvw8sn3z",
+      "name": "r2 orchard on another network",
+      "network": 1,
+      "outcome": "WrongNetwork"
+    },
+    {
+      "address": "turegtest15ft3vt588a2h3ve9jz35ghgze02qx7fsd99ea05x4y23k8fh73p9kv0re3vrurtapqc6fe7z7phh5jqp6gfdt4q0yecrx08jxzq0ne073ywk4y4cycpyan6sa0f5phy5rp787a7c8tg",
+      "name": "r2 p2pkh+sapling (tu) on another network",
+      "network": 1,
+      "outcome": "WrongNetwork"
+    },
+    {
+      "address": "zutest1gkf4958c55hajxr9w2z9j2cx3mmlmpszx2p2jmdauxaxtpsw33rfdraj6yv3vgacz3fkxpgyhc79uftux44fsqfm8m34tj4nxkdshn2f58kppfqqpara99zctrr78gkletkxgmdzst5",
+      "name": "zu holding a p2pkh receiver",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest1q5pwzacklpvel3rhsege5cladwu6v4yr5cuspmyr4ucckne400fvhksreurjra3hrvtvrd82w42vy52ygnlzav0z0fmpmtjwcsx3nysmzgasarzevg",
+      "name": "zu, must-understand metadata 0xE2",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "utest17tzuqqkzjw0w2qtysrwjq8g3cacw5l9vz2kmvdvd94kax8mpd74cqkxgtd2s0n0cl9ryphudpsvjny268658y7waagzwsvyaqfk75zed46fqnh89wm",
+      "name": "r0, expiry height",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest1rg92smn75tlmcj8wa5szmagzphmktrczhn76cwd2hackhxx26xz47rxydsqax8k0y4fllthtgdmjpsrwqhu2e5gehevpz6uqhj060tn7ahekwltarlqa3n22uye6gk6ycnj3l2ppz3ka6r5n7hfzrj8rf6rpsjtsv3sy6f74z53x88fn",
+      "name": "zu, items out of order",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest1alf36vz24nm9q6h5wpy7qulsumst6csktr02xtzlxdftkg4l586wxw5nmkflyg4395uw7w6nurrly8n2tf4j0jhpjfuhlq8y8xf39hx0ef62y8zurhuzqm8yd7z8emmw20vcruaxmwethfcxfcqna953dhsexvlu5khdvwygayy33twu",
+      "name": "zu, duplicate orchard",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest1dfpjmlypzfxj94dghxsu8m8je9tl64a7ylz7ase7svn5ctyfart8ytfv5k4z8ug2cth6krshrk0lxwjcah52phvzmy60tt29hk8ds49l4uwcjhrw",
+      "name": "zu, expiry height of 3 bytes",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest150rstsg20j7l0w00dxzmy2x8wfm6jl8nmr08crxf8gawpdt09n63c7t7q50fwn62q04x4f9zsfyx2asrta7w4a25r0phepx8x0at24kkplrsav0j9f",
+      "name": "zu, expiry time of 4 bytes",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest19lz8j7c3ya3vhgz9kzgvstgdz324wytrl9nql8s37vgmk2286vfhjv8sheystpsf43djvdlxnxy939tu6q0aa0ey5d7cc220d87ya2",
+      "name": "zu, orchard receiver of 42 bytes",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest1ramvjrvay5725839g6f5kt4jkzwzqfl08tjpz8np7afgs82swawah9nfnsf9jf4970g9mx0fvwsn5q4sr75thectxxenegzak5yq7xea",
+      "name": "zu padded with the r0 hrp",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "tutest1r35gns0l3ekzqduhej9shqvhvjadkkw50466rmm9tvv2hcmz3nfg6lqmttdnmu9l467zfcuu2tpjy99yrtdf72fwummpvt80yjzd8ueu8ghcpcwalm7s0jj0zym043cmj9sf66t9pmlfehxl4w8rh405t6jfu7z00dq77q8pznten4",
+      "name": "tu, p2pkh and p2sh",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest19zh2v9na7n8fy2ukrnc9lqgsggwt4mz5k0l7jwuhcxj3qqhgwp2xjag9fc057urc7jzgqlp3ky269u3u57agnfnekh6nclprne0",
+      "name": "zu, metadata only",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest18r8x9nsd5rjt3yazcsa8jt3rqut32v6pcud9ellrsgsruqvav7qggdkg3rzyq6ydajelff0rurcunzwg7je7c8js8lw0nujga2ae797fs4myjnx9my78fs2xwnjxayljx9adj0n0naw",
+      "name": "zu of another network holding a p2pkh receiver",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zutest10yawp3szeycyc2kpauklr4q0ys3cade0kjywhzqa8st4t0tqet2jnwf82tkt9mynmxvs72ra96xkmustvp6ykgn5dxxpws03fgsfpxk7",
+      "name": "zu framed, orchard",
+      "network": 1,
+      "outcome": "orchard"
+    },
+    {
+      "address": "tutest16pt75empe4ekhw3syj2cd3g0kxy3mjn0c05kht3347wylftwj0jywe3vktcjkwhg5ueulgzp350zl9qjukelp8fulcwptzln2ned6xj0qm4n9szhm8wdszcwfpcyhvckeax332tkvdvtpcct436lr",
+      "name": "tu framed, p2pkh+sapling+expiry",
+      "network": 1,
+      "outcome": "sapling"
+    },
+    {
+      "address": "zuregtest1jupcse7rj6v6d265guch0humfml82t23czfsx384p0f5vdza3e7exaxyezfz5sz5uvc06wz9qelmd5ny7m8es4zseg36pcxwvggyk7zx",
+      "name": "r2 orchard",
+      "network": 2,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zuregtest1wkae6f64ga4uzhxm8eehltvqdc9jc7sgayj72c2ty6599te2n5nj320wsgh7wg5usfp5zapshkf6sw6m8rx48qszt3lff8lkgqr7ag8l",
+      "name": "r2 sapling",
+      "network": 2,
+      "outcome": "sapling"
+    },
+    {
+      "address": "zuregtest18x3suevx74zkm3el7vv4mcasc9xf0f6qmswhnmf3deefew2xu4zztnha05u4l25han0n770q7gqwkk45ft0ufx7wznc7vc87dngq79lmsj23xatuck2zk94eqzzzvyqqysze427q5cjyvv3aevel8e6frqulncc34dxqv3hxx55rx76a7f4qvpuqv9",
+      "name": "r2 sapling+orchard, expiry height",
+      "network": 2,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zuregtest17dgntdxmz9a24tlkx7cnsfv27w0z3jksxlcm02vg3yctcg23mjg5dyprlaswujusa3tn0qqel9lkl6mmgldn3heznymtv2rs3jp4yedxfnradeha0g7peehh",
+      "name": "r2 orchard, expiry time",
+      "network": 2,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zuregtest1xf72tpylkpwdv26eslw5y6zfusnzq47sy302cpj6x3z4f7tddr858c2fdxmjqn75zmhdygupawewd36up0hu9s53uhns8hazmx7d964fzw6jujt265u",
+      "name": "r2 sapling, should-understand metadata 0xC0",
+      "network": 2,
+      "outcome": "sapling"
+    },
+    {
+      "address": "turegtest18zsmu0e368zrflhtw2wr9xgtc8lq9px42pdgheppqtqtz6wrw94wgtnldwwe4ncw22fkl0pytkm8gghgc78dgur39al0uyt29kjyc658wqns0vlq0za4v7uq748lxexej4f5s7cy9sz",
+      "name": "r2 p2pkh+orchard (tu)",
+      "network": 2,
+      "outcome": "orchard"
+    },
+    {
+      "address": "turegtest182w85w50z9xpc0avcydgtwynfz9jcarkyl3ahna4u5phkfekmr5zkvwtvx6f4gax4ahts5vqzsd4592e37z8r6nxmfzgrlhyyu23ws",
+      "name": "r2 p2pkh+unknown data (tu)",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest17jp3qw78esu3x5p7hy7vmnvfq4rud2gnjkgde2ezq0at52j6992wn7sav68t5q80h5gxj2ps9asjnqv383whq69fpcpkmkxlpl3n9hc4eyng7d95rrtr55zjedx",
+      "name": "r2 orchard+unknown data 0x30",
+      "network": 2,
+      "outcome": "orchard"
+    },
+    {
+      "address": "zuregtest16uzxkdgx8xnxht9txvn0m6kqpv8snzna7fszt4vr2pf9wkpmjm36y0hu74uz2kyuljfmwuz477wqlrpssun2s2l8jfxrxpl4ddq",
+      "name": "r2 unknown data only",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "uregtest13xdsfzkm75ulfq6eut6g6q5xn24fem6e236t2g5r4xhtxzygcqdjfzzrj0nzwkm0g2cm5rjv84s9qgyxydtgk6eqmvzgzvw3xc9qfqed",
+      "name": "r0 orchard",
+      "network": 2,
+      "outcome": "orchard"
+    },
+    {
+      "address": "uregtest172vv2tls09en66q8qn0aexkklxfhet0utxllmktzj0p2yvhv3nlpf2hlrnc0zrrecxfhxw0asvlttd68jhf8xcpqqmn9yq9z6yx5c6zsdhvksf5kqna",
+      "name": "r0 sapling, should-understand metadata 0xC0",
+      "network": 2,
+      "outcome": "sapling"
+    },
+    {
+      "address": "zu1arvzl6z8z5w2h4q5j3qhv8uzmkdsp9jma5dwls6yrvcwunsduzytlm6qq0kvrh4pcdl6nqr04q58tq46azuwwdrmf2hwqpl3ay5aqj7c",
+      "name": "r2 orchard on another network",
+      "network": 2,
+      "outcome": "WrongNetwork"
+    },
+    {
+      "address": "tu1k5rt8nye6e59m8hla2j3pz5p3xrhamnkm6wdqt0pvd6wqnp2sadc20h3s8ms8mdaqncrjvxvw0m2xt897ulputpd687sqju9wnsrsmh6ha7trjg5n8n2d023zhsfxegm28saxf2pfhl",
+      "name": "r2 p2pkh+sapling (tu) on another network",
+      "network": 2,
+      "outcome": "WrongNetwork"
+    },
+    {
+      "address": "zuregtest1c59qu22l56gm0urw457f9vz9ms0r2mwugew0z0704k4635c682q0ququdhna0nhv3m6g64zdx80azhy66p8hedpfe0thc4xk2wp9ntrdss3hww8klfg6hl7tqljs0yan4q4vw03gllz",
+      "name": "zu holding a p2pkh receiver",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest1x4u4h20mcnesw480pkm4tzt997fgsxd0y87lrrgs5937cmjr27lx2g64g6sv8c7rl39n3qgc70uxu89xglfqww5v9tv807q2m3amp52qx86s0l5hws",
+      "name": "zu, must-understand metadata 0xE2",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "uregtest16dhe2m07zjrx5nr7u0mu4wu8m920zm5u8uwuskm43qrpgvgrwvzgc4crtm6jq9n3dv9alaqj2lc6wwkh3756kra9t0tydw04zxw5m25f3muq2jsrqd",
+      "name": "r0, expiry height",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest1xd0p5tvygenjszrwpclwnv49kul4zfqs8gatjkqrnjwslhmg35vvzqvw79gvpezkytq5rkkxwnxsh76gtd3rzurmdmscu4n3ccqvs9egnkcvqck8hq7g6cqjeya2h7l52upjmuufwe2w40mjk4hk0rujtt00se9ve9eue8xw5c43effm",
+      "name": "zu, items out of order",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest182lzsevpheqm8se22nttw7q8gyasuhz5ws52usxa5w0nhk3n3hk2ykx77u4mfz7xqmj2zsn3pmqpjh6t66vs5tlxcynjvwkmt7js2nh8plxr9muzlzrl0wk67glxgtrxggm84c5k8tzvjfraleaz5w78rp80j9cf8ncmd70fequ40c9c",
+      "name": "zu, duplicate orchard",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest1acz8vu4rl9d987ncemyh2czu8p6hg2lrdwkflxqj3v59vl5rlt82wxtkdyuun2rr7kvjsqketjx7qxwgkme4msahcy54mdrryxvz033uduutd9hz",
+      "name": "zu, expiry height of 3 bytes",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest1w33thqtudn4wzetfpfgcpw0vgs46rfqqwks4rkp9tz383gsqdcgerrkf3vzxf2c958t3hsfxr0slhtydjag8myjdg5r4sn3gsu499r3ucrvqv94ye5",
+      "name": "zu, expiry time of 4 bytes",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest1jmrwwyhmr6hj4x5wxae3sh5syshws5cc7q02wdxxk48a4k3zxlc2pp68azp08e08qs6p5xst824r9g7j3nysduwqazey4tw6n5lfqn",
+      "name": "zu, orchard receiver of 42 bytes",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest136a7kf3qaw3qe23wp0svu7due62e3zrwzqy84fdl5l4favjyvdnp9a5dszmvytp6metq9pp32pj829ef9lxld4y8fcj5lt5hxg0ssxpm",
+      "name": "zu padded with the r0 hrp",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "turegtest1ej9l7rhckkme29zx3j0wfh0wgalth3j67hsf7qdkmj8h3qgz4hdt93u35nt35ps63s6hdlluc8xwp8crltn2662h6dhxv64jd8v9qhwatjmrwsumpcfx9y4ts6tdyd7yuez7fg4q7wrluhm6ws45xzxt9zrxa3y5v6z0fxtzj7z27n",
+      "name": "tu, p2pkh and p2sh",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest18gyxncmmg676q9gm7vj6q7zvf0fhmynlemrf9g7gmae0fgypah566q8mennc20har2jtrxz2922tu0hl0mt2ceysnmzy7nv5aj6",
+      "name": "zu, metadata only",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zu1z8xjdvvalv4zfvsjz750zfpv03f9p9mkr5x608e8kwwmcwu52jew2c9829p4c96sjyyy3vfvwhvc8fz74p78xhrwjf4k7x5vrz56xt2qtm5wcnryl47wx3z56ehd5u0aqjd4k9ekp8g",
+      "name": "zu of another network holding a p2pkh receiver",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zuregtest1ly7pewkxju88f3rgtjm8c4ap2qsa2frt6p9llw9kj5k692g4dt8m74jn7mdwun4u24r4suqnm4kwtvz8dpfnfwftrdhzhgzsncrcjh7v",
+      "name": "zu framed, orchard",
+      "network": 2,
+      "outcome": "orchard"
+    },
+    {
+      "address": "turegtest18v3vpqd3939c8d7stslt5237g7zse5dfz7w9xuf8ujug6pd5kcugn3xy67cctd4xn4wyl4ywfmjwtlnw06a3f9jf0fca6pcd9shrxs0q76593ny5g6sqsflv4nl0hs4zuuvvp9g6y29tzsqel6h76",
+      "name": "tu framed, p2pkh+sapling+expiry",
+      "network": 2,
+      "outcome": "sapling"
+    }
+  ]
+}
