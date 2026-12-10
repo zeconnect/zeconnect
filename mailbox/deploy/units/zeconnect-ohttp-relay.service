@@ -16,7 +16,7 @@ LogRateLimitIntervalSec=60
 LogRateLimitBurst=100
 NoNewPrivileges=true
 ProtectSystem=strict
-# Each unit sees only its own secrets: the token only in zeconnect-cert, the gateway seed only in zeconnect-mailbox.
+# Each unit sees only its own secrets: the token only in zeconnect-cert, the gateway seed and store only in zeconnect-mailbox.
 InaccessiblePaths=-/opt/zeconnect/cloudflare.token -/opt/zeconnect/var
 ProtectHome=true
 PrivateTmp=true

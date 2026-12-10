@@ -201,7 +201,7 @@ fn max_frames_and_a_store_file_are_used() {
     let frame = vec![7u8; zeconnect_mailbox::FRAME_LEN];
     assert_eq!(c.call(Op::Put, &[1; 16], &frame).0, 201);
     assert_eq!(c.call(Op::Put, &[2; 16], &frame).0, 503, "one past --max-frames");
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), zeconnect_mailbox::SLOT_LEN as u64);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), (zeconnect_mailbox::HEADER_LEN + zeconnect_mailbox::SLOT_LEN) as u64);
     assert_eq!(c.call(Op::Get, &[1; 16], &[]), (200, frame));
     // without --store-file nothing is written there, and the default holds more than one
     drop(_m);
@@ -324,4 +324,72 @@ fn the_relay_answers_with_the_gateway_type_or_octet_stream() {
     // a gateway answer with no type is text/plain
     let r = agent.post(&relay).send(&b"a"[..]).unwrap();
     assert_eq!(r.headers().get("content-type").unwrap(), "text/plain");
+}
+
+/// With `--store-key-file` a frame PUT before a restart is served after it;
+/// a missing key file is created (32 bytes, mode 0600) and empties the
+/// store file; a store file under another key stops the start and is left
+/// as it is; without `--store-file` the key file is refused.
+#[test]
+fn a_store_key_file_keeps_frames_across_a_restart() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("zc-storekey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (store, key) = (dir.join("frames").display().to_string(), dir.join("store.key"));
+    let k = key.display().to_string();
+    let frame = vec![7u8; zeconnect_mailbox::FRAME_LEN];
+    {
+        let (_m, _, port) = started_on(&["--store-file", &store, "--store-key-file", &k]);
+        let c = support::Client::new(&format!("http://127.0.0.1:{port}"));
+        assert_eq!(c.call(Op::Put, &[1; 16], &frame).0, 201);
+        assert_eq!(c.call(Op::Put, &[2; 16], &frame).0, 201);
+        assert_eq!(c.call(Op::Delete, &[2; 16], &[]).0, 204);
+    }
+    let meta = std::fs::metadata(&key).unwrap();
+    assert_eq!((meta.len(), meta.permissions().mode() & 0o777), (32, 0o600));
+    let kept = std::fs::read(&key).unwrap();
+    {
+        let (_m, _, port) = started_on(&["--store-file", &store, "--store-key-file", &k]);
+        let c = support::Client::new(&format!("http://127.0.0.1:{port}"));
+        assert_eq!(c.call(Op::Get, &[1; 16], &[]), (200, frame.clone()), "held across the restart");
+        assert_eq!(c.call(Op::Get, &[2; 16], &[]).0, 404, "deleted before it");
+        assert_eq!(c.call(Op::Put, &[1; 16], &frame).0, 409);
+    }
+    assert_eq!(std::fs::read(&key).unwrap(), kept, "the key file is not rewritten");
+    // without the key file the store is emptied at start, as before
+    {
+        let (_m, _, port) = started_on(&["--store-file", &store]);
+        let c = support::Client::new(&format!("http://127.0.0.1:{port}"));
+        assert_eq!(c.call(Op::Get, &[1; 16], &[]).0, 404);
+        assert_eq!(c.call(Op::Put, &[3; 16], &frame).0, 201);
+    }
+    // that file was sealed under a key held only in memory: the kept key refuses it
+    let before = std::fs::read(&store).unwrap();
+    let addr = format!("127.0.0.1:{}", free_port());
+    let (code, err) = exit_with(&[&addr, "--store-file", &store, "--store-key-file", &k]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("written under another key"), "{err}");
+    assert_eq!(std::fs::read(&store).unwrap(), before, "left as it is");
+    // a new key file empties the store file and starts
+    let k2 = dir.join("store2.key").display().to_string();
+    {
+        let (_m, _, port) = started_on(&["--store-file", &store, "--store-key-file", &k2]);
+        let c = support::Client::new(&format!("http://127.0.0.1:{port}"));
+        assert_eq!(c.call(Op::Get, &[3; 16], &[]).0, 404);
+    }
+    assert_eq!(std::fs::metadata(&store).unwrap().len(), zeconnect_mailbox::HEADER_LEN as u64);
+    for bad in [5usize, 33] {
+        std::fs::write(&key, vec![1u8; bad]).unwrap();
+        let (code, err) = exit_with(&[&addr, "--store-file", &store, "--store-key-file", &k]);
+        assert_eq!(code, Some(2), "{bad} bytes");
+        assert!(err.contains("store key file must hold exactly 32 bytes"), "{err}");
+    }
+    let (code, err) = exit_with(&[&addr, "--store-key-file", &k2]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--store-key-file needs --store-file"), "{err}");
+    let (code, err) = exit_with(&[&addr, "--store-file", &store, "--store-key-file"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--store-key-file needs a path"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

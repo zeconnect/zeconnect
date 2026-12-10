@@ -6,11 +6,20 @@
 //! answers 204 whether or not the id held a frame. A frame not deleted is
 //! dropped `retention` after its PUT.
 //!
-//! Frames are kept in slots, in memory or in one file (`Store::with_file`),
-//! sealed with ChaCha20-Poly1305 under a key made at start and held only in
-//! memory; the index from id to slot is in memory too. A file therefore
-//! adds room and nothing readable: after the process ends, nothing in it
-//! opens, and a new start empties it.
+//! Frames are kept in slots, in memory or in one file. Each slot holds one
+//! record, the id, the PUT time and the frame, sealed with
+//! ChaCha20-Poly1305 (layout at [`SLOT_LEN`]); a slot freed by DELETE or
+//! expiry is overwritten with zeros. The index from id to slot is in memory.
+//!
+//! - [`Store::new`] and [`Store::with_file`] seal under a key made at start
+//!   and held only in memory: after the process ends nothing in the file
+//!   opens, and a new start empties it.
+//! - [`Store::open_file`] seals under a key the caller keeps (the binary's
+//!   `--store-key-file`) and loads the file at start: frames held when the
+//!   process ended are held again, each until `retention` after its PUT.
+//!   Whoever reads both the key and the file learns what the running
+//!   directory holds: the held ids, each one's PUT second, and the frames,
+//!   which stay sealed by the session (§3). Freed slots are zeros.
 //!
 //! Over HTTP the directory is reached only through its Oblivious HTTP
 //! gateway at `/.well-known/ohttp-gateway` (RFC 9458, RFC 9540): GET serves
@@ -23,9 +32,9 @@ use std::io;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use zeconnect::crypto::{Entropy, OsEntropy, TAG_LEN, open, seal};
+use zeconnect::crypto::{Entropy, OsEntropy, TAG_LEN, hkdf, open, seal};
 use zeconnect::ohttp;
 use zeroize::Zeroizing;
 
@@ -35,16 +44,52 @@ pub const FRAME_LEN: usize = 4096;
 /// Default retention of a frame that is never deleted (§3): 14 days, the
 /// re-send interval of an outstanding RekeyOffer (§5.3).
 pub const DEFAULT_RETENTION: Duration = Duration::from_secs(14 * 24 * 3600);
-/// Bytes of one slot: a sealed frame.
-pub const SLOT_LEN: usize = FRAME_LEN + TAG_LEN;
+/// Longest retention a store keeps: 2^32 seconds, about 136 years. A longer
+/// one given is held to this.
+pub const MAX_RETENTION: Duration = Duration::from_secs(1 << 32);
+/// A record before sealing: id (16), PUT time in UNIX seconds (u64
+/// big-endian), frame.
+const RECORD_LEN: usize = 16 + 8 + FRAME_LEN;
+/// Bytes of one slot: run id (16), nonce n (u64 big-endian), then the
+/// record sealed under the run's key with nonce n and the slot number
+/// (u32 big-endian) as associated data. All zeros is a free slot.
+pub const SLOT_LEN: usize = 16 + 8 + RECORD_LEN + TAG_LEN;
+/// A store file begins with `MAGIC` and the 16-byte check value of its
+/// key; slot `i` follows at byte `HEADER_LEN + i * SLOT_LEN`.
+pub const HEADER_LEN: usize = 32;
+const MAGIC: &[u8; 16] = b"zeconnect-store1";
 /// The most frames a store holds: slot numbers are `u32`.
 pub const MAX_FRAMES: usize = u32::MAX as usize;
 
-/// Where sealed frames are kept, by slot number.
+/// The header of a store file sealed under `key`.
+fn header(key: &[u8; 32]) -> [u8; HEADER_LEN] {
+    let check: [u8; 16] = hkdf(b"", key, b"zeconnect/v1/store/check");
+    let mut h = [0u8; HEADER_LEN];
+    h[..16].copy_from_slice(MAGIC);
+    h[16..].copy_from_slice(&check);
+    h
+}
+
+/// The key one run seals its slots under. Each start draws a new run id,
+/// so a nonce counter that starts again at zero never repeats a (key,
+/// nonce) pair.
+fn run_key(key: &[u8; 32], run: &[u8; 16]) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(hkdf(run, key, b"zeconnect/v1/store/slot"))
+}
+
+fn bad_data(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.to_owned())
+}
+
+/// Where sealed slots are kept, by slot number.
 enum Slots {
     Memory(Vec<Vec<u8>>),
-    /// Slot `i` at byte `i * SLOT_LEN`.
+    /// Slot `i` at byte `HEADER_LEN + i * SLOT_LEN`.
     File(std::fs::File),
+}
+
+fn offset(slot: u32) -> u64 {
+    HEADER_LEN as u64 + u64::from(slot) * SLOT_LEN as u64
 }
 
 impl Slots {
@@ -59,7 +104,7 @@ impl Slots {
                 }
                 Ok(())
             }
-            Slots::File(f) => f.write_all_at(sealed, u64::from(slot) * SLOT_LEN as u64),
+            Slots::File(f) => f.write_all_at(sealed, offset(slot)),
         }
     }
 
@@ -68,31 +113,37 @@ impl Slots {
             Slots::Memory(v) => Ok(v[slot as usize].clone()),
             Slots::File(f) => {
                 let mut b = vec![0u8; SLOT_LEN];
-                f.read_exact_at(&mut b, u64::from(slot) * SLOT_LEN as u64)?;
+                f.read_exact_at(&mut b, offset(slot))?;
                 Ok(b)
             }
         }
     }
+
+    /// Overwrites a slot with zeros: what it held no longer opens.
+    fn clear(&mut self, slot: u32) -> io::Result<()> {
+        self.write(slot, &[0u8; SLOT_LEN])
+    }
 }
 
-/// A held frame: its slot, the nonce it was sealed with, its PUT time.
-/// Each frame has its own nonce, kept only here: what any other slot holds
-/// does not open under it.
+/// A held frame: its slot, the run and nonce it was sealed with, and when
+/// it expires.
 #[derive(Clone, Copy)]
 struct Held {
     slot: u32,
+    run: [u8; 16],
     n: u64,
-    at: Instant,
+    until: Instant,
 }
 
 struct Inner {
     held: HashMap<[u8; 16], Held>,
-    /// Held frames by (PUT time, nonce): the oldest expires first.
-    by_age: BTreeMap<(Instant, u64), [u8; 16]>,
+    /// Held frames by (expiry, slot): the first expires first.
+    by_age: BTreeMap<(Instant, u32), [u8; 16]>,
     free: Vec<u32>,
     /// Slots ever used; the next new one.
     used: u32,
-    /// Frames sealed so far: the next nonce, never reused under the key.
+    /// Frames sealed so far in this run: the next nonce, never reused
+    /// under the run's key.
     sealed: u64,
     slots: Slots,
 }
@@ -100,8 +151,27 @@ struct Inner {
 pub struct Store {
     inner: Mutex<Inner>,
     key: Zeroizing<[u8; 32]>,
+    run: [u8; 16],
+    run_key: Zeroizing<[u8; 32]>,
     max_frames: usize,
     retention: Duration,
+    /// `t0` is the instant at which the wall clock read `w0` UNIX seconds;
+    /// a PUT at `now` is recorded as `w0 + (now - t0)` seconds.
+    t0: Instant,
+    w0: u64,
+}
+
+/// What [`Store::open_file`] found in the file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Loaded {
+    /// Frames held again.
+    pub held: usize,
+    /// Frames `retention` or more after their PUT, or PUT after the wall
+    /// clock's present: dropped.
+    pub expired: usize,
+    /// Slots that did not open under the key, or a second record of an id
+    /// held in a later one: dropped.
+    pub unopened: usize,
 }
 
 /// Status code and body of an answer.
@@ -128,32 +198,178 @@ pub fn parse_path(path: &str) -> Option<[u8; 16]> {
     Some(id)
 }
 
+fn wall_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn random_key() -> Zeroizing<[u8; 32]> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    OsEntropy.fill(&mut *key);
+    key
+}
+
+/// Opens `path` for reading and writing, created with mode 0600.
+fn open_rw(path: &Path, truncate: bool) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(truncate).mode(0o600).open(path)
+}
+
 impl Store {
     /// A store of at most `max_frames` (capped at `MAX_FRAMES`) in memory.
     pub fn new(max_frames: usize, retention: Duration) -> Self {
-        Self::with_slots(Slots::Memory(Vec::new()), max_frames, retention)
+        Self::build(Slots::Memory(Vec::new()), random_key(), max_frames, retention, Instant::now(), wall_now())
     }
 
     /// A store of at most `max_frames` (capped at `MAX_FRAMES`) whose
     /// frames are kept in the file at `path`, created with mode 0600 and
-    /// emptied: what an earlier run left there no longer opens.
+    /// emptied, under a key held only in memory: what an earlier run left
+    /// there no longer opens, and nothing this run writes opens after it.
     pub fn with_file(path: &Path, max_frames: usize, retention: Duration) -> io::Result<Self> {
-        let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).mode(0o600).open(path)?;
-        Ok(Self::with_slots(Slots::File(f), max_frames, retention))
+        Self::create_file(path, &random_key(), max_frames, retention)
+    }
+
+    /// [`Store::with_file`] under `key`: the file is emptied and begins a
+    /// store that [`Store::open_file`] with the same key loads.
+    pub fn create_file(path: &Path, key: &[u8; 32], max_frames: usize, retention: Duration) -> io::Result<Self> {
+        let f = open_rw(path, true)?;
+        f.write_all_at(&header(key), 0)?;
+        f.sync_all()?;
+        Ok(Self::build(Slots::File(f), Zeroizing::new(*key), max_frames, retention, Instant::now(), wall_now()))
     }
 
     /// [`Store::with_file`] over a file already open, as it is.
     #[doc(hidden)]
     pub fn with_open_file(f: std::fs::File, max_frames: usize, retention: Duration) -> Self {
-        Self::with_slots(Slots::File(f), max_frames, retention)
+        Self::build(Slots::File(f), random_key(), max_frames, retention, Instant::now(), wall_now())
     }
 
-    fn with_slots(slots: Slots, max_frames: usize, retention: Duration) -> Self {
-        let mut key = Zeroizing::new([0u8; 32]);
-        OsEntropy.fill(&mut *key);
+    /// A store of at most `max_frames` (capped at `MAX_FRAMES`) kept in the
+    /// file at `path` under `key`, holding again every frame the file holds
+    /// that is less than `retention` after its PUT.
+    ///
+    /// A missing or empty file is created (mode 0600) and the store starts
+    /// empty; so does a file holding only the first bytes of this key's
+    /// header, as a start stopped while writing it leaves. A file whose
+    /// header is not this key's is refused (`InvalidData`) and left as it
+    /// is: it is another key's store, or not a store. Inside a store with
+    /// the right header, a slot that does not open, or holds an expired
+    /// frame, or a second record of an id, is overwritten with zeros and
+    /// counted in [`Loaded`]; trailing bytes short of a slot are cut. A
+    /// slot torn by a power loss and one changed by someone who can write
+    /// the file look the same, and either costs only that slot.
+    pub fn open_file(path: &Path, key: &[u8; 32], max_frames: usize, retention: Duration) -> io::Result<(Self, Loaded)> {
+        Self::open_file_at(path, key, max_frames, retention, wall_now(), Instant::now())
+    }
+
+    /// [`Store::open_file`] with the wall clock reading `wall` UNIX seconds
+    /// at `now`.
+    #[doc(hidden)]
+    pub fn open_file_at(
+        path: &Path,
+        key: &[u8; 32],
+        max_frames: usize,
+        retention: Duration,
+        wall: u64,
+        now: Instant,
+    ) -> io::Result<(Self, Loaded)> {
+        let f = open_rw(path, false)?;
+        let len = f.metadata()?.len();
+        let want = header(key);
+        let retention = retention.min(MAX_RETENTION);
+        let mut held: HashMap<[u8; 16], Held> = HashMap::new();
+        let mut by_age: BTreeMap<(Instant, u32), [u8; 16]> = BTreeMap::new();
+        let mut free = Vec::new();
+        let mut loaded = Loaded::default();
+        let mut used = 0u32;
+        if len < HEADER_LEN as u64 {
+            let mut b = vec![0u8; len as usize];
+            f.read_exact_at(&mut b, 0)?;
+            if b[..] != want[..b.len()] {
+                return Err(bad_data("not a zeconnect store file"));
+            }
+            f.write_all_at(&want, 0)?;
+            f.sync_all()?;
+        } else {
+            let mut b = [0u8; HEADER_LEN];
+            f.read_exact_at(&mut b, 0)?;
+            if b[..16] != MAGIC[..] {
+                return Err(bad_data("not a zeconnect store file"));
+            }
+            if b != want {
+                return Err(bad_data("the store file was written under another key"));
+            }
+            let n_slots = (len - HEADER_LEN as u64) / SLOT_LEN as u64;
+            used = u32::try_from(n_slots).map_err(|_| bad_data("the store file holds more than MAX_FRAMES slots"))?;
+            if offset(used) != len {
+                f.set_len(offset(used))?;
+            }
+            let mut keys: HashMap<[u8; 16], Zeroizing<[u8; 32]>> = HashMap::new();
+            let mut slot = vec![0u8; SLOT_LEN];
+            for i in 0..used {
+                f.read_exact_at(&mut slot, offset(i))?;
+                if slot.iter().all(|&b| b == 0) {
+                    free.push(i);
+                    continue;
+                }
+                let run: [u8; 16] = slot[..16].try_into().unwrap();
+                let n = u64::from_be_bytes(slot[16..24].try_into().unwrap());
+                let k = keys.entry(run).or_insert_with(|| run_key(key, &run));
+                let Ok(rec) = open(k, n, &i.to_be_bytes(), &slot[24..]) else {
+                    loaded.unopened += 1;
+                    f.write_all_at(&[0u8; SLOT_LEN], offset(i))?;
+                    free.push(i);
+                    continue;
+                };
+                let id: [u8; 16] = rec[..16].try_into().unwrap();
+                let put = u64::from_be_bytes(rec[16..24].try_into().unwrap());
+                let age = wall.checked_sub(put).map(Duration::from_secs);
+                let Some(left) = age.and_then(|a| retention.checked_sub(a)).filter(|l| !l.is_zero()) else {
+                    loaded.expired += 1;
+                    f.write_all_at(&[0u8; SLOT_LEN], offset(i))?;
+                    free.push(i);
+                    continue;
+                };
+                let until = now + left;
+                if let Some(prev) = held.get(&id).copied() {
+                    // Keep the later PUT, that is the later expiry; the
+                    // other record is dropped.
+                    let this = Held { slot: i, run, n, until };
+                    let (keep, drop) = if until > prev.until { (this, prev) } else { (prev, this) };
+                    loaded.unopened += 1;
+                    f.write_all_at(&[0u8; SLOT_LEN], offset(drop.slot))?;
+                    free.push(drop.slot);
+                    by_age.remove(&(drop.until, drop.slot));
+                    held.insert(id, keep);
+                    by_age.insert((keep.until, keep.slot), id);
+                    continue;
+                }
+                held.insert(id, Held { slot: i, run, n, until });
+                by_age.insert((until, i), id);
+            }
+        }
+        loaded.held = held.len();
+        free.sort_unstable_by(|a, b| b.cmp(a));
+        let mut s = Self::build(Slots::File(f), Zeroizing::new(*key), max_frames, retention, now, wall);
+        let st = s.inner.get_mut().unwrap();
+        (st.held, st.by_age, st.free, st.used) = (held, by_age, free, used);
+        Ok((s, loaded))
+    }
+
+    fn build(slots: Slots, key: Zeroizing<[u8; 32]>, max_frames: usize, retention: Duration, t0: Instant, w0: u64) -> Self {
+        let mut run = [0u8; 16];
+        OsEntropy.fill(&mut run);
+        let run_key = run_key(&key, &run);
         let inner =
             Inner { held: HashMap::new(), by_age: BTreeMap::new(), free: Vec::new(), used: 0, sealed: 0, slots };
-        Store { inner: Mutex::new(inner), key, max_frames: max_frames.min(MAX_FRAMES), retention }
+        Store {
+            inner: Mutex::new(inner),
+            key,
+            run,
+            run_key,
+            max_frames: max_frames.min(MAX_FRAMES),
+            retention: retention.min(MAX_RETENTION),
+            t0,
+            w0,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -176,20 +392,38 @@ impl Store {
         self.handle_op(op, &id, body, now)
     }
 
+    /// The frame held in `h`, if its slot opens. A run seals each nonce
+    /// once, so the slot, run and nonce in `h` open only the record PUT
+    /// for this id; an older record in the slot does not open.
+    fn read_held(&self, slots: &Slots, h: Held) -> Option<Vec<u8>> {
+        let c = slots.read(h.slot).ok()?;
+        let derived;
+        let k: &[u8; 32] = if h.run == self.run {
+            &self.run_key
+        } else {
+            derived = run_key(&self.key, &h.run);
+            &derived
+        };
+        let rec = open(k, h.n, &h.slot.to_be_bytes(), &c[24..]).ok()?;
+        Some(rec[24..].to_vec())
+    }
+
     /// Handles one mailbox operation on `id`. A slot that cannot be written
     /// answers 503 and one that cannot be read or opened 500; the frame is
     /// then neither stored nor dropped.
     pub fn handle_op(&self, op: ohttp::Op, id: &[u8; 16], body: &[u8], now: Instant) -> Answer {
         let mut g = self.inner.lock().unwrap();
         let st = &mut *g;
-        // Expire frames whose PUT is `retention` or more before `now`.
-        while let Some((&(at, n), &old)) = st.by_age.first_key_value() {
-            if now.saturating_duration_since(at) < self.retention {
+        // Expire frames whose expiry is at or before `now`. A slot that
+        // cannot be cleared is not used again.
+        while let Some((&(until, slot), &old)) = st.by_age.first_key_value() {
+            if now < until {
                 break;
             }
-            st.by_age.remove(&(at, n));
-            if let Some(h) = st.held.remove(&old) {
-                st.free.push(h.slot);
+            st.by_age.remove(&(until, slot));
+            st.held.remove(&old);
+            if st.slots.clear(slot).is_ok() {
+                st.free.push(slot);
             }
         }
         match op {
@@ -207,27 +441,40 @@ impl Store {
                 let slot = st.free.last().copied().unwrap_or(st.used);
                 let n = st.sealed;
                 st.sealed += 1;
-                if st.slots.write(slot, &seal(&self.key, n, &[], body)).is_err() {
+                let put = self.w0 + now.saturating_duration_since(self.t0).as_secs();
+                let mut rec = Vec::with_capacity(RECORD_LEN);
+                rec.extend_from_slice(id);
+                rec.extend_from_slice(&put.to_be_bytes());
+                rec.extend_from_slice(body);
+                let mut sealed = Vec::with_capacity(SLOT_LEN);
+                sealed.extend_from_slice(&self.run);
+                sealed.extend_from_slice(&n.to_be_bytes());
+                sealed.extend_from_slice(&seal(&self.run_key, n, &slot.to_be_bytes(), &rec));
+                if st.slots.write(slot, &sealed).is_err() {
                     return answer(503);
                 }
                 if st.free.pop().is_none() {
                     st.used += 1;
                 }
-                st.held.insert(*id, Held { slot, n, at: now });
-                st.by_age.insert((now, n), *id);
+                let until = now + self.retention;
+                st.held.insert(*id, Held { slot, run: self.run, n, until });
+                st.by_age.insert((until, slot), *id);
                 answer(201)
             }
             ohttp::Op::Get => {
                 let Some(h) = st.held.get(id).copied() else { return answer(404) };
-                let frame = st.slots.read(h.slot).ok().and_then(|c| open(&self.key, h.n, &[], &c).ok());
-                match frame {
+                match self.read_held(&st.slots, h) {
                     Some(frame) => Answer { status: 200, body: frame },
                     None => answer(500),
                 }
             }
             ohttp::Op::Delete => {
-                if let Some(h) = st.held.remove(id) {
-                    st.by_age.remove(&(h.at, h.n));
+                if let Some(h) = st.held.get(id).copied() {
+                    if st.slots.clear(h.slot).is_err() {
+                        return answer(503);
+                    }
+                    st.held.remove(id);
+                    st.by_age.remove(&(h.until, h.slot));
                     st.free.push(h.slot);
                 }
                 answer(204)

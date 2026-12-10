@@ -55,7 +55,7 @@ for d in core ffi mailbox; do (cd $d && cargo deny --config ../deny.toml check &
 Fuzz targets: `offer`, `handshake_msg0`, `handshake_msg1`, `handshake_msg2`,
 `session_receive`, `session_from_bytes`, `payment_request`, `payment_result`,
 `request_status`, `tx_status`, `hello`, `ffi_entry` (core), and
-`mailbox_path`, `mailbox_store` (mailbox). Seeds are in each `fuzz/seeds/`;
+`mailbox_path`, `mailbox_store`, `mailbox_store_file` (mailbox). Seeds are in each `fuzz/seeds/`;
 `core/fuzz` regenerates its own with `cargo +nightly fuzz build seeds` and
 `target/<triple>/release/seeds seeds`. The core's `fuzzing` feature, which
 seals arbitrary bodies and handshake blocks, exists for these targets only.
@@ -69,7 +69,14 @@ seals arbitrary bodies and handshake blocks, exists for these targets only.
 `--retention-secs` defaults to 14 days (docs/CONNECT.md §3). Add
 `--seed-file <path>` to keep the gateway key across restarts (created,
 mode 0600, when missing); the `keys_hash` line printed at start is what
-an app puts in its offers (§3.1). For local development,
+an app puts in its offers (§3.1). `--store-file <path>` keeps frames in
+a file instead of memory; alone, it is emptied at each start, and with
+`--store-key-file <path>` (a 32-byte key, created, mode 0600, when missing)
+frames held at a restart are held again until their retention ends. A
+reader of both files learns the held ids, each one's PUT second and the
+frames, still sealed by the session; freed slots are zeros. To change the
+key, remove the key file: the next start makes a new one and empties the
+store file, dropping held frames as at any loss (§3). For local development,
 `zeconnect-ohttp-relay 127.0.0.1:8788 http://127.0.0.1:8787/.well-known/ohttp-gateway`
 plays the relay; deployments use one run by another party.
 

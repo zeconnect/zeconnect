@@ -31,3 +31,10 @@ path = "fuzz_targets/mailbox_store.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mailbox_store_file"
+path = "fuzz_targets/mailbox_store_file.rs"
+test = false
+doc = false
+bench = false

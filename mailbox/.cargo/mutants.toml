@@ -5,6 +5,9 @@ exclude_re = [
     # The read bound is one encapsulated request and one byte more. With
     # ENC_REQUEST_LEN * 1 a body one byte over is refused unread instead of
     # read and refused by the gateway: the same 400 text/plain, empty.
-    "src/lib.rs:262:52: replace \\+ with \\*",
+    "src/lib.rs:509:52: replace \\+ with \\*",
     "src/bin/zeconnect-ohttp-relay.rs:39:81: replace \\+ with \\* in main",
+    # Two records of one id with the same PUT second: either is a frame PUT
+    # for that id, and a store that seals each nonce once never writes both.
+    "src/lib.rs:336:49: replace > with >= in Store::open_file_at",
 ]

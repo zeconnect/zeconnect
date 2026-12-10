@@ -1,49 +1,67 @@
 //! zeconnect-mailbox [listen addr, default 127.0.0.1:8787] [--retention-secs N]
 //!                   [--seed-file PATH] [--key-id N]
-//!                   [--max-frames N] [--store-file PATH]
+//!                   [--max-frames N] [--store-file PATH [--store-key-file PATH]]
 //!
 //! N defaults to `DEFAULT_RETENTION` (14 days); docs/CONNECT.md §3.
 //! At most `--max-frames` frames are held (default 100 000); a PUT past it
-//! answers 503. With `--store-file` they are kept in that file, sealed
-//! under a key held only in memory (`Store::with_file`); it needs
-//! `SLOT_LEN` bytes of disk for each frame held at once.
-//! PATH holds the gateway's 32-byte X-Wing seed (§3.1), created with mode
-//! 0600 when it does not exist; without it a new key is made for this run
-//! only. The key id defaults to 1. The hash an offer carries for this
-//! gateway (`keys_hash`) is printed at start.
+//! answers 503. With `--store-file` they are kept in that file, which needs
+//! `SLOT_LEN` bytes of disk for each frame held at once:
+//! - alone, sealed under a key held only in memory (`Store::with_file`):
+//!   the file is emptied at start and a restart drops every frame;
+//! - with `--store-key-file`, sealed under the 32-byte key in that file
+//!   (`Store::open_file`): frames held at a restart are held again until
+//!   their retention ends. When the key file does not exist it is created
+//!   with mode 0600 and the store file emptied; a store file written under
+//!   another key stops the start (exit 2) and is left as it is.
+//!
+//! The seed file holds the gateway's 32-byte X-Wing seed (§3.1), created
+//! with mode 0600 when it does not exist; without it a new key is made for
+//! this run only. The key id defaults to 1. The hash an offer carries for
+//! this gateway (`keys_hash`) is printed at start.
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use zeconnect::crypto::{Entropy, OsEntropy};
 use zeconnect::ohttp::{Gateway, keys_hash};
+use zeroize::Zeroizing;
 
 fn fail(msg: &str) -> ! {
     eprintln!("{msg}");
     std::process::exit(2)
 }
 
-fn load_seed(path: Option<&str>) -> [u8; 32] {
-    let mut seed = [0u8; 32];
-    let Some(path) = path else {
-        OsEntropy.fill(&mut seed);
-        return seed;
-    };
+/// The 32 bytes in the file at `path`, and whether this call created it
+/// (with mode 0600, from fresh randomness) because it did not exist.
+fn load_secret(path: &str, what: &str) -> ([u8; 32], bool) {
+    let mut secret = [0u8; 32];
     match std::fs::read(path) {
-        Ok(b) => b.try_into().unwrap_or_else(|_| fail("the seed file must hold exactly 32 bytes")),
+        Ok(b) => (b.try_into().unwrap_or_else(|_| fail(&format!("the {what} file must hold exactly 32 bytes"))), false),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            OsEntropy.fill(&mut seed);
+            OsEntropy.fill(&mut secret);
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
                 .open(path)
                 .unwrap_or_else(|e| fail(&format!("cannot create {path}: {e}")));
-            f.write_all(&seed).and_then(|_| f.sync_all()).unwrap_or_else(|e| fail(&format!("cannot write {path}: {e}")));
-            seed
+            f.write_all(&secret).and_then(|_| f.sync_all()).unwrap_or_else(|e| fail(&format!("cannot write {path}: {e}")));
+            (secret, true)
         }
         Err(e) => fail(&format!("cannot read {path}: {e}")),
+    }
+}
+
+fn load_seed(path: Option<&str>) -> [u8; 32] {
+    match path {
+        Some(path) => load_secret(path, "seed").0,
+        None => {
+            let mut seed = [0u8; 32];
+            OsEntropy.fill(&mut seed);
+            seed
+        }
     }
 }
 
@@ -54,6 +72,7 @@ fn main() {
     let mut key_id = 1u8;
     let mut max_frames = 100_000usize;
     let mut store_file = None;
+    let mut store_key_file = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -67,6 +86,9 @@ fn main() {
             }
             "--seed-file" => seed_file = Some(args.next().unwrap_or_else(|| fail("--seed-file needs a path"))),
             "--store-file" => store_file = Some(args.next().unwrap_or_else(|| fail("--store-file needs a path"))),
+            "--store-key-file" => {
+                store_key_file = Some(args.next().unwrap_or_else(|| fail("--store-key-file needs a path")))
+            }
             "--max-frames" => {
                 max_frames = args
                     .next()
@@ -84,15 +106,37 @@ fn main() {
     let gateway = Gateway::from_seed(key_id, &seed).unwrap_or_else(|_| fail("gateway key"));
     let hash: String = keys_hash(gateway.keys()).iter().map(|b| format!("{b:02x}")).collect();
     let listener = std::net::TcpListener::bind(&addr).unwrap_or_else(|e| fail(&format!("bind {addr}: {e}")));
-    let store = match &store_file {
-        None => zeconnect_mailbox::Store::new(max_frames, retention),
-        Some(p) => zeconnect_mailbox::Store::with_file(std::path::Path::new(p), max_frames, retention)
+    if store_key_file.is_some() && store_file.is_none() {
+        fail("--store-key-file needs --store-file");
+    }
+    let mut kept = String::new();
+    let store = match (&store_file, &store_key_file) {
+        (None, _) => zeconnect_mailbox::Store::new(max_frames, retention),
+        (Some(p), None) => zeconnect_mailbox::Store::with_file(Path::new(p), max_frames, retention)
             .unwrap_or_else(|e| fail(&format!("cannot open {p}: {e}"))),
+        (Some(p), Some(k)) => {
+            let (key, created) = load_secret(k, "store key");
+            let key = Zeroizing::new(key);
+            if created {
+                kept = ", a new store key".to_owned();
+                zeconnect_mailbox::Store::create_file(Path::new(p), &key, max_frames, retention)
+                    .unwrap_or_else(|e| fail(&format!("cannot open {p}: {e}")))
+            } else {
+                let (s, l) = zeconnect_mailbox::Store::open_file(Path::new(p), &key, max_frames, retention)
+                    .unwrap_or_else(|e| fail(&format!("cannot open {p}: {e}")));
+                kept = format!(", {} held again, {} expired, {} unopened", l.held, l.expired, l.unopened);
+                s
+            }
+        }
     };
     eprintln!(
-        "zeconnect-mailbox listening on {addr}, retention {} s, at most {max_frames} frames{}",
+        "zeconnect-mailbox listening on {addr}, retention {} s, at most {max_frames} frames{}{kept}",
         retention.as_secs(),
-        if store_file.is_some() { " in a file" } else { "" }
+        match (&store_file, &store_key_file) {
+            (None, _) => "",
+            (Some(_), None) => " in a file",
+            (Some(_), Some(_)) => " in a file kept across restarts",
+        }
     );
     println!("keys_hash {hash}");
     let _ = std::io::stdout().flush();

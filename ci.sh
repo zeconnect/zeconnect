@@ -60,7 +60,7 @@ for t in offer handshake_msg0 handshake_msg1 handshake_msg2 session_receive sess
          payment_request payment_result request_status tx_status hello ffi_entry ohttp; do
   lane "fuzz-core-$t" fuzz core/fuzz "$t"
 done
-for t in mailbox_path mailbox_store; do
+for t in mailbox_path mailbox_store mailbox_store_file; do
   lane "fuzz-mailbox-$t" fuzz mailbox/fuzz "$t"
 done
 

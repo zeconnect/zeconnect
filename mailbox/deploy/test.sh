@@ -9,7 +9,8 @@
 # Checks: argument and host refusals; a missing token stops with exit 3; a
 # full mailbox install, on Ubuntu 24.04 and 22.04, prints relay= and keys_hash= and adds
 # only the zeconnect user, its units and ports 8443 and 127.0.0.1:8787; a
-# re-run succeeds; nginx's files and process are unchanged; a relay whose
+# re-run succeeds; the store key is the mailbox's and a restart keeps the
+# store; nginx's files and process are unchanged; a relay whose
 # mailbox is unreachable is refused; uninstall leaves no trace.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -90,6 +91,13 @@ mailbox_lane() {
   check "$v mailbox front has no upload budget" "$(docker exec $c sh -c 'grep "^ExecStart=" /etc/systemd/system/zeconnect-tls-front.service')" \
     "ExecStart=/opt/zeconnect/bin/zeconnect-tls-front 0.0.0.0:8443 127.0.0.1:8787 --cert /opt/zeconnect/var/tls/cert.pem --key /opt/zeconnect/var/tls/key.pem"
   check "$v store file is the mailbox's alone" "$(docker exec $c stat -c '%a %U' /opt/zeconnect/var/frames)" "600 zeconnect"
+  check "$v store key is the mailbox's alone" "$(docker exec $c stat -c '%a %U %s' /opt/zeconnect/var/store.key)" "600 zeconnect 32"
+  # A restart loads the store under the kept key instead of emptying it.
+  docker exec $c systemctl restart zeconnect-mailbox
+  sleep 2
+  check "$v first start makes the store key" "$(docker exec $c sh -c 'journalctl -u zeconnect-mailbox -o cat --no-pager | grep -c "kept across restarts, a new store key"')" 1
+  check "$v restart keeps the store" "$(docker exec $c sh -c 'journalctl -u zeconnect-mailbox -o cat --no-pager | tail -n 5 | grep -c "kept across restarts, 0 held again, 0 expired, 0 unopened"')" 1
+  check "$v restart keeps the store file's header" "$(docker exec $c sh -c 'head -c 16 /opt/zeconnect/var/frames')" "zeconnect-store1"
   check "$v timer active" "$(docker exec $c systemctl is-active zeconnect-cert.timer)" active
   # Each process's own view of the secrets (its mount namespace through /proc/PID/root).
   seen() { docker exec $c sh -c "p=\$(systemctl show -p MainPID --value $1); wc -c < /proc/\$p/root$2 2>/dev/null || echo none"; }
@@ -98,6 +106,7 @@ mailbox_lane() {
   check "$v mailbox cannot read the TLS key" "$(seen zeconnect-mailbox /opt/zeconnect/var/tls/key.pem)" none
   check "$v front cannot read the token" "$(seen zeconnect-tls-front /opt/zeconnect/cloudflare.token)" 0
   check "$v front cannot read the gateway seed" "$(seen zeconnect-tls-front /opt/zeconnect/var/gateway.seed)" 0
+  check "$v front cannot read the store key" "$(seen zeconnect-tls-front /opt/zeconnect/var/store.key)" 0
   check "$v front reads its key" "$(seen zeconnect-tls-front /opt/zeconnect/var/tls/key.pem | grep -c '^[1-9]')" 1
   check "$v nginx files unchanged" "$(code $c md5sum -c --quiet /root/nginx.md5)" 0
   check "$v nginx not restarted" "$(code $c sh -c '[ "$(pidof nginx)" = "$(cat /root/nginx.pid)" ]')" 0
