@@ -5,8 +5,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=zeconnect
-Group=zeconnect
+# Holds no files: a user allocated while the unit runs.
+DynamicUser=yes
+User=zeconnect-relay
 ExecStart=/opt/zeconnect/bin/zeconnect-ohttp-relay 127.0.0.1:8788 https://@MAILBOX_HOST@:8443/.well-known/ohttp-gateway
 Restart=on-failure
 # Above the 1024 connections the server takes at once (mailbox/src/http.rs).
@@ -16,7 +17,8 @@ LogRateLimitIntervalSec=60
 LogRateLimitBurst=100
 NoNewPrivileges=true
 ProtectSystem=strict
-# Each unit sees only its own secrets: the token only in zeconnect-cert, the gateway seed and store only in zeconnect-mailbox.
+# Each unit runs as its own user and its secrets are that user's alone
+# (install.sh); its namespace also hides the secrets of the others.
 InaccessiblePaths=-/opt/zeconnect/cloudflare.token -/opt/zeconnect/var
 ProtectHome=true
 PrivateTmp=true

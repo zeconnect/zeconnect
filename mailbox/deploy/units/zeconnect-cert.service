@@ -6,24 +6,26 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=zeconnect
-Group=zeconnect
+User=zeconnect-cert
+Group=zeconnect-cert
 UMask=0077
 # The token file holds one Cloudflare API token with Zone:DNS:Edit and
 # Zone:Zone:Read on the one zone; lego reads *_FILE variables from files.
 Environment=CF_DNS_API_TOKEN_FILE=/opt/zeconnect/cloudflare.token
 Environment=CF_ZONE_API_TOKEN_FILE=/opt/zeconnect/cloudflare.token
 # `run` obtains the certificate, or renews it when due; the deploy hook
-# copies a new pair into /opt/zeconnect/var/tls, where the front reloads it.
+# copies a new pair into /opt/zeconnect/var/tls (group zeconnect-front, 0640),
+# where the front reloads it.
 ExecStart=/opt/zeconnect/bin/lego run --accept-tos --dns cloudflare --domains @HOST@ --path /opt/zeconnect/var/lego --deploy-hook /opt/zeconnect/bin/zeconnect-cert-deploy --log.format text
 TimeoutStartSec=15min
 LogRateLimitIntervalSec=60
 LogRateLimitBurst=100
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/opt/zeconnect/var
-# Each unit sees only its own secrets: the token only in zeconnect-cert, the gateway seed and store only in zeconnect-mailbox.
-InaccessiblePaths=-/opt/zeconnect/var/gateway.seed -/opt/zeconnect/var/store.key -/opt/zeconnect/var/frames
+ReadWritePaths=/opt/zeconnect/var/lego /opt/zeconnect/var/tls
+# Each unit runs as its own user and its secrets are that user's alone
+# (install.sh); its namespace also hides the secrets of the others.
+InaccessiblePaths=-/opt/zeconnect/var/mailbox
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

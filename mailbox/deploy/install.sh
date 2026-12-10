@@ -18,6 +18,21 @@
 # API token must be in /opt/zeconnect/cloudflare.token first (the script
 # prints how). Nothing else on the host is read or changed: no packages, no
 # web server, no firewall. Everything it adds is listed in uninstall.sh.
+#
+# Each unit runs as its own user, and each secret is readable by that user
+# alone (file permissions; each unit's InaccessiblePaths= hides the others'
+# secrets as well):
+#   zeconnect-cert     cloudflare.token, var/lego (lego's account and keys);
+#                      writes var/tls
+#   zeconnect-front    reads var/tls through its group: the directory is
+#                      zeconnect-cert:zeconnect-front 2750, so a renewed
+#                      pair is created in that group and made 0640
+#   zeconnect-mailbox  var/mailbox: gateway.seed, store.key, frames
+#   zeconnect-relay    no files; a DynamicUser of the relay unit
+# A user of one of these names that this kit did not add (home other than
+# /opt/zeconnect, or a login shell) stops the install. An install over the
+# earlier layout, where every unit ran as user zeconnect, moves the gateway
+# seed and store into var/mailbox and removes that user.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,12 +80,43 @@ for u in $units; do
   f="/etc/systemd/system/$u"
   [ ! -e "$f" ] || head -1 "$f" | grep -qF "$marker" || die "$f exists and is not a zeconnect unit"
 done
-
-id zeconnect >/dev/null 2>&1 ||
-  useradd --system --home-dir "$O" --no-create-home --shell /usr/sbin/nologin zeconnect
-install -d -o root -g zeconnect -m 0750 "$O"
-install -d -o root -g root -m 0755 "$O/bin"
-install -d -o zeconnect -g zeconnect -m 0700 "$O/var" "$O/var/tls" "$O/var/lego"
+# The users this kit adds have home $O and no login shell; any other user of
+# one of these names is not replaced, and uninstall.sh leaves it.
+users="zeconnect-cert zeconnect-front"
+[ "$role" = relay ] || users="$users zeconnect-mailbox"
+ours() { [ "$(getent passwd "$1" | cut -d: -f6,7)" = "$O:/usr/sbin/nologin" ]; }
+for u in $users; do
+  ! getent passwd "$u" >/dev/null || ours "$u" || die "user $u exists and is not a zeconnect user"
+done
+# The relay's user is dynamic (getent shows it while the relay runs); a
+# static one of its name would be used in its place.
+! grep -q '^zeconnect-relay:' /etc/passwd || die "user zeconnect-relay exists and is not a zeconnect user"
+for u in $users; do
+  getent passwd "$u" >/dev/null ||
+    useradd --system --user-group --home-dir "$O" --no-create-home --shell /usr/sbin/nologin "$u"
+done
+install -d "$O/bin" "$O/var/lego" "$O/var/tls"
+chown root:root "$O" "$O/bin" "$O/var"
+chmod 0755 "$O" "$O/bin"
+chmod 0711 "$O/var"
+chown -R zeconnect-cert:zeconnect-cert "$O/var/lego"
+chmod 0700 "$O/var/lego"
+chown -R zeconnect-cert:zeconnect-front "$O/var/tls"
+chmod 2750 "$O/var/tls"
+find "$O/var/tls" -type f -exec chmod 0640 {} +
+if [ "$role" = mailbox ]; then
+  install -d "$O/var/mailbox"
+  # The earlier layout kept these in var/: the gateway seed must move, or
+  # paired apps' keys_hash no longer matches.
+  for f in gateway.seed store.key frames; do
+    [ -e "$O/var/$f" ] || continue
+    [ ! -e "$O/var/mailbox/$f" ] || die "$O/var/$f and $O/var/mailbox/$f both exist"
+    mv "$O/var/$f" "$O/var/mailbox/$f"
+  done
+  chown -R zeconnect-mailbox:zeconnect-mailbox "$O/var/mailbox"
+  chmod 0700 "$O/var/mailbox"
+  find "$O/var/mailbox" -type f -exec chmod 0600 {} +
+fi
 for f in "$app" zeconnect-tls-front lego zeconnect-cert-deploy; do
   install -o root -g root -m 0755 "$here/$f" "$O/bin/$f"
 done
@@ -95,13 +141,13 @@ if ! [ -s "$tok" ]; then
 $tok is missing. Copy the Cloudflare token to the clipboard,
 then run on your Mac:
 
-  pbpaste | ssh root@THIS_SERVER 'umask 077; cat > $tok && chown zeconnect:zeconnect $tok && chmod 600 $tok && wc -c < $tok'
+  pbpaste | ssh root@THIS_SERVER 'umask 077; cat > $tok && chown zeconnect-cert:zeconnect-cert $tok && chmod 600 $tok && wc -c < $tok'
 
 and run install.sh again.
 EOF
   exit 3
 fi
-chown zeconnect:zeconnect "$tok"; chmod 0600 "$tok"
+chown zeconnect-cert:zeconnect-cert "$tok"; chmod 0600 "$tok"
 
 systemctl enable --quiet --now "$app.service"
 if ! [ -s "$O/var/tls/cert.pem" ]; then
@@ -113,6 +159,15 @@ systemctl enable --quiet zeconnect-cert.timer
 systemctl start zeconnect-cert.timer
 systemctl enable --quiet zeconnect-tls-front.service
 systemctl restart zeconnect-tls-front.service "$app.service"
+# The earlier layout's shared user, once nothing runs as it.
+if getent passwd zeconnect >/dev/null && ours zeconnect; then
+  if pgrep -u zeconnect >/dev/null; then
+    echo "user zeconnect still runs a process; run install.sh again to remove it" >&2
+  else
+    userdel zeconnect
+    ! getent group zeconnect >/dev/null || groupdel zeconnect
+  fi
+fi
 
 # Prints the status code of `curl ARGS`, retrying for up to 15 s until it is $1.
 wait_code() {

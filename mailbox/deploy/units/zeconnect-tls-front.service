@@ -5,8 +5,8 @@ After=network-online.target @APP@.service
 Wants=network-online.target
 
 [Service]
-User=zeconnect
-Group=zeconnect
+User=zeconnect-front
+Group=zeconnect-front
 ExecStart=/opt/zeconnect/bin/zeconnect-tls-front 0.0.0.0:8443 @UPSTREAM@ --cert /opt/zeconnect/var/tls/cert.pem --key /opt/zeconnect/var/tls/key.pem@FRONT_ARGS@
 Restart=on-failure
 RestartSec=5
@@ -16,8 +16,9 @@ LogRateLimitIntervalSec=60
 LogRateLimitBurst=100
 NoNewPrivileges=true
 ProtectSystem=strict
-# Each unit sees only its own secrets: the token only in zeconnect-cert, the gateway seed and store only in zeconnect-mailbox.
-InaccessiblePaths=-/opt/zeconnect/cloudflare.token -/opt/zeconnect/var/lego -/opt/zeconnect/var/gateway.seed -/opt/zeconnect/var/store.key -/opt/zeconnect/var/frames
+# Each unit runs as its own user and its secrets are that user's alone
+# (install.sh); its namespace also hides the secrets of the others.
+InaccessiblePaths=-/opt/zeconnect/cloudflare.token -/opt/zeconnect/var/lego -/opt/zeconnect/var/mailbox
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true
