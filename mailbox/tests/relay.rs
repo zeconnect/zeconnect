@@ -154,9 +154,10 @@ fn exit_with(args: &[&str]) -> (Option<i32>, String) {
 }
 
 #[test]
-fn retention_must_be_seconds_above_zero() {
+fn retention_must_be_seconds_of_at_least_resend() {
     let addr = format!("127.0.0.1:{}", free_port());
-    for bad in ["0", "-1", "x", ""] {
+    let below = (zeconnect::session::REKEY_RESEND_SECS - 1).to_string();
+    for bad in ["0", "-1", "x", "", "1", below.as_str()] {
         let (code, err) = exit_with(&[&addr, "--retention-secs", bad]);
         assert_eq!(code, Some(2), "{bad:?}");
         assert!(err.contains("--retention-secs needs"), "{bad:?}: {err}");
@@ -239,8 +240,11 @@ fn max_frames_must_fit_a_slot_number_and_the_store_file_must_open() {
 }
 
 #[test]
-fn a_retention_of_one_second_starts() {
-    let (_m, keys) = started(&["--retention-secs", "1"]);
+fn a_retention_of_resend_or_more_starts() {
+    let resend = zeconnect::session::REKEY_RESEND_SECS.to_string();
+    let (_m, keys) = started(&["--retention-secs", &resend]);
+    assert!(!keys.is_empty());
+    let (_m, keys) = started(&["--retention-secs", "2592000"]);
     assert!(!keys.is_empty());
 }
 

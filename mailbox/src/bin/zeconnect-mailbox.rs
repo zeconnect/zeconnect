@@ -3,7 +3,8 @@
 //!                   [--max-frames N] [--store-file PATH [--store-key-file PATH]]
 //!                   [--relay-key-file PATH]
 //!
-//! N defaults to `DEFAULT_RETENTION` (14 days); docs/CONNECT.md §3.
+//! N defaults to `DEFAULT_RETENTION` (14 days) and is at least RESEND,
+//! the same 14 days; docs/CONNECT.md §3.
 //! At most `--max-frames` frames are held (default 100 000); a PUT past it
 //! answers 503. With `--store-file` they are kept in that file, which needs
 //! `SLOT_LEN` bytes of disk for each frame held at once:
@@ -89,8 +90,13 @@ fn main() {
                 let n: u64 = args
                     .next()
                     .and_then(|v| v.parse().ok())
-                    .filter(|&n| n > 0)
-                    .unwrap_or_else(|| fail("--retention-secs needs a whole number of seconds above zero"));
+                    .filter(|&n| n >= zeconnect::session::REKEY_RESEND_SECS)
+                    .unwrap_or_else(|| {
+                        fail(&format!(
+                            "--retention-secs needs a whole number of seconds, at least {} (RESEND, CONNECT §3)",
+                            zeconnect::session::REKEY_RESEND_SECS
+                        ))
+                    });
                 retention = Duration::from_secs(n);
             }
             "--seed-file" => seed_file = Some(args.next().unwrap_or_else(|| fail("--seed-file needs a path"))),
@@ -150,13 +156,15 @@ fn main() {
             (Some(_), Some(_)) => " in a file kept across restarts",
         }
     );
-    println!("keys_hash {hash}");
-    let _ = std::io::stdout().flush();
-    let limits = zeconnect_mailbox::http::LIMITS;
+    // The relay key file is complete before the keys_hash line, which is
+    // the signal that the mailbox is ready.
     let relay_key = relay_key_file.as_deref().map(|p| load_secret(p, "relay key").0);
     if relay_key.is_some() {
         eprintln!("zeconnect-mailbox takes a POST only with the relay key");
     }
+    println!("keys_hash {hash}");
+    let _ = std::io::stdout().flush();
+    let limits = zeconnect_mailbox::http::LIMITS;
     let served = zeconnect_mailbox::serve_admitting(listener, limits, Arc::new(store), Arc::new(gateway), relay_key);
     fail(&format!("serve {addr}: {served:?}"))
 }

@@ -218,9 +218,10 @@ polled again. A frame never produces a second event. A reader keeps the
 ids it has yet to delete with its saved state and retries them.
 
 **Retention.** A directory MUST drop a frame that is not deleted within a
-retention period R of its PUT; a GET does not extend it. R SHOULD be at
-least 14 days, the reference directory's default (configurable with
-`--retention-secs`). R bounds how long a party can be away and still
+retention period R of its PUT; a GET does not extend it. R MUST be at
+least RESEND (14 days, §5.3), the reference directory's default
+(configurable with `--retention-secs`, which refuses less), since clients
+cannot learn R and resend an unanswered rekey offer only after RESEND. R bounds how long a party can be away and still
 receive every frame sent to it. Each side offers a rekey at most a day into
 an epoch (§5.3); a peer away for less than R still finds the RekeyOffer and
 every frame sent before it. An
