@@ -878,6 +878,34 @@ fn queries_survive_save_and_restore() {
 
 // ------------------------------------------------------------ same-session rule (§6.4)
 
+/// `sent_request` is false for a request sealed by a state that was not
+/// saved: restored from the bytes saved before the seal, the session never
+/// sent it. True for one sealed after the save, pending or answered.
+#[test]
+fn sent_request_is_false_for_a_request_sealed_from_an_unsaved_state() {
+    let mut ids = Seeded([0x78; 32], 0);
+    let (pa, pw) = pair(63);
+    let (mut a, mut w) = (pa.session, pw.session);
+    let saved = a.to_v6();
+    let (unsaved, _) = a.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    assert_eq!(a.sent_request(&unsaved), Ok(true), "pending in the live state");
+    let mut restored = Session::from_bytes(&saved).unwrap();
+    assert_eq!(restored.sent_request(&unsaved), Ok(false), "sealed from an unsaved state");
+    assert_eq!(restored.sent_request(&[0x5a; 16]), Ok(false), "never sent");
+    // honest: sealed after the save, then restored: pending
+    let (kept, f) = restored.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    let again = Session::from_bytes(&restored.to_v6()).unwrap();
+    assert_eq!(again.sent_request(&kept), Ok(true));
+    // honest: answered, still known
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let r = w.send_result(&broadcast(kept)).unwrap();
+    restored.receive(&r.id, &r.frame, &mut rng()).unwrap();
+    assert!(restored.pending_requests().is_empty());
+    assert_eq!(restored.sent_request(&kept), Ok(true), "answered and in the seen list");
+    // a wallet is refused
+    assert_eq!(w.sent_request(&kept), Err(Error::WrongDirection));
+}
+
 /// An app asks only about requests it sent in this session: not an id it
 /// never sent, not one sent in an earlier session or to another wallet.
 #[test]

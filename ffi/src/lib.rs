@@ -982,6 +982,14 @@ impl Session {
         Ok(lock(&self.inner)?.send_swap_result(&r)?.into())
     }
 
+    /// App: true for a request this session sent and has no result for, or
+    /// one of the last SEEN_CAP it sent; false for one it never sent, such as
+    /// one sealed by a state not saved before the app stopped (§3).
+    pub fn sent_request(&self, request: RequestId) -> Result<bool> {
+        let rid: [u8; 16] = fixed(&request.request_id, "request id")?;
+        Ok(lock(&self.inner)?.sent_request(&rid)?)
+    }
+
     /// App: asks the wallet what became of a request (§6.4). Only to a
     /// wallet that declared `queries`.
     pub fn query_request_status(&self, request: RequestId) -> Result<QuerySent> {

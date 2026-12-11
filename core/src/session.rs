@@ -445,6 +445,17 @@ impl Session {
         self.pending.contains(request_id) || self.seen.contains(request_id)
     }
 
+    /// App: true for a request this session sent and has no result for, or
+    /// one of the last SEEN_CAP it sent; false for an id it never sent, such
+    /// as one sealed by a state that was not saved before the app stopped
+    /// (§3). Refused with `WrongDirection` on a wallet.
+    pub fn sent_request(&self, request_id: &[u8; 16]) -> Result<bool, Error> {
+        if self.role != Role::App {
+            return Err(Error::WrongDirection);
+        }
+        Ok(self.sent_here(request_id))
+    }
+
     /// App: asks what became of `request_id` (§6.4). Refused with
     /// `UnknownRequest` for a request this session did not send, or sent
     /// more than SEEN_CAP requests ago and since answered.
