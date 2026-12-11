@@ -289,7 +289,9 @@ fn echo_type_gateway() -> u16 {
             let n: usize = field("content-length:").and_then(|v| v.parse().ok()).unwrap_or(0);
             let mut body = vec![0u8; n];
             s.read_exact(&mut body).unwrap();
-            let ct = field("content-type:").filter(|v| !v.is_empty()).map(|v| format!("Content-Type: {v}\r\n")).unwrap_or_default();
+            // The answer's type is the request body; "none" sends no type.
+            let asked = String::from_utf8_lossy(&body).into_owned();
+            let ct = Some(asked).filter(|v| v != "none").map(|v| format!("Content-Type: {v}\r\n")).unwrap_or_default();
             let _ = s.write_all(format!("HTTP/1.1 200 OK\r\n{ct}Content-Length: 2\r\nConnection: close\r\n\r\nok").as_bytes());
         }
     });
@@ -320,13 +322,13 @@ fn the_relay_answers_with_the_gateway_type_or_octet_stream() {
         ("text/html", "application/octet-stream"),
         ("message/ohttp-resx", "application/octet-stream"),
     ] {
-        let mut r = agent.post(&relay).header("Content-Type", sent).send(&b"a"[..]).unwrap();
+        let mut r = agent.post(&relay).header("Content-Type", "message/ohttp-req").send(sent.as_bytes()).unwrap();
         assert_eq!(r.status().as_u16(), 200, "{sent}");
         assert_eq!(r.headers().get("content-type").unwrap(), answered, "{sent}");
         assert_eq!(r.body_mut().read_to_vec().unwrap(), b"ok", "{sent}");
     }
     // a gateway answer with no type is text/plain
-    let r = agent.post(&relay).send(&b"a"[..]).unwrap();
+    let r = agent.post(&relay).header("Content-Type", "message/ohttp-req").send(&b"none"[..]).unwrap();
     assert_eq!(r.headers().get("content-type").unwrap(), "text/plain");
 }
 
@@ -479,8 +481,8 @@ fn the_relay_follows_no_redirect_from_the_gateway() {
     wait_up(rp);
     let r = agent
         .post(&format!("http://127.0.0.1:{rp}/"))
-        .header("Content-Type", "message/ohttp-res")
-        .send(&b"a"[..])
+        .header("Content-Type", "message/ohttp-req")
+        .send(&b"message/ohttp-res"[..])
         .unwrap();
     assert_eq!(r.status().as_u16(), 200);
 }
@@ -614,4 +616,78 @@ fn the_relay_key_from_the_environment_is_sent_and_a_malformed_one_stops_it() {
     let mut r = agent.post(&format!("http://127.0.0.1:{rp}/")).header("Content-Type", "message/ohttp-req").send(&put[..]).unwrap();
     assert_eq!(r.status().as_u16(), 200);
     assert_eq!(k.open_mailbox(&r.body_mut().read_to_vec().unwrap()).unwrap().0, 201);
+}
+
+/// A gateway that answers every request 200 `message/ohttp-res` and sends
+/// back the Content-Type each request carried.
+fn recording_gateway() -> (u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut buf = Vec::new();
+            let mut b = [0u8; 8192];
+            let head_end = loop {
+                let n = s.read(&mut b).unwrap();
+                if n == 0 {
+                    break None;
+                }
+                buf.extend_from_slice(&b[..n]);
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(i);
+                }
+            };
+            let Some(head_end) = head_end else { continue };
+            let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+            let field = |name: &str| {
+                head.lines()
+                    .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_owned()))
+            };
+            let len: usize = field("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+            while buf.len() < head_end + 4 + len {
+                let n = s.read(&mut b).unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&b[..n]);
+            }
+            tx.send(field("content-type").unwrap_or_default()).unwrap();
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: message/ohttp-res\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx");
+        }
+    });
+    (port, rx)
+}
+
+#[test]
+fn the_relay_forwards_only_message_ohttp_req_and_never_its_parameters() {
+    let (gp, seen) = recording_gateway();
+    let rp = free_port();
+    let _relay = Kill(
+        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
+            .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_up(rp);
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let relay = format!("http://127.0.0.1:{rp}/");
+    let post = |ct: Option<&str>| {
+        let mut p = agent.post(&relay);
+        if let Some(ct) = ct {
+            p = p.header("Content-Type", ct);
+        }
+        p.send(&[1u8; 64][..]).unwrap().status().as_u16()
+    };
+    for bad in [Some("text/plain"), Some("application/octet-stream"), Some("message/ohttp-reqx"), Some(""), None] {
+        assert_eq!(post(bad), 415, "{bad:?}");
+    }
+    assert!(seen.try_recv().is_err(), "a refused type reached the gateway");
+    for good in ["message/ohttp-req", "message/ohttp-req; tag=device-7", "MESSAGE/OHTTP-REQ", " message/ohttp-req ;q=1"] {
+        assert_eq!(post(Some(good)), 200, "{good:?}");
+        assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap(), "message/ohttp-req", "{good:?}");
+    }
 }

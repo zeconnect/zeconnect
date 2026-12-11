@@ -3,7 +3,8 @@
 //! Oblivious HTTP relay (RFC 9458 §6.2): forwards each `POST /` carrying
 //! `message/ohttp-req` to GATEWAY_URL (an http or https URL ending in
 //! /.well-known/ohttp-gateway; https is verified against the webpki roots)
-//! with only the content type and the body, and returns the gateway's
+//! with only that content type, without parameters, and the body; any other
+//! content type is answered 415. It returns the gateway's
 //! status, content type and body. It logs nothing. Unlinkability holds only
 //! when the relay is run by a party other than the directory's operator
 //! (docs/CONNECT.md §3.1).
@@ -76,6 +77,16 @@ fn main() {
             if r.body.is_empty() {
                 return answer(400, "text/plain", Vec::new());
             }
+            // Media types compare case-insensitively; parameters are ignored
+            // (RFC 9110 §8.3.1) and never forwarded.
+            let is_req = r
+                .content_type
+                .as_deref()
+                .and_then(|c| c.split(';').next())
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("message/ohttp-req"));
+            if !is_req {
+                return answer(415, "text/plain", Vec::new());
+            }
             let Ok(_slot) = upstream.acquire_owned().await else {
                 return answer(503, "text/plain", Vec::new());
             };
@@ -105,8 +116,7 @@ fn known_type(ct: &str) -> &'static str {
 }
 
 fn forward(agent: &ureq::Agent, gateway: &str, relay_key: Option<&str>, r: Req) -> HttpAnswer {
-    let ct = r.content_type.unwrap_or_default();
-    let mut post = agent.post(gateway).header("Content-Type", &ct);
+    let mut post = agent.post(gateway).header("Content-Type", "message/ohttp-req");
     if let Some(k) = relay_key {
         post = post.header(zeconnect_mailbox::RELAY_KEY_FIELD, k);
     }
