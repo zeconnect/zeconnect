@@ -1206,8 +1206,8 @@ In this repository:
   `session_ref.py` covers the session state machine of §5; `ohttp_ref.py`
   covers §3.1. `run.sh` compares each with the Rust core on generated
   inputs.
-- `model/connect.pv`: ProVerif model of the pairing, handshake and
-  session.
+- `model/connect.pv`: ProVerif model of the pairing, handshake with its
+  confirmation code, and session.
 
 Rust dependencies are pinned exactly in `core/Cargo.toml`: `libcrux-kem`
 0.0.11, `libcrux-chacha20poly1305` 0.0.11, `libcrux-hkdf` 0.0.10,

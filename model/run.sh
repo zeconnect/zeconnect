@@ -8,6 +8,8 @@
 #       epoch's receive chain past the frames read, the request code key):
 #       old-epoch traffic stays secret; the rekeyed secret and the code do not
 #   wallet state leaked with the old root  old-epoch traffic is exposed
+#   offer channel public, code without pkA and pkE  equal codes no longer mean
+#       one root: the code must bind the keys, not only the nonces
 set -u
 cd "$(dirname "$0")"
 PV=${PROVERIF:-proverif}
@@ -18,8 +20,12 @@ sed 's/^free oob: channel \[private\]\./free oob: channel./' connect.pv > "$tmp/
 sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, skE))./' connect.pv > "$tmp/leak_ske.pv"
 sed 's/^\(  out(c, aenc(kdf2(kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), l_msg), t_rekey_accept, \)kemct(pkR, rR)));$/  new rR2: bitstring;\
 \1kemct(pkR, rR2)));/' connect.pv > "$tmp/fresh_copy.pv"
-sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, root2, kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), kdf3(ck2, l_split)))./' connect.pv > "$tmp/leak_state.pv"
-sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, root2, kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), kdf3(ck2, l_split), root))./' connect.pv > "$tmp/leak_old_root.pv"
+sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, root2, kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), kdf2(ck2, l_split)))./' connect.pv > "$tmp/leak_state.pv"
+sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, root2, kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), kdf2(ck2, l_split), root))./' connect.pv > "$tmp/leak_old_root.pv"
+sed -e 's/^free oob: channel \[private\]\./free oob: channel./' \
+  -e 's/H((l_sas, pk(skA), pkE, nA, nW))/H((l_sas, nA, nW))/' \
+  -e 's/H((l_sas, pkA, pk(skE), nA, nW))/H((l_sas, nA, nW))/' connect.pv > "$tmp/code_no_keys.pv"
+[ "$(grep -c 'H((l_sas, nA, nW))' "$tmp/code_no_keys.pv")" = 2 ] || { echo "control code_no_keys.pv: edit did not apply"; fail=1; }
 for f in "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/leak_state.pv" "$tmp/leak_old_root.pv"; do
   cmp -s connect.pv "$f" && { echo "control $(basename "$f"): edit did not apply"; fail=1; }
 done
@@ -33,7 +39,7 @@ expect() { # file query-substring expected(true|false)
   else echo "FAIL $(basename "$1") :: $2 expected $3 got '${got:-missing}'"; fail=1; fi
 }
 
-for f in connect.pv "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/leak_state.pv" "$tmp/leak_old_root.pv"; do
+for f in connect.pv "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/leak_state.pv" "$tmp/leak_old_root.pv" "$tmp/code_no_keys.pv"; do
   "$PV" "$f" > "$f.out" 2>&1 || { echo "proverif failed on $f"; tail -5 "$f.out"; fail=1; }
 done
 
@@ -52,6 +58,8 @@ expect $M "inj-event(WGotQuery(r,q,x)) ==> inj-event(ASentQuery(r,q,x))" true
 expect $M "inj-event(AGotAns(r,q,a)) ==> inj-event(WSentAns(r,q,a))" true
 expect $M "event(WRekeyed(r,r2_1)) ==> event(ARekeyed(r,r2_1))" true
 expect $M "event(WCode(r,x,k)) ==> event(ACode(r,x,k))" true
+expect $M "event(AShows(o,r,s)) && event(WShows(o2,r2_1,s)) ==> r = r2_1" true
+expect $M "not event(WShows(o,r,s))" false
 expect $M "not event(AGotRes(r,m))" false
 expect $M "not event(AGotAns(r,q,a))" false
 expect $M "not event(WRekeyed(r,r2_1))" false
@@ -71,6 +79,12 @@ expect "$O" "inj-event(AGotMsg1(o,r)) ==> inj-event(WSentMsg1(o,r))" false
 expect "$O" "attacker_p1(secret_ans[])" false
 expect "$O" "inj-event(AGotAns(r,q,a)) ==> inj-event(WSentAns(r,q,a))" false
 expect "$O" "attacker_p1(secret_code[])" false
+# a seen offer: equal codes still mean one root (§4.5)
+expect "$O" "event(AShows(o,r,s)) && event(WShows(o2,r2_1,s)) ==> r = r2_1" true
+expect "$O" "not event(WShows(o,r,s))" false
+
+K="$tmp/code_no_keys.pv"
+expect "$K" "event(AShows(o,r,s)) && event(WShows(o2,r2_1,s)) ==> r = r2_1" false
 
 L="$tmp/leak_ske.pv"
 expect "$L" "attacker_p1(secret_req[])" false

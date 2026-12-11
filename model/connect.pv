@@ -1,7 +1,14 @@
 (* zeconnect v1 — pairing, handshake, one request/result with its request
    code, one status query/answer, one rekey whose offer is sent twice and
    whose accept is sent twice (the §5.3 re-sends: the second accept is the
-   same ctR sealed under the next key of the old epoch). Mirrors docs/CONNECT.md §2–§6.4. The §6.4 and
+   same ctR sealed under the next key of the old epoch). Mirrors docs/CONNECT.md §2–§6.4.
+   The confirmation code (§4.4): A commits to nA in message 0, W sends nW in
+   message 1, A reveals nA in message 2 and W refuses one that does not open
+   the commitment; each side shows H(pkA, pkE, nA, nW) (events AShows,
+   WShows), and the query on them is what a person comparing the two screens
+   relies on. A code is modelled as the whole hash: the 6-digit truncation,
+   and the commitment's part in keeping either side from choosing its nonce
+   after seeing the other's, are not symbolic properties. The §6.4 and
    §6.5 queries share one shape (A→W query naming a query id, W→A answer
    echoing it); one RequestStatus exchange stands for both. X-Wing is modelled as one IND-CCA KEM.
    The offer channel (QR / OS intent) is the private channel oob;
@@ -34,7 +41,7 @@ fun adec(bitstring, bitstring, bitstring): bitstring
   reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
 
 const l_commit, l_hs, l_msg0, l_split, l_epoch, l_msg, l_rekey, l_id0, l_id1, l_id2: bitstring.
-const l_code: bitstring.
+const l_code, l_sas_commit, l_sas: bitstring.
 const empty, t_req, t_res, t_query, t_answer, t_rekey_offer, t_rekey_accept: bitstring.
 
 (* events *)
@@ -57,6 +64,8 @@ event ARekeyed(bitstring, bitstring).                  (* old root, new root *)
 event AReadCopy(bool).                                 (* which copy of the offer A accepted *)
 event WRekeyed(bitstring, bitstring).
 event WReadCopy(bool).                                 (* which copy of the accept W took *)
+event AShows(bitstring, bitstring, bitstring).         (* offer, root, code *)
+event WShows(bitstring, bitstring, bitstring).
 
 (* secrets checked *)
 free secret_req: bitstring [private].
@@ -86,11 +95,15 @@ query r: bitstring, q: bitstring, a: bitstring; inj-event(AGotAns(r, q, a)) ==> 
 query r: bitstring, x: bitstring, k: bitstring; event(WCode(r, x, k)) ==> event(ACode(r, x, k)).
 (* rekeyed roots agree, whichever copy of the offer A accepted *)
 query r: bitstring, r2: bitstring; event(WRekeyed(r, r2)) ==> event(ARekeyed(r, r2)).
+(* equal codes on both screens mean both sides hold the same root (§4.4, §4.5) *)
+query o: bitstring, r: bitstring, o2: bitstring, r2: bitstring, s: bitstring;
+  event(AShows(o, r, s)) && event(WShows(o2, r2, s)) ==> r = r2.
 (* positive controls: each must come back false (the end is reachable) *)
 query r: bitstring, m: bitstring; event(AGotRes(r, m)).
 query r: bitstring, q: bitstring, a: bitstring; event(AGotAns(r, q, a)).
 query r: bitstring, r2: bitstring; event(WRekeyed(r, r2)).
 query r: bitstring, x: bitstring, k: bitstring; event(WCode(r, x, k)).
+query o: bitstring, r: bitstring, s: bitstring; event(WShows(o, r, s)).
 query event(AReadCopy(false)).
 query event(WReadCopy(false)).
 
@@ -102,8 +115,9 @@ let App(relay: bitstring, req: bitstring) =
   let offer = (psk, H((l_commit, pk(skA))), relay) in
   event AOfferSent(offer);
   out(oob, offer);
-  (* message 0 *)
-  out(c, aenc(kdf1(l_msg0, psk), kdf1(l_id0, psk), pk(skA)));
+  (* message 0: pkA and the commitment to nA *)
+  new nA: bitstring;
+  out(c, aenc(kdf1(l_msg0, psk), kdf1(l_id0, psk), (pk(skA), H((l_sas_commit, nA)))));
   (* message 1 *)
   in(c, (ct1: bitstring, c1: bitstring));
   let h0 = H((H(l_hs), offer, pk(skA))) in
@@ -112,7 +126,7 @@ let App(relay: bitstring, req: bitstring) =
   let ss1 = decaps(skA, ct1) in
   let ck1 = kdf1(ck0, ss1) in
   let k1 = kdf2(ck0, ss1) in
-  let pkE = adec(k1, h1, c1) in
+  let (pkE: bitstring, nW: bitstring) = adec(k1, h1, c1) in
   event AGotMsg1(offer, ct1);
   let h2 = H((h1, c1)) in
   (* message 2 *)
@@ -123,17 +137,18 @@ let App(relay: bitstring, req: bitstring) =
   let h3 = H((h2, c2a)) in
   let ck2 = kdf1(ck1, ss2) in
   let k2 = kdf2(ck1, ss2) in
-  let c2b = aenc(k2, h3, empty) in
+  let c2b = aenc(k2, h3, nA) in
   let h4 = H((h3, c2b)) in
   let root = kdf1(ck2, l_split) in
   event AAccepted(offer, root);
   out(c, (c2a, c2b));
+  event AShows(offer, root, H((l_sas, pk(skA), pkE, nA, nW)));
   (* session: one request A->W, one result W->A *)
   let ckAW = kdf1(root, l_epoch) in
   let ckWA = kdf2(root, l_epoch) in
   let mkAW = kdf2(ckAW, l_msg) in
   new rid: bitstring;
-  let code = kdf1(kdf3(ck2, l_split), (l_code, rid)) in
+  let code = kdf1(kdf2(ck2, l_split), (l_code, rid)) in
   event ASentReq(root, req);
   event ACode(root, rid, code);
   out(c, rid);
@@ -175,7 +190,7 @@ let Wallet(res: bitstring, ans: bitstring) =
   in(oob, offer: bitstring);
   let (psk: bitstring, commit: bitstring, relay: bitstring) = offer in
   in(c, f0: bitstring);
-  let pkA = adec(kdf1(l_msg0, psk), kdf1(l_id0, psk), f0) in
+  let (pkA: bitstring, cA: bitstring) = adec(kdf1(l_msg0, psk), kdf1(l_id0, psk), f0) in
   if H((l_commit, pkA)) = commit then
   let h0 = H((H(l_hs), offer, pkA)) in
   let ck0 = kdf1(H(l_hs), psk) in
@@ -186,7 +201,8 @@ let Wallet(res: bitstring, ans: bitstring) =
   let ck1 = kdf1(ck0, ss1) in
   let k1 = kdf2(ck0, ss1) in
   new skE: skey;
-  let c1 = aenc(k1, h1, pk(skE)) in
+  new nW: bitstring;
+  let c1 = aenc(k1, h1, (pk(skE), nW)) in
   let h2 = H((h1, c1)) in
   event WSentMsg1(offer, ct1);
   out(c, (ct1, c1));
@@ -196,15 +212,17 @@ let Wallet(res: bitstring, ans: bitstring) =
   let ss2 = decaps(skE, ct2) in
   let ck2 = kdf1(ck1, ss2) in
   let k2 = kdf2(ck1, ss2) in
-  let hello = adec(k2, h3, c2b) in
+  let nA = adec(k2, h3, c2b) in
+  if H((l_sas_commit, nA)) = cA then
   let root = kdf1(ck2, l_split) in
   event WAccepted(offer, root);
+  event WShows(offer, root, H((l_sas, pkA, pk(skE), nA, nW)));
   let ckAW = kdf1(root, l_epoch) in
   let ckWA = kdf2(root, l_epoch) in
   in(c, creq: bitstring);
   let (rid: bitstring, req: bitstring) = adec(kdf2(ckAW, l_msg), t_req, creq) in
   event WGotReq(root, req);
-  event WCode(root, rid, kdf1(kdf3(ck2, l_split), (l_code, rid)));
+  event WCode(root, rid, kdf1(kdf2(ck2, l_split), (l_code, rid)));
   event WSentRes(root, res);
   out(c, aenc(kdf2(ckWA, l_msg), t_res, res));
   in(c, cq: bitstring);

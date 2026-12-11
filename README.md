@@ -31,7 +31,7 @@ Specification: [docs/CONNECT.md](docs/CONNECT.md).
 | Path | What |
 |---|---|
 | `docs/CONNECT.md` | protocol specification, v1 draft |
-| `model/` | ProVerif model of pairing, handshake, request/result, a status query/answer and rekey (`model/run.sh`) |
+| `model/` | ProVerif model of pairing, handshake with its confirmation code, request/result, a status query/answer and rekey (`model/run.sh`) |
 | `core/` | Rust implementation (crate `zeconnect`) |
 | `ffi/` | task-level uniffi binding (crate `zeconnect_ffi`) and `tools/build-native.sh` |
 | `mailbox/` | mailbox directory server (crate `zeconnect_mailbox`, binary `zeconnect-mailbox`) |
