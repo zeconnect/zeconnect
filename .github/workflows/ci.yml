@@ -1,0 +1,114 @@
+name: ci
+# Every job runs a subset of ./ci.sh's lanes (CI_LANES); ci.sh is the one
+# list of lanes. Weekly and on demand: 600 s per fuzz target and cargo-mutants.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: 1.98.1
+  NIGHTLY: nightly-2026-11-25
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - run: ./ci.sh
+        env:
+          CI_LANES: '^test-(core|ffi|mailbox|tls-front|core-dev-relay)$'
+
+  wallet:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: 3.41.6
+      - run: ./ci.sh
+        env:
+          CI_LANES: '^test-wallet$'
+
+  differential:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - run: ./ci.sh
+        env:
+          CI_LANES: '^diff-'
+
+  model:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # ProVerif 2.05; the checksum is the one opam-repository records for it.
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ocaml-nox ocamlbuild ocaml-findlib
+          curl -sSfLo /tmp/pv.tgz https://proverif.inria.fr/proverif2.05.tar.gz
+          echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  /tmp/pv.tgz" | sha256sum -c
+          tar -xzf /tmp/pv.tgz -C /tmp
+          (cd /tmp/proverif2.05 && ./build -nointeract)
+      - run: ./ci.sh
+        env:
+          PROVERIF: /tmp/proverif2.05/proverif
+          CI_LANES: '^proverif-'
+
+  constant-time:
+    # aarch64: the phones' architecture, and the NEON path ct/tool/run.sh allows.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./ci.sh
+        env:
+          CI_LANES: '^constant-time-'
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-deny@0.22.1,cargo-audit@0.22.2,cargo-vet@0.10.3
+      - run: ./ci.sh
+        env:
+          CI_LANES: '^(deny|audit|vet)-'
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - run: cargo "+$NIGHTLY" install --locked cargo-fuzz@0.13.2
+      - run: ./ci.sh
+        env:
+          FUZZ_SECS: ${{ github.event_name == 'schedule' && '600' || github.event_name == 'workflow_dispatch' && '600' || '60' }}
+          CI_LANES: '^fuzz-'
+
+  mutants:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-mutants@27.1.0
+      - run: ./ci.sh --mutants
+        env:
+          CI_LANES: '^mutants-'

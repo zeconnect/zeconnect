@@ -9,6 +9,9 @@
 #                      (~2 min), tls-front (~1 min) and ffi (~2 min); fails on any surviving mutant not excluded,
 #                      with its reason, in <crate>/.cargo/mutants.toml
 #   FUZZ_SECS=300 ./ci.sh   longer fuzz pass per target (default 30)
+#   CI_LANES='^test-' ./ci.sh   only the lanes whose name matches the regex;
+#                      a regex matching no lane fails
+#   NIGHTLY=nightly-2026-11-25  toolchain for the fuzz lanes (default nightly)
 #
 # Each lane runs even when an earlier one failed; its output goes to
 # target/ci/<lane>.log and the tally names the log of each failure.
@@ -17,6 +20,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root"
 logs="$root/target/ci"; rm -rf "$logs"; mkdir -p "$logs"
 FUZZ_SECS="${FUZZ_SECS:-30}"
+NIGHTLY="${NIGHTLY:-nightly}"
+CI_LANES="${CI_LANES:-}"
 deploy=0; mutants=0
 for a in "$@"; do
   case "$a" in
@@ -29,19 +34,26 @@ pass=(); fail=()
 
 lane() { # lane NAME CMD...
   local name="$1"; shift
+  if [ -n "$CI_LANES" ] && ! [[ "$name" =~ $CI_LANES ]]; then return 0; fi
   printf '%-34s ' "$name"
   local t0=$SECONDS
   if ( "$@" ) > "$logs/$name.log" 2>&1; then
     pass+=("$name"); echo "ok    $((SECONDS - t0))s"
   else
     fail+=("$name"); echo "FAIL  $((SECONDS - t0))s  $logs/$name.log"
+    [ -n "${GITHUB_ACTIONS:-}" ] && { echo "::group::$name.log"; cat "$logs/$name.log"; echo "::endgroup::"; }
   fi
+  return 0
 }
 
 for c in core ffi mailbox tls-front; do
   lane "test-$c" bash -c "cd $c && cargo test --locked"
 done
 lane "test-core-dev-relay" bash -c "cd core && cargo test --locked --features dev-relay"
+# The wallet package's tests load ffi/target/debug/libzeconnect_ffi.dylib
+# (test/support.dart): macOS only.
+lane "test-wallet" bash -c "(cd ffi && cargo build --locked --features dev-relay) && \
+  (cd mailbox && cargo build --locked --bin zeconnect-mailbox) && cd dart/zeconnect_wallet && flutter test"
 lane "diff-rust-python" diff/run.sh 64
 lane "proverif-model" model/run.sh
 lane "constant-time-valgrind" ct/tool/run.sh
@@ -54,7 +66,7 @@ done
 fuzz() { # fuzz DIR TARGET
   mkdir -p "$1/corpus/$2"
   local seeds=(); [ -d "$1/seeds/$2" ] && seeds=("$1/seeds/$2")
-  (cd "$1" && cargo +nightly fuzz run -O "$2" "corpus/$2" "${seeds[@]#$1/}" -- -max_total_time="$FUZZ_SECS")
+  (cd "$1" && cargo "+$NIGHTLY" fuzz run -O "$2" "corpus/$2" "${seeds[@]#$1/}" -- -max_total_time="$FUZZ_SECS")
 }
 # Every target in fuzz_targets/ runs; a new one cannot be left out.
 for f in core/fuzz/fuzz_targets/*.rs; do
@@ -78,6 +90,7 @@ if [ "$deploy" = 1 ]; then
 fi
 
 echo "${#pass[@]} passed, ${#fail[@]} failed"
+if [ $(( ${#pass[@]} + ${#fail[@]} )) -eq 0 ]; then echo "no lane matches CI_LANES='$CI_LANES'"; exit 1; fi
 [ "$deploy" = 1 ] || echo "not run: deploy-build, deploy-test (./ci.sh --deploy)"
 [ "$mutants" = 1 ] || echo "not run: mutants-core, mutants-mailbox, mutants-tls-front, mutants-ffi (./ci.sh --mutants)"
 for f in ${fail[@]+"${fail[@]}"}; do echo "  FAIL $f: $logs/$f.log"; done
