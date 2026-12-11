@@ -103,6 +103,17 @@ mailbox_lane() {
   check "$v re-run" "$(code $c /root/kit/install.sh mailbox mailbox.example.org)" 0
   check "$v mailbox runs as its user" "$(docker exec $c ps -o user:32= -C zeconnect-mailbox | tr -d ' \n')" "zeconnect-mailbox"
   check "$v front runs as its user" "$(docker exec $c ps -o user:32= -C zeconnect-tls-front | tr -d ' \n')" "zeconnect-front"
+  check "$v front reserves nothing without a relay address" "$(docker exec $c grep -c -- '--reserve' /etc/systemd/system/zeconnect-tls-front.service)" 0
+  for bad in relay.example 192.0.2.10:8443 192.0.2.0/24 "192.0.2.10 --upload-rate 1" "2001:DB8::1"; do
+    check "$v relay address $bad refused" "$(code $c /root/kit/install.sh mailbox mailbox.example.org "$bad")" 2
+  done
+  check "$v relay address taken" "$(code $c /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10)" 0
+  check "$v front reserves the relay's slots" "$(docker exec $c grep -c -- ' --reserve 192.0.2.10$' /etc/systemd/system/zeconnect-tls-front.service)" 1
+  check "$v front runs with the reserve" "$(docker exec $c sh -c 'tr "\0" " " < /proc/$(systemctl show -p MainPID --value zeconnect-tls-front)/cmdline' | grep -c -- '--reserve 192.0.2.10')" 1
+  check "$v IPv6 relay address taken" "$(code $c /root/kit/install.sh mailbox mailbox.example.org 2001:db8::7)" 0
+  check "$v front reserves an IPv6 relay" "$(docker exec $c grep -c -- ' --reserve 2001:db8::7$' /etc/systemd/system/zeconnect-tls-front.service)" 1
+  check "$v re-run without a relay address" "$(code $c /root/kit/install.sh mailbox mailbox.example.org)" 0
+  check "$v front reserve removed" "$(docker exec $c grep -c -- '--reserve' /etc/systemd/system/zeconnect-tls-front.service)" 0
   check "$v listeners added" "$(docker exec $c sh -c 'awk "\$4==\"0A\"{print \$2}" /proc/net/tcp | sort -u | grep -vxF -f /root/listen | tr "\n" " "')" \
     "00000000:20FB 0100007F:2253 "
   check "$v users added" "$(docker exec $c sh -c 'getent passwd | cut -d: -f1 | grep -vxF -f /root/users | sort | tr "\n" " "')" \

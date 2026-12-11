@@ -186,6 +186,98 @@ fn needs_both_files_and_two_addresses() {
     let (code, err) = run(&[l, u, fc, cert.as_os_str(), fk, key.as_os_str(), rate]);
     assert_eq!(code, Some(2));
     assert!(err.contains("usage:"), "{err}");
+    let reserve = std::ffi::OsStr::new("--reserve");
+    for bad in ["relay.example", "192.0.2.9:8443", "192.0.2.0/24", ""] {
+        let (code, err) = run(&[l, u, fc, cert.as_os_str(), fk, key.as_os_str(), reserve, std::ffi::OsStr::new(bad)]);
+        assert_eq!(code, Some(2), "{bad:?}");
+        assert!(err.contains("--reserve is not an IP address"), "{bad:?}: {err}");
+    }
+    let (code, err) = run(&[l, u, fc, cert.as_os_str(), fk, key.as_os_str(), reserve]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("usage:"), "{err}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An upstream that answers each connection with `answer` once the client
+/// has ended its side (or at once, with `at_once`), then closes.
+fn answering_upstream(answer: &'static [u8], at_once: bool) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut s = s;
+                if !at_once {
+                    let _ = std::io::copy(&mut s, &mut std::io::sink());
+                }
+                let _ = s.write_all(answer);
+            });
+        }
+    });
+    port
+}
+
+fn tls_to(port: u16, trusted: &Path) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_file(trusted).unwrap()).unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let conn = rustls::ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap()).unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    rustls::StreamOwned::new(conn, tcp)
+}
+
+#[test]
+fn upstream_closing_ends_the_connection_though_the_client_holds_it() {
+    let d = dir("upstream-closes");
+    let (cert, key) = pair(&d, "a");
+    let port = free_port();
+    let _front = front(port, answering_upstream(b"bye", true), &cert, &key);
+    let mut tls = tls_to(port, &cert);
+    let mut got = [0u8; 3];
+    tls.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"bye");
+    // the client never ends its side; the front ends the connection
+    let started = std::time::Instant::now();
+    let mut rest = Vec::new();
+    let r = tls.read_to_end(&mut rest);
+    assert!(started.elapsed() < Duration::from_secs(4), "held {:?}: {r:?}", started.elapsed());
+    assert!(rest.is_empty());
+    // the address's slots are given back: 128 more such connections, all
+    // still open on the client's side, and one past them is still served
+    let mut held = vec![tls];
+    for _ in 0..127 {
+        let mut t = tls_to(port, &cert);
+        let mut got = [0u8; 3];
+        t.read_exact(&mut got).unwrap();
+        held.push(t);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let mut past = tls_to(port, &cert);
+    let mut got = [0u8; 3];
+    past.read_exact(&mut got).expect("a connection past 128 held ones is served");
+    assert_eq!(&got, b"bye");
+    drop(held);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_client_that_ends_its_side_still_gets_the_answer() {
+    let d = dir("half-close");
+    let (cert, key) = pair(&d, "a");
+    let port = free_port();
+    let _front = front(port, answering_upstream(b"done", false), &cert, &key);
+    let mut tls = tls_to(port, &cert);
+    tls.write_all(b"request").unwrap();
+    tls.conn.send_close_notify();
+    tls.flush().unwrap();
+    let mut got = Vec::new();
+    let _ = tls.read_to_end(&mut got);
+    assert_eq!(got, b"done");
     let _ = std::fs::remove_dir_all(&d);
 }
 

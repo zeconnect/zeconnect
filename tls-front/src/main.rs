@@ -10,9 +10,18 @@
 //! Limits: `MAX_CONNECTIONS` at once and `PER_ADDRESS` from one client
 //! address (further connections are closed at accept), `HANDSHAKE_TIMEOUT`
 //! for the TLS handshake, `UPSTREAM_TIMEOUT` to connect upstream, and
-//! `CONNECTION_LIFETIME` for the whole exchange. `PER_ADDRESS` is above the
-//! relay's 64 upstream requests, which all reach the mailbox's front from
-//! the relay's one address.
+//! `CONNECTION_LIFETIME` for the whole exchange. A connection ends when
+//! upstream ends its side, so a client holding a connection open holds its
+//! slot only as long as upstream keeps the connection. A client address is
+//! an IPv4 address or an IPv6 /64 (an IPv4-mapped IPv6 address is its IPv4
+//! address). `PER_ADDRESS` is above the relay's 64 upstream requests, which
+//! all reach the mailbox's front from the relay's one address.
+//!
+//! `--reserve ADDRESS` gives that client address its own `PER_ADDRESS`
+//! slots beside the shared `MAX_CONNECTIONS`: connections from it never
+//! take a shared slot, and nobody else takes one of its. On the mailbox's
+//! front it names the relay's address, so other clients filling the shared
+//! slots do not shut the relay out.
 //!
 //! `--upload-rate BYTES` gives each client address a budget of BYTES a
 //! second for the bytes it sends, shared by all its connections and holding
@@ -35,7 +44,7 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
 
 const MAX_CONNECTIONS: usize = 512;
@@ -57,6 +66,23 @@ const MAX_UPLOAD_RATE: u64 = 1 << 30;
 const _: () = assert!(MIN_UPLOAD_RATE * UPLOAD_BURST_SECS >= READ_BUF as u64);
 /// How often budgets back at their full burst are forgotten.
 const SWEEP_EVERY: Duration = Duration::from_secs(10);
+
+/// The address a client is counted and budgeted by: an IPv4 address, or the
+/// /64 holding an IPv6 one, an IPv4-mapped IPv6 address being its IPv4
+/// address.
+fn client_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(std::net::Ipv6Addr::from(u128::from(a) & !((1u128 << 64) - 1))),
+        },
+    }
+}
+
+fn parse_reserve(s: &str) -> Result<IpAddr, String> {
+    s.parse::<IpAddr>().map(client_key).map_err(|_| format!("--reserve is not an IP address: {s}"))
+}
 
 fn fail(msg: &str) -> ! {
     eprintln!("{msg}");
@@ -161,6 +187,38 @@ impl Drop for AddressSlot {
     }
 }
 
+/// Who is let in at accept: `PER_ADDRESS` per client, then a slot of the
+/// shared pool, or of the reserved pool for the `--reserve` client.
+struct Admission {
+    per_address: Arc<PerAddress>,
+    shared: Arc<Semaphore>,
+    reserved: Arc<Semaphore>,
+    reserve: Option<IpAddr>,
+}
+
+/// What an admitted connection holds; dropping it gives both back.
+struct Admitted(#[allow(dead_code)] AddressSlot, #[allow(dead_code)] OwnedSemaphorePermit);
+
+impl Admission {
+    fn new(reserve: Option<IpAddr>) -> Self {
+        Admission {
+            per_address: Arc::new(PerAddress::default()),
+            shared: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            reserved: Arc::new(Semaphore::new(PER_ADDRESS)),
+            reserve,
+        }
+    }
+
+    /// The slots for a connection from `peer`, or None when it is to be closed.
+    fn admit(&self, peer: IpAddr) -> Option<Admitted> {
+        let client = client_key(peer);
+        let slot = self.per_address.take(client, PER_ADDRESS)?;
+        let pool = if self.reserve == Some(client) { &self.reserved } else { &self.shared };
+        let permit = pool.clone().try_acquire_owned().ok()?;
+        Some(Admitted(slot, permit))
+    }
+}
+
 /// Upload budgets per client address (`--upload-rate`).
 #[derive(Debug)]
 struct Budgets {
@@ -218,13 +276,13 @@ fn parse_upload_rate(s: &str) -> Result<u64, String> {
     }
 }
 
-/// Copies `r` to `w`, charging each read to `ip`'s budget and waiting as
-/// it says, then shuts `w` down at end of input.
+/// Copies `r` to `w`, charging each read to `ip`'s budget, when there are
+/// budgets, and waiting as it says, then shuts `w` down at end of input.
 async fn upload<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     mut r: R,
     mut w: W,
     ip: IpAddr,
-    budgets: &Budgets,
+    budgets: Option<&Budgets>,
 ) -> std::io::Result<()> {
     let mut buf = vec![0u8; READ_BUF];
     loop {
@@ -232,9 +290,11 @@ async fn upload<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         if n == 0 {
             return w.shutdown().await;
         }
-        let wait = budgets.take(ip, n as u64, Instant::now());
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
+        if let Some(budgets) = budgets {
+            let wait = budgets.take(ip, n as u64, Instant::now());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
         }
         w.write_all(&buf[..n]).await?;
     }
@@ -256,23 +316,33 @@ fn parse_upstream(s: &str) -> Result<SocketAddr, String> {
 async fn serve_one(tcp: TcpStream, acceptor: TlsAcceptor, upstream: SocketAddr, budgets: Option<Arc<Budgets>>) {
     let _ = tcp.set_nodelay(true);
     let Ok(peer) = tcp.peer_addr() else { return };
-    let Ok(Ok(mut tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else { return };
-    let Ok(Ok(mut up)) = tokio::time::timeout(UPSTREAM_TIMEOUT, TcpStream::connect(upstream)).await else { return };
+    let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else { return };
+    let Ok(Ok(up)) = tokio::time::timeout(UPSTREAM_TIMEOUT, TcpStream::connect(upstream)).await else { return };
     let _ = up.set_nodelay(true);
-    let Some(budgets) = budgets else {
-        let _ = tokio::time::timeout(CONNECTION_LIFETIME, tokio::io::copy_bidirectional(&mut tls, &mut up)).await;
-        return;
-    };
     let (tls_r, tls_w) = tokio::io::split(tls);
     let (up_r, up_w) = up.into_split();
-    let both = async { tokio::try_join!(upload(tls_r, up_w, peer.ip(), &budgets), download(up_r, tls_w)) };
-    let _ = tokio::time::timeout(CONNECTION_LIFETIME, both).await;
+    let up_task = upload(tls_r, up_w, client_key(peer.ip()), budgets.as_deref());
+    let down_task = download(up_r, tls_w);
+    // Upstream ending its side ends the exchange; the client ending its side
+    // leaves upstream to answer.
+    let exchange = async {
+        tokio::pin!(up_task, down_task);
+        tokio::select! {
+            _ = &mut down_task => {}
+            r = &mut up_task => {
+                if r.is_ok() {
+                    let _ = down_task.await;
+                }
+            }
+        }
+    };
+    let _ = tokio::time::timeout(CONNECTION_LIFETIME, exchange).await;
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: zeconnect-tls-front LISTEN UPSTREAM --cert PEM --key PEM [--upload-rate BYTES]";
-    let (mut pos, mut cert, mut key, mut rate) = (Vec::new(), None, None, None);
+    let usage = "usage: zeconnect-tls-front LISTEN UPSTREAM --cert PEM --key PEM [--upload-rate BYTES] [--reserve ADDRESS]";
+    let (mut pos, mut cert, mut key, mut rate, mut reserve) = (Vec::new(), None, None, None, None);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -281,6 +351,10 @@ fn main() {
             "--upload-rate" => {
                 let v = it.next().unwrap_or_else(|| fail(usage));
                 rate = Some(parse_upload_rate(&v).unwrap_or_else(|e| fail(&e)));
+            }
+            "--reserve" => {
+                let v = it.next().unwrap_or_else(|| fail(usage));
+                reserve = Some(parse_reserve(&v).unwrap_or_else(|e| fail(&e)));
             }
             _ => pos.push(a),
         }
@@ -301,18 +375,15 @@ fn main() {
     rt.block_on(async move {
         let listener = TcpListener::bind(&listen).await.unwrap_or_else(|e| fail(&format!("bind {listen}: {e}")));
         eprintln!("zeconnect-tls-front on {listen} -> {upstream}");
-        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-        let per_address = Arc::new(PerAddress::default());
+        let admission = Admission::new(reserve);
         let budgets = rate.map(|r| Arc::new(Budgets::new(r, Instant::now())));
         loop {
             let Ok((tcp, peer)) = listener.accept().await else { continue };
-            let Some(address_slot) = per_address.take(peer.ip(), PER_ADDRESS) else { continue };
-            let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
+            let Some(admitted) = admission.admit(peer.ip()) else { continue };
             let (acceptor, budgets) = (acceptor.clone(), budgets.clone());
             tokio::spawn(async move {
                 serve_one(tcp, acceptor, upstream, budgets).await;
-                drop(permit);
-                drop(address_slot);
+                drop(admitted);
             });
         }
     });
@@ -425,6 +496,66 @@ mod tests {
         }
         for bad in [(MIN_UPLOAD_RATE - 1).to_string(), (MAX_UPLOAD_RATE + 1).to_string(), "0".into(), "-1".into(), "".into(), "1k".into(), " 4096".into()] {
             assert!(parse_upload_rate(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_client_is_an_ipv4_address_or_an_ipv6_64() {
+        assert_eq!(client_key(ip("192.0.2.7")), ip("192.0.2.7"));
+        assert_ne!(client_key(ip("192.0.2.7")), client_key(ip("192.0.2.8")));
+        assert_eq!(client_key(ip("2001:db8:1:2:aaaa::1")), ip("2001:db8:1:2::"));
+        assert_eq!(client_key(ip("2001:db8:1:2:ffff:ffff:ffff:ffff")), ip("2001:db8:1:2::"));
+        assert_ne!(client_key(ip("2001:db8:1:2::1")), client_key(ip("2001:db8:1:3::1")));
+        assert_eq!(client_key(ip("::ffff:192.0.2.7")), ip("192.0.2.7"));
+        let p = Arc::new(PerAddress::default());
+        let _held: Vec<_> = (0..3).map(|i| p.take(client_key(ip(&format!("2001:db8::{i}"))), 3).unwrap()).collect();
+        assert!(p.take(client_key(ip("2001:db8::ffff")), 3).is_none(), "a fourth address in the /64 is over the cap");
+        assert!(p.take(client_key(ip("2001:db8:0:1::1")), 3).is_some(), "the next /64 is another client");
+    }
+
+    #[test]
+    fn four_addresses_fill_the_shared_slots_but_not_the_reserved_ones() {
+        let relay = ip("198.51.100.1");
+        let a = Admission::new(Some(relay));
+        let held: Vec<_> = (1..=4)
+            .flat_map(|i| (0..PER_ADDRESS).map(move |_| ip(&format!("192.0.2.{i}"))))
+            .map(|p| a.admit(p).expect("under both caps"))
+            .collect();
+        assert_eq!(held.len(), MAX_CONNECTIONS);
+        assert!(a.admit(ip("192.0.2.5")).is_none(), "a fifth address finds the shared slots full");
+        assert!(a.admit(ip("2001:db8::1")).is_none(), "so does an IPv6 client");
+        let relay_held: Vec<_> = (0..PER_ADDRESS).map(|_| a.admit(relay).expect("the reserve is the relay's")).collect();
+        assert!(a.admit(relay).is_none(), "the relay too holds at most PER_ADDRESS");
+        drop(relay_held);
+        // without a reserve the relay is one more address and is shut out
+        let b = Admission::new(None);
+        let _held: Vec<_> = (1..=4)
+            .flat_map(|i| (0..PER_ADDRESS).map(move |_| ip(&format!("192.0.2.{i}"))))
+            .map(|p| b.admit(p).unwrap())
+            .collect();
+        assert!(b.admit(relay).is_none());
+        // a freed shared slot is taken again
+        drop(held);
+        assert!(a.admit(ip("192.0.2.5")).is_some());
+    }
+
+    #[test]
+    fn the_reserve_is_nobody_elses_and_a_v6_reserve_covers_its_64() {
+        let a = Admission::new(Some(parse_reserve("2001:db8:5::9").unwrap()));
+        let _shared: Vec<_> = (1..=4)
+            .flat_map(|i| (0..PER_ADDRESS).map(move |_| ip(&format!("192.0.2.{i}"))))
+            .map(|p| a.admit(p).unwrap())
+            .collect();
+        assert!(a.admit(ip("2001:db8:5:1::9")).is_none(), "another /64 does not take the reserve");
+        assert!(a.admit(ip("2001:db8:5::abcd")).is_some(), "the reserved /64 does");
+    }
+
+    #[test]
+    fn reserve_takes_an_ip_address_only() {
+        assert_eq!(parse_reserve("192.0.2.9"), Ok(ip("192.0.2.9")));
+        assert_eq!(parse_reserve("2001:db8::5"), Ok(ip("2001:db8::")));
+        for bad in ["", "relay.example", "192.0.2.9:8443", "192.0.2.0/24", " 192.0.2.9"] {
+            assert!(parse_reserve(bad).is_err(), "{bad}");
         }
     }
 

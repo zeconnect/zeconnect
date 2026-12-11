@@ -3,7 +3,7 @@
 # directory holding this script, units/, zeconnect-cert-deploy, lego and the
 # binaries for the role (build.sh makes them; push.sh copies them):
 #
-#   install.sh mailbox MAILBOX_HOST
+#   install.sh mailbox MAILBOX_HOST [RELAY_ADDRESS]
 #   install.sh relay   RELAY_HOST MAILBOX_HOST
 #
 # Listens on 0.0.0.0:8443 only (zeconnect-tls-front), forwarding to
@@ -15,7 +15,10 @@
 # polling uses ~2. The mailbox's front has no budget: it takes a POST only
 # with the mailbox's relay key (var/mailbox/relay.key, made at its first
 # start), which the relay sends, so every PUT comes through the relay's
-# budget; a GET of the key configuration is anybody's. The relay's install
+# budget; a GET of the key configuration is anybody's. RELAY_ADDRESS, the
+# IP address the relay host connects from, gives the relay its own
+# connection slots on the mailbox's front (--reserve), so other clients
+# filling the front's shared slots do not shut the relay out. The relay's install
 # needs that key in /opt/zeconnect/relay.key (the mailbox's install prints
 # how to copy it); until the relay holds it, the mailbox refuses the relay.
 # The certificate comes from Let's Encrypt by DNS-01 (lego, Cloudflare); the
@@ -45,12 +48,17 @@ host_ok() { [[ "$1" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && "$1" == *.* && "$1" !
 die() { echo "$*" >&2; exit 2; }
 
 case "$role" in
-  mailbox) [ $# -eq 2 ] || die "usage: install.sh mailbox MAILBOX_HOST"
-           host="$2"; mailbox_host="$2"; app=zeconnect-mailbox; upstream=127.0.0.1:8787; front_args="" ;;
+  mailbox) [ $# -eq 2 ] || [ $# -eq 3 ] || die "usage: install.sh mailbox MAILBOX_HOST [RELAY_ADDRESS]"
+           host="$2"; mailbox_host="$2"; app=zeconnect-mailbox; upstream=127.0.0.1:8787; front_args=""
+           if [ $# -eq 3 ]; then
+             [[ "$3" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || ( "$3" =~ ^[0-9a-f:.]+$ && "$3" == *:* ) ]] \
+               || die "not an IP address: $3"
+             front_args=" --reserve $3"
+           fi ;;
   relay)   [ $# -eq 3 ] || die "usage: install.sh relay RELAY_HOST MAILBOX_HOST"
            host="$2"; mailbox_host="$3"; app=zeconnect-ohttp-relay; upstream=127.0.0.1:8788
            front_args=" --upload-rate 262144" ;;
-  *) die "usage: install.sh mailbox MAILBOX_HOST | relay RELAY_HOST MAILBOX_HOST" ;;
+  *) die "usage: install.sh mailbox MAILBOX_HOST [RELAY_ADDRESS] | relay RELAY_HOST MAILBOX_HOST" ;;
 esac
 host_ok "$host" || die "not a lower-case host name: $host"
 host_ok "$mailbox_host" || die "not a lower-case host name: $mailbox_host"
