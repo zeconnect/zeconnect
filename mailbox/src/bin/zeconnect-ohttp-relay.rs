@@ -1,4 +1,4 @@
-//! zeconnect-ohttp-relay LISTEN GATEWAY_URL
+//! zeconnect-ohttp-relay LISTEN GATEWAY_URL [--relay-key-file PATH]
 //!
 //! Oblivious HTTP relay (RFC 9458 §6.2): forwards each `POST /` carrying
 //! `message/ohttp-req` to GATEWAY_URL (an http or https URL ending in
@@ -7,6 +7,12 @@
 //! status, content type and body. It logs nothing. Unlinkability holds only
 //! when the relay is run by a party other than the directory's operator
 //! (docs/CONNECT.md §3.1).
+//!
+//! With `--relay-key-file`, every forwarded request carries the 32-byte key
+//! in that file, hex, in `Zeconnect-Relay-Key`: a mailbox started with the
+//! same key takes a POST only with it. Without the flag the key is read from
+//! `ZECONNECT_RELAY_KEY` when it is set, as 64 lower-case hex digits (the
+//! deploy kit's EnvironmentFile); anything else there stops the start.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,10 +26,33 @@ const UPSTREAM: usize = 64;
 
 fn main() {
     let mut args = std::env::args().skip(1);
+    let usage = "usage: zeconnect-ohttp-relay LISTEN GATEWAY_URL [--relay-key-file PATH]";
     let (Some(listen), Some(gateway)) = (args.next(), args.next()) else {
-        eprintln!("usage: zeconnect-ohttp-relay LISTEN GATEWAY_URL");
+        eprintln!("{usage}");
         std::process::exit(2)
     };
+    let relay_key: Option<Arc<str>> = match (args.next().as_deref(), args.next(), args.next()) {
+        (None, None, None) => None,
+        (Some("--relay-key-file"), Some(path), None) => {
+            let key: [u8; 32] = std::fs::read(&path).ok().and_then(|b| b.try_into().ok()).unwrap_or_else(|| {
+                eprintln!("{path} must hold exactly 32 bytes");
+                std::process::exit(2)
+            });
+            Some(key.iter().map(|b| format!("{b:02x}")).collect::<String>().into())
+        }
+        _ => {
+            eprintln!("{usage}");
+            std::process::exit(2)
+        }
+    };
+    let relay_key = relay_key.or_else(|| {
+        let v = std::env::var("ZECONNECT_RELAY_KEY").ok()?;
+        if v.len() != 64 || !v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            eprintln!("ZECONNECT_RELAY_KEY must be 64 lower-case hex digits");
+            std::process::exit(2)
+        }
+        Some(v.into())
+    });
     let listener = std::net::TcpListener::bind(&listen).unwrap_or_else(|e| {
         eprintln!("bind {listen}: {e}");
         std::process::exit(2)
@@ -39,7 +68,7 @@ fn main() {
     let gateway: Arc<str> = gateway.into();
     let upstream = Arc::new(tokio::sync::Semaphore::new(UPSTREAM));
     let served = zeconnect_mailbox::http::run(listener, LIMITS, ENC_REQUEST_LEN + 1, move |r: Req| {
-        let (agent, gateway, upstream) = (agent.clone(), gateway.clone(), upstream.clone());
+        let (agent, gateway, upstream, relay_key) = (agent.clone(), gateway.clone(), upstream.clone(), relay_key.clone());
         async move {
             if r.method != "POST" || r.path != "/" {
                 return answer(404, "text/plain", Vec::new());
@@ -50,7 +79,7 @@ fn main() {
             let Ok(_slot) = upstream.acquire_owned().await else {
                 return answer(503, "text/plain", Vec::new());
             };
-            tokio::task::spawn_blocking(move || forward(&agent, &gateway, r))
+            tokio::task::spawn_blocking(move || forward(&agent, &gateway, relay_key.as_deref(), r))
                 .await
                 .unwrap_or_else(|_| answer(502, "text/plain", Vec::new()))
         }
@@ -75,9 +104,13 @@ fn known_type(ct: &str) -> &'static str {
     }
 }
 
-fn forward(agent: &ureq::Agent, gateway: &str, r: Req) -> HttpAnswer {
+fn forward(agent: &ureq::Agent, gateway: &str, relay_key: Option<&str>, r: Req) -> HttpAnswer {
     let ct = r.content_type.unwrap_or_default();
-    match agent.post(gateway).header("Content-Type", &ct).send(&r.body[..]) {
+    let mut post = agent.post(gateway).header("Content-Type", &ct);
+    if let Some(k) = relay_key {
+        post = post.header(zeconnect_mailbox::RELAY_KEY_FIELD, k);
+    }
+    match post.send(&r.body[..]) {
         Ok(resp) if resp.status().is_redirection() => answer(502, "text/plain", Vec::new()),
         Ok(mut resp) => {
             let status = resp.status().as_u16();

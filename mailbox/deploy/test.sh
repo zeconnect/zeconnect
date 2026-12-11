@@ -126,6 +126,12 @@ mailbox_lane() {
     check "$v $f" "$(own /opt/zeconnect/var/mailbox/$f)" "600 zeconnect-mailbox zeconnect-mailbox"
   done
   check "$v store key length" "$(docker exec $c stat -c %s /opt/zeconnect/var/mailbox/store.key)" 32
+  check "$v relay.key" "$(own /opt/zeconnect/var/mailbox/relay.key)" "600 zeconnect-mailbox zeconnect-mailbox"
+  check "$v relay key length" "$(docker exec $c stat -c %s /opt/zeconnect/var/mailbox/relay.key)" 32
+  check "$v install prints relay_key" "$(echo "$out" | grep -c '^relay_key=/opt/zeconnect/var/mailbox/relay.key ')" 1
+  check "$v POST without the relay key refused" "$(docker exec $c curl -s -o /dev/null -w '%{http_code}' --resolve mailbox.example.org:8443:127.0.0.1 -X POST -H 'Content-Type: message/ohttp-req' --data-binary x https://mailbox.example.org:8443/.well-known/ohttp-gateway)" 403
+  check "$v POST with the relay key reaches the gateway" "$(docker exec $c sh -c 'curl -s -o /dev/null -w "%{http_code}" --resolve mailbox.example.org:8443:127.0.0.1 -X POST -H "Content-Type: message/ohttp-req" -H "Zeconnect-Relay-Key: $(od -An -tx1 /opt/zeconnect/var/mailbox/relay.key | tr -d " \n")" --data-binary x https://mailbox.example.org:8443/.well-known/ohttp-gateway')" 400
+  check "$v key configuration still public" "$(docker exec $c curl -s -o /dev/null -w '%{http_code}' --resolve mailbox.example.org:8443:127.0.0.1 https://mailbox.example.org:8443/.well-known/ohttp-gateway)" 200
   check "$v old store file emptied" "$(docker exec $c stat -c %s /opt/zeconnect/var/mailbox/frames)" 32
   # File permissions alone, outside any unit's namespace: each user reads
   # its own secrets and no other unit's.
@@ -220,13 +226,21 @@ check "22.04 8443 held by another process refused" "$r" 2
 docker exec zc-test-22 pkill -x openssl || true
 check "22.04 relay missing token stops with 3" "$(code zc-test-22 /root/kit/install.sh relay relay.zeconnect-test.invalid mailbox.zeconnect-test.invalid)" 3
 put_token zc-test-22
+check "22.04 relay missing relay key stops with 3" "$(code zc-test-22 /root/kit/install.sh relay relay.zeconnect-test.invalid mailbox.zeconnect-test.invalid)" 3
+docker exec zc-test-22 sh -c 'head -c 31 /dev/urandom > /opt/zeconnect/relay.key'
+check "22.04 relay key of 31 bytes stops with 3" "$(code zc-test-22 /root/kit/install.sh relay relay.zeconnect-test.invalid mailbox.zeconnect-test.invalid)" 3
+docker exec zc-test-22 sh -c 'head -c 32 /dev/urandom > /opt/zeconnect/relay.key'
 check "22.04 relay with unreachable mailbox refused" "$(code zc-test-22 /root/kit/install.sh relay relay.zeconnect-test.invalid mailbox.zeconnect-test.invalid)" 2
 check "22.04 relay front has the upload budget" "$(docker exec zc-test-22 sh -c 'grep -c "^ExecStart=.* --upload-rate 262144$" /etc/systemd/system/zeconnect-tls-front.service')" 1
 check "22.04 relay runs as its dynamic user" "$(docker exec zc-test-22 ps -o user:32= -C zeconnect-ohttp-relay | tr -d ' \n')" "zeconnect-relay"
 check "22.04 relay user resolves while it runs" "$(code zc-test-22 runuser -u zeconnect-relay -- true)" 0
 check "22.04 relay user is not in /etc/passwd" "$(code zc-test-22 grep -q '^zeconnect-relay:' /etc/passwd)" 1
 check "22.04 relay host users added" "$(docker exec zc-test-22 sh -c 'grep -o "^[^:]*" /etc/passwd | grep -vxF -f /root/users | sort | tr "\n" " "')" "zeconnect-cert zeconnect-front "
-for s in /opt/zeconnect/cloudflare.token /opt/zeconnect/var/tls/key.pem; do
+check "22.04 relay key is root's" "$(docker exec zc-test-22 stat -c '%a %U %G' /opt/zeconnect/relay.key)" "600 root root"
+check "22.04 relay env is root's" "$(docker exec zc-test-22 stat -c '%a %U %G' /opt/zeconnect/relay.env)" "600 root root"
+check "22.04 relay env holds the key" "$(docker exec zc-test-22 sh -c 'grep -c "^ZECONNECT_RELAY_KEY=$(od -An -tx1 -v /opt/zeconnect/relay.key | tr -d " \n")$" /opt/zeconnect/relay.env')" 1
+check "22.04 relay process has the key" "$(docker exec zc-test-22 sh -c 'tr "\0" "\n" < /proc/$(systemctl show -p MainPID --value zeconnect-ohttp-relay)/environ | grep -c "^ZECONNECT_RELAY_KEY="')" 1
+for s in /opt/zeconnect/cloudflare.token /opt/zeconnect/var/tls/key.pem /opt/zeconnect/relay.key /opt/zeconnect/relay.env; do
   check "22.04 relay user cannot read $s" "$(docker exec zc-test-22 runuser -u zeconnect-relay -- cat $s >/dev/null 2>&1 && echo yes || echo no)" no
 done
 check "22.04 nginx not restarted" "$(code zc-test-22 sh -c '[ "$(pidof nginx)" = "$(cat /root/nginx.pid)" ]')" 0

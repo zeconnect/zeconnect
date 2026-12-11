@@ -558,16 +558,53 @@ pub fn handle_http(
     }
 }
 
+/// The request field an OHTTP relay sends its key in: 64 lowercase hex
+/// digits of the 32-byte key the mailbox was started with (`serve_admitting`).
+pub const RELAY_KEY_FIELD: &str = "zeconnect-relay-key";
+
+/// Whether `presented` is the hex of `key`, compared in time independent of
+/// where they differ.
+pub fn relay_key_matches(key: &[u8; 32], presented: Option<&str>) -> bool {
+    let Some(p) = presented else { return false };
+    let p = p.as_bytes();
+    if p.len() != 64 {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (i, k) in key.iter().enumerate() {
+        let hi = b"0123456789abcdef"[usize::from(k >> 4)];
+        let lo = b"0123456789abcdef"[usize::from(k & 15)];
+        diff |= (p[2 * i] ^ hi) | (p[2 * i + 1] ^ lo);
+    }
+    diff == 0
+}
+
 /// Serves `store` behind `gateway` on `listener` until the process ends,
-/// within `limits` (`http`).
+/// within `limits` (`http`), taking a POST from anyone.
 pub fn serve(
     listener: std::net::TcpListener,
     limits: http::Limits,
     store: std::sync::Arc<Store>,
     gateway: std::sync::Arc<ohttp::Gateway>,
 ) -> std::io::Result<()> {
+    serve_admitting(listener, limits, store, gateway, None)
+}
+
+/// As `serve`; with `relay_key`, a POST is answered 403 unless it carries
+/// that key in `RELAY_KEY_FIELD`, so only the relay reaches the store. A GET
+/// of the key configuration is answered to anybody (docs/CONNECT.md §3.1).
+pub fn serve_admitting(
+    listener: std::net::TcpListener,
+    limits: http::Limits,
+    store: std::sync::Arc<Store>,
+    gateway: std::sync::Arc<ohttp::Gateway>,
+    relay_key: Option<[u8; 32]>,
+) -> std::io::Result<()> {
     http::run(listener, limits, MAX_BODY, move |r: http::Req| {
-        let a = handle_http(&store, &gateway, &r.method, &r.path, r.content_type.as_deref(), &r.body, Instant::now(), &mut OsEntropy);
+        let a = match relay_key {
+            Some(k) if r.method == "POST" && !relay_key_matches(&k, r.relay_key.as_deref()) => plain(403),
+            _ => handle_http(&store, &gateway, &r.method, &r.path, r.content_type.as_deref(), &r.body, Instant::now(), &mut OsEntropy),
+        };
         async move { a }
     })
 }

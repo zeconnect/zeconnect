@@ -1,6 +1,7 @@
 //! zeconnect-mailbox [listen addr, default 127.0.0.1:8787] [--retention-secs N]
 //!                   [--seed-file PATH] [--key-id N]
 //!                   [--max-frames N] [--store-file PATH [--store-key-file PATH]]
+//!                   [--relay-key-file PATH]
 //!
 //! N defaults to `DEFAULT_RETENTION` (14 days); docs/CONNECT.md §3.
 //! At most `--max-frames` frames are held (default 100 000); a PUT past it
@@ -18,6 +19,13 @@
 //! with mode 0600 when it does not exist; without it a new key is made for
 //! this run only. The key id defaults to 1. The hash an offer carries for
 //! this gateway (`keys_hash`) is printed at start.
+//!
+//! With `--relay-key-file`, a POST to the gateway is answered 403 unless it
+//! carries the 32-byte key in that file, hex, in `Zeconnect-Relay-Key`: the
+//! OHTTP relay sends it (its own `--relay-key-file`), so a request reaches
+//! the store only through the relay and its admission bound. The file is
+//! created with mode 0600 when it does not exist. Without it any POST is
+//! taken.
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -73,6 +81,7 @@ fn main() {
     let mut max_frames = 100_000usize;
     let mut store_file = None;
     let mut store_key_file = None;
+    let mut relay_key_file = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -88,6 +97,9 @@ fn main() {
             "--store-file" => store_file = Some(args.next().unwrap_or_else(|| fail("--store-file needs a path"))),
             "--store-key-file" => {
                 store_key_file = Some(args.next().unwrap_or_else(|| fail("--store-key-file needs a path")))
+            }
+            "--relay-key-file" => {
+                relay_key_file = Some(args.next().unwrap_or_else(|| fail("--relay-key-file needs a path")))
             }
             "--max-frames" => {
                 max_frames = args
@@ -141,6 +153,10 @@ fn main() {
     println!("keys_hash {hash}");
     let _ = std::io::stdout().flush();
     let limits = zeconnect_mailbox::http::LIMITS;
-    let served = zeconnect_mailbox::serve(listener, limits, Arc::new(store), Arc::new(gateway));
+    let relay_key = relay_key_file.as_deref().map(|p| load_secret(p, "relay key").0);
+    if relay_key.is_some() {
+        eprintln!("zeconnect-mailbox takes a POST only with the relay key");
+    }
+    let served = zeconnect_mailbox::serve_admitting(listener, limits, Arc::new(store), Arc::new(gateway), relay_key);
     fail(&format!("serve {addr}: {served:?}"))
 }

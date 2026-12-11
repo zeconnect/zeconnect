@@ -12,8 +12,12 @@
 #            https://MAILBOX_HOST:8443/.well-known/ohttp-gateway.
 # The relay's front gives each client address 256 KiB/s of upload
 # (--upload-rate): a request is about 5.5 KB, so ~47 a second, and an app
-# polling uses ~2. The mailbox's front has no budget: all its requests come
-# from the relay's one address.
+# polling uses ~2. The mailbox's front has no budget: it takes a POST only
+# with the mailbox's relay key (var/mailbox/relay.key, made at its first
+# start), which the relay sends, so every PUT comes through the relay's
+# budget; a GET of the key configuration is anybody's. The relay's install
+# needs that key in /opt/zeconnect/relay.key (the mailbox's install prints
+# how to copy it); until the relay holds it, the mailbox refuses the relay.
 # The certificate comes from Let's Encrypt by DNS-01 (lego, Cloudflare); the
 # API token must be in /opt/zeconnect/cloudflare.token first (the script
 # prints how). Nothing else on the host is read or changed: no packages, no
@@ -149,6 +153,23 @@ EOF
 fi
 chown zeconnect-cert:zeconnect-cert "$tok"; chmod 0600 "$tok"
 
+if [ "$role" = relay ]; then
+  rk="$O/relay.key"
+  if ! [ -f "$rk" ] || [ "$(wc -c < "$rk")" -ne 32 ]; then
+    cat >&2 <<EOF
+$rk is missing or not 32 bytes. Copy the mailbox's relay key from your Mac:
+
+  ssh root@$mailbox_host 'cat $O/var/mailbox/relay.key' | ssh root@THIS_SERVER 'umask 077; cat > $rk && wc -c < $rk'
+
+and run install.sh again.
+EOF
+    exit 3
+  fi
+  chown root:root "$rk"; chmod 0600 "$rk"
+  ( umask 077; printf 'ZECONNECT_RELAY_KEY=%s\n' "$(od -An -tx1 -v "$rk" | tr -d ' \n')" > "$O/relay.env" )
+  chown root:root "$O/relay.env"; chmod 0600 "$O/relay.env"
+fi
+
 systemctl enable --quiet --now "$app.service"
 if ! [ -s "$O/var/tls/cert.pem" ]; then
   systemctl start zeconnect-cert.service ||
@@ -190,8 +211,13 @@ if [ "$role" = mailbox ]; then
   [ -n "$h" ] || die "keys_hash not printed"
   code="$(wait_code 200 --resolve "$host:8443:127.0.0.1" "https://$host:8443/.well-known/ohttp-gateway")"
   [ "$code" = 200 ] || die "https://$host:8443/.well-known/ohttp-gateway answered $code"
+  [ "$(wc -c < "$O/var/mailbox/relay.key" 2>/dev/null)" = 32 ] || die "the mailbox made no relay key"
+  code="$(wait_code 403 --resolve "$host:8443:127.0.0.1" -X POST -H 'Content-Type: message/ohttp-req' \
+    --data-binary x "https://$host:8443/.well-known/ohttp-gateway")"
+  [ "$code" = 403 ] || die "a POST without the relay key answered $code"
   echo "relay=https://$host:8443"
   echo "keys_hash=$h"
+  echo "relay_key=$O/var/mailbox/relay.key (copy it to the relay host's $O/relay.key)"
 else
   # A body the gateway cannot open: any answer from the gateway proves the
   # path relay -> https mailbox; 502 means the relay did not reach it.
@@ -199,6 +225,7 @@ else
     -H 'Content-Type: message/ohttp-req' --data-binary x "https://$host:8443/")"
   case "$code" in
     502|000|"") die "the relay did not reach https://$mailbox_host:8443 (answered $code)" ;;
+    403) die "the mailbox refused the relay's key: copy $mailbox_host's $O/var/mailbox/relay.key to $O/relay.key" ;;
   esac
   echo "relay -> gateway answered $code to an unopenable request"
   echo "ohttp_relay=https://$host:8443/"

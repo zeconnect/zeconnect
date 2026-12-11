@@ -11,7 +11,9 @@ Group=zeconnect-mailbox
 # at first start, mode 0600): up to 4.2 GB of disk (SLOT_LEN 4160 bytes each),
 # grown as frames are held. Frames held at a restart or reboot are held again
 # until 14 days after their PUT; a store file under another key stops the start.
-ExecStart=/opt/zeconnect/bin/zeconnect-mailbox 127.0.0.1:8787 --seed-file /opt/zeconnect/var/mailbox/gateway.seed --max-frames 1000000 --store-file /opt/zeconnect/var/mailbox/frames --store-key-file /opt/zeconnect/var/mailbox/store.key
+# A POST is taken only with the key in relay.key (made at first start, mode
+# 0600), which the relay sends: install.sh relay copies it there.
+ExecStart=/opt/zeconnect/bin/zeconnect-mailbox 127.0.0.1:8787 --seed-file /opt/zeconnect/var/mailbox/gateway.seed --max-frames 1000000 --store-file /opt/zeconnect/var/mailbox/frames --store-key-file /opt/zeconnect/var/mailbox/store.key --relay-key-file /opt/zeconnect/var/mailbox/relay.key
 Restart=on-failure
 # Above the 1024 connections the server takes at once (mailbox/src/http.rs).
 LimitNOFILE=8192

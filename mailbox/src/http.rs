@@ -61,6 +61,8 @@ pub struct Req {
     pub method: String,
     pub path: String,
     pub content_type: Option<String>,
+    /// The `Zeconnect-Relay-Key` field (`crate::RELAY_KEY_FIELD`), if any.
+    pub relay_key: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -123,9 +125,10 @@ where
     let method = req.method().as_str().to_owned();
     let path = req.uri().path_and_query().map_or("/", |p| p.as_str()).to_owned();
     let content_type = req.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let relay_key = req.headers().get(crate::RELAY_KEY_FIELD).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let body = Limited::new(req.into_body(), max_body).collect();
     let a = match tokio::time::timeout(limits.body_timeout, body).await {
-        Ok(Ok(b)) => handler(Req { method, path, content_type, body: b.to_bytes().to_vec() }).await,
+        Ok(Ok(b)) => handler(Req { method, path, content_type, relay_key, body: b.to_bytes().to_vec() }).await,
         _ => HttpAnswer { status: 400, content_type: "text/plain", body: Vec::new() },
     };
     let mut r = Response::new(Full::new(Bytes::from(a.body)));

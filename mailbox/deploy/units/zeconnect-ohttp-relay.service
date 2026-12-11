@@ -5,9 +5,13 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Holds no files: a user allocated while the unit runs.
+# Holds no files: a user allocated while the unit runs. The mailbox's relay
+# key reaches it in its environment, read by systemd from relay.env (root's,
+# mode 0600, written by install.sh from relay.key), and is sent with every
+# request. (LoadCredential= is not readable by a DynamicUser on systemd 249.)
 DynamicUser=yes
 User=zeconnect-relay
+EnvironmentFile=/opt/zeconnect/relay.env
 ExecStart=/opt/zeconnect/bin/zeconnect-ohttp-relay 127.0.0.1:8788 https://@MAILBOX_HOST@:8443/.well-known/ohttp-gateway
 Restart=on-failure
 # Above the 1024 connections the server takes at once (mailbox/src/http.rs).
