@@ -37,6 +37,22 @@ void main() {
     m.close();
   });
 
+  test('a PUT answered 409 over another sender\'s frame fails, and that frame stays', () async {
+    final m = Mailbox(server.route);
+    final id = Uint8List(16)..[0] = 2;
+    final theirs = Uint8List(frameLen)..fillRange(0, frameLen, 1);
+    final mine = Uint8List(frameLen)..fillRange(0, frameLen, 2);
+    await m.put(id, theirs);
+    await expectLater(
+        m.put(id, mine),
+        throwsA(isA<MailboxException>()
+            .having((e) => e.status, 'status', 409)
+            .having((e) => e.what, 'what', contains('another frame'))));
+    expect(await m.get(id), theirs);
+    await m.put(id, theirs); // the same bytes: an earlier attempt, stored
+    m.close();
+  });
+
   test('keys whose hash is not the offer\'s are never used', () async {
     final h = Uint8List.fromList(server.route.keysHash)..[0] ^= 1;
     final m = Mailbox(MailboxRoute(relay: server.route.relay, ohttpRelay: server.route.ohttpRelay, keysHash: h));

@@ -177,7 +177,10 @@ A mailbox directory stores opaque frames under 16-byte ids.
 
 - `PUT {relay}/m/{hex(id)}` with a body of exactly `FRAME` = 4096 bytes,
   answered 201. The directory MUST refuse any other length (400) and MUST
-  refuse a PUT to an id that holds a frame (409).
+  refuse a PUT to an id that holds a frame (409). A client that receives
+  409 GETs the id: the frame is stored when the id holds the bytes it sent
+  (an earlier attempt landed) or nothing (already read and deleted); other
+  bytes are another sender's, and the PUT has failed.
 - `GET {relay}/m/{hex(id)}` returns the frame (200) and leaves it in place,
   or answers 404.
 - `DELETE {relay}/m/{hex(id)}` removes the frame and answers 204, whether or

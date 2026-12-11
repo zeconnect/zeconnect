@@ -89,15 +89,21 @@ class Mailbox {
     }
   }
 
-  /// Stores [frame] at [id]. A 409 means the id already holds a frame; ids
-  /// are never reused, so for a retried PUT of the same frame that is the
-  /// earlier attempt having landed, and it is reported as stored.
+  /// Stores [frame] at [id]. A 409 means the id already holds a frame
+  /// (CONNECT §3): it is read back, and the PUT is reported as stored when
+  /// the id holds these bytes (an earlier attempt landed) or none (already
+  /// read and deleted). Other bytes there are another sender's, and refused.
   Future<void> put(Uint8List id, Uint8List frame) async {
     if (frame.length != frameLen) {
       throw ArgumentError.value(frame.length, 'frame', 'must be $frameLen bytes');
     }
     final a = await _call(MailboxOp.put, id, frame, 'PUT');
-    if (a.status == 201 || a.status == 409) return;
+    if (a.status == 201) return;
+    if (a.status == 409) {
+      final held = await get(id);
+      if (held == null || _equal(held, frame)) return;
+      throw MailboxException(409, 'PUT another frame holds this id');
+    }
     throw MailboxException(a.status, 'PUT');
   }
 
