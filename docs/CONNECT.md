@@ -64,13 +64,15 @@ route.
 
 The offer is shown as a QR code (cross device) or passed in a Universal Link
 / explicit intent (same device, §2.1) as the text `zeconnect1:` followed by
-base64url without padding of `offer`. Trailing bytes after `app_name` are
-refused.
+base64url without padding of `offer`, in canonical form: the unused low
+bits of the last character are zero (RFC 4648 §3.5), and other text is
+refused. Trailing bytes after `app_name` are refused.
 
-The offer text is therefore 159..=955 ASCII characters: the 11-character
-prefix and 148..=944 characters of the alphabet `A-Z a-z 0-9 - _`, the
-base64url lengths of a 111..=708-byte `offer`. No base64url text has a length
-of 1 modulo 4.
+The offer text is therefore 181..=955 ASCII characters: the 11-character
+prefix and 170..=944 characters of the alphabet `A-Z a-z 0-9 - _`, the
+base64url lengths of a 127..=708-byte `offer` (the shortest has both URLs
+at the URL rule's shortest, `https://` and a one-byte host, 9 bytes). No
+base64url text has a length of 1 modulo 4.
 
 The offer is a one-time secret: whoever holds it can complete pairing until
 A accepts the first valid message 1 or the offer expires. A MUST accept at
@@ -344,6 +346,7 @@ frame0 = AEAD(k0, 0, id_hs(0), pkA || zeros(4080 - 1216))
 ```
 
 W decrypts, takes the first 1216 bytes as `pkA'`, and MUST abort unless
+the other 2864 bytes are zero,
 `H("zeconnect/v1/commit" || pkA') == commit` and `pkA'` decodes as an
 X-Wing public key (the ML-KEM part passes the FIPS 203 §7.2 modulus check).
 Message 0 only carries the key; it is not mixed into the transcript beyond
@@ -752,8 +755,12 @@ reason     str16  0..=200 bytes; empty when status 0
 |---|---|---|---|
 | 0 broadcast | handed to the network | yes | record it as sent (by txid) |
 | 1 declined | the person declined on the wallet's approval screen | no | ask again |
-| 2 not built | refused before any transaction was built (funds, a rule, an error) | no | ask again |
+| 2 not built | refused before any transaction was built (funds, a policy of the wallet's own, an error) | no | ask again |
 | 3 built, not sent | built and signed, not known to have reached the network | yes | neither |
+
+A request that decrypts but fails the receiver's re-check of §6.2 is
+dropped without a result and without a record: a RequestStatusQuery for
+it is answered 6 (§6.4), which A reads as the request not received.
 
 Status 3 may still land: the wallet may yet broadcast it, or may already
 have. A MUST NOT record a status-3 request as paid and MUST NOT send it

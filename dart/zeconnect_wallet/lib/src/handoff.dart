@@ -14,8 +14,8 @@ const zeconnectOfferExtra = 'zeconnect.extra.OFFER';
 const offerTextPrefix = 'zeconnect1:';
 
 /// Shortest and longest offer text: the prefix and the base64url of a
-/// 111..=708-byte offer (§2).
-const offerTextMinLength = 159;
+/// 127..=708-byte offer (§2).
+const offerTextMinLength = 181;
 const offerTextMaxLength = 955;
 
 /// An offer handed over by another app was refused before the core read
@@ -32,7 +32,7 @@ final _linkPrefix =
     RegExp(r'^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(/[A-Za-z0-9._~-]+)+$');
 
 /// Returns [text] when it has the shape of an offer text: a `String` of
-/// 159..=955 characters, `zeconnect1:` then base64url without padding of a
+/// 181..=955 characters, `zeconnect1:` then base64url without padding of a
 /// length a base64url text can have. Throws [HandoffRefused] otherwise.
 String checkOfferText(Object? text) {
   if (text == null) throw const HandoffRefused('No connect code was received.');

@@ -135,13 +135,14 @@ void main() {
 
     test('refuses lengths outside the bounds and impossible base64 lengths', () {
       String make(int bodyLength) => offerTextPrefix + 'A' * bodyLength;
-      expect(() => checkOfferText(make(147)), refused());
-      expect(checkOfferText(make(148)), make(148));
+      expect(() => checkOfferText(make(168)), refused()); // below the minimum only
+      expect(() => checkOfferText(make(169)), refused());
+      expect(checkOfferText(make(170)), make(170));
       expect(checkOfferText(make(944)), make(944));
       expect(() => checkOfferText(make(945)), refused());
-      expect(() => checkOfferText(make(149)), refused()); // 149 % 4 == 1
-      expect(checkOfferText(make(150)), make(150));
-      expect(checkOfferText(make(151)), make(151));
+      expect(() => checkOfferText(make(173)), refused()); // 173 % 4 == 1
+      expect(checkOfferText(make(171)), make(171));
+      expect(checkOfferText(make(172)), make(172));
     });
 
     test('a text passing the shape check is still refused by the core', () {
