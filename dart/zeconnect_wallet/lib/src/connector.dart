@@ -293,13 +293,23 @@ class WalletConnector extends ChangeNotifier {
     return s.requestCode(RequestId(requestId: requestId)).code;
   }
 
-  /// The mailbox client for [relay], over the route an offer gave it.
-  /// Throws [StateError] for a relay no offer named.
+  /// The mailbox client for [relay], over the route an offer gave it: a
+  /// later offer naming the same relay with another Oblivious HTTP relay or
+  /// key hash gets a new client. Throws [StateError] for a relay no offer
+  /// named.
   Mailbox _mailbox(String relay) {
     final route = _routes[relay];
     if (route == null) throw StateError('no Oblivious HTTP route for $relay');
-    return _mailboxes.putIfAbsent(relay, () => _newMailbox(route, _http));
+    final held = _mailboxes[relay];
+    if (held != null && _sameRoute(held.route, route)) return held;
+    return _mailboxes[relay] = _newMailbox(route, _http);
   }
+
+  static bool _sameRoute(MailboxRoute a, MailboxRoute b) =>
+      a.relay == b.relay &&
+      a.ohttpRelay == b.ohttpRelay &&
+      a.keysHash.length == b.keysHash.length &&
+      Iterable<int>.generate(a.keysHash.length).every((i) => a.keysHash[i] == b.keysHash[i]);
 
   void _notify() {
     if (!_disposed) notifyListeners();

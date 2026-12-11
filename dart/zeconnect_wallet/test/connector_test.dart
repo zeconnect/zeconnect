@@ -130,6 +130,34 @@ void main() {
 
   Uint8List bytes(int n, int v) => Uint8List.fromList(List.filled(n, v));
 
+  test('a later offer for the same relay with another route gets a new mailbox client', () async {
+    final routes = <MailboxRoute>[];
+    final w = WalletConnector(
+      wallet: const WalletHello(
+          walletName: 'Kit Wallet', network: Network.test, multiRecipient: true, nu63: true, queries: false, maxPayments: 0, swaps: false),
+      store: MemoryWalletStore(),
+      mailboxFactory: (route, client) {
+        routes.add(route);
+        return Mailbox(route, client: client);
+      },
+      clock: () => now,
+      pollEvery: const Duration(hours: 1),
+    );
+    await w.open();
+    final r = server.route;
+    final other = MailboxRoute(relay: r.relay, ohttpRelay: '${r.ohttpRelay}alt', keysHash: r.keysHash);
+    final rehashed = MailboxRoute(relay: r.relay, ohttpRelay: r.ohttpRelay, keysHash: Uint8List(32));
+    for (final route in [r, r, other, rehashed]) {
+      await w.pairFromOfferText(AppPairing.create(route, testApp, now, 300).offer().text);
+      await w.poll();
+      await w.reject();
+      expect(w.phase, WalletPhase.idle);
+    }
+    expect([for (final x in routes) (x.ohttpRelay, x.keysHash[0])],
+        [(r.ohttpRelay, r.keysHash[0]), (other.ohttpRelay, r.keysHash[0]), (r.ohttpRelay, 0)],
+        reason: 'the same route twice reuses one client; each changed route gets its own');
+  });
+
   test('pairing: offer name, then equal codes on both sides', () async {
     final st = MemoryWalletStore();
     final w = connector(st);
