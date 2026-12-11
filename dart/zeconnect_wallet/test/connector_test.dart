@@ -2,7 +2,7 @@
 // with the app side played through the same binding.
 //
 //   (cd ../../ffi && cargo build --features dev-relay)
-//   (cd ../../mailbox && cargo build --bin zeconnect-mailbox)
+//   (cd ../../mailbox && cargo build --bin zeconnect-mailbox --bin zeconnect-ohttp-relay)
 //   flutter test
 import 'dart:async';
 import 'dart:convert';

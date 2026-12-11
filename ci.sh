@@ -54,7 +54,7 @@ lane "test-core-dev-relay" bash -c "cd core && cargo test --locked --features de
 # (test/support.dart): macOS only. Its Dart binding (lib/src/ffi) is generated,
 # not tracked: build-native.sh package writes it and the host library.
 lane "test-wallet" bash -c "ffi/tools/build-native.sh package && \
-  (cd mailbox && cargo build --locked --bin zeconnect-mailbox) && cd dart/zeconnect_wallet && flutter test"
+  (cd mailbox && cargo build --locked --bin zeconnect-mailbox --bin zeconnect-ohttp-relay) && cd dart/zeconnect_wallet && flutter test"
 lane "diff-rust-python" diff/run.sh 64
 lane "proverif-model" model/run.sh
 lane "constant-time-valgrind" ct/tool/run.sh
