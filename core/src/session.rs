@@ -398,6 +398,13 @@ impl Session {
         *self.root
     }
 
+    /// The current epoch's root, for the session differential lane
+    /// (examples/gen_session.rs).
+    #[cfg(feature = "fuzzing")]
+    pub fn root_for_diff(&self) -> [u8; 32] {
+        *self.root
+    }
+
     #[cfg(test)]
     pub(crate) fn wallet_hello_mut_for_test(&mut self) -> &mut WalletHello {
         &mut self.wallet_hello

@@ -74,9 +74,9 @@ def refused(f, reason):
         assert str(e).startswith(reason), "refused for another reason: %s" % e
         return
     raise SystemExit("control FAILED: %s accepted" % reason)
-refused(lambda: r.amount_rules("zcash:%s?amount=0" % a, 10**8), "AmountZero")
-refused(lambda: r.amount_rules("zcash:?address=%s&amount=0.00000001&address.1=%s&amount.1=0.0" % (a, a), 10**8), "AmountZero")
-r.amount_rules("zcash:%s?amount=0.00000001" % a, 10**8)
+refused(lambda: r.request_rules("zcash:%s?amount=0" % a, 1, r.CAP_MULTI_RECIPIENT | r.CAP_NU63, 0, 10**8), "AmountZero")
+refused(lambda: r.request_rules("zcash:?address=%s&amount=0.00000001&address.1=%s&amount.1=0.0" % (a, a), 1, r.CAP_MULTI_RECIPIENT | r.CAP_NU63, 0, 10**8), "AmountZero")
+r.request_rules("zcash:%s?amount=0.00000001" % a, 1, r.CAP_MULTI_RECIPIENT | r.CAP_NU63, 0, 10**8)
 refused(lambda: r.app_hello("Splitz", 0), "Amount(max_zat)")
 refused(lambda: r.app_hello("Splitz", r.MAX_MONEY_ZAT + 1), "Amount(max_zat)")
 r.app_hello("Splitz", 1); r.app_hello("Splitz", r.MAX_MONEY_ZAT)
@@ -167,7 +167,7 @@ step_control "message with a zero-width space" "s = find(0x10); s['uri'] += '&me
 step_control "message with a line feed" "s = find(0x10); s['uri'] += '&message=a%0Ab'" LabelControl
 step_control "payment with no amount" "import re; s = find(0x10, lambda s: 'amount.1=' in s['uri']); s['uri'] = re.sub(r'&amount\\.1=[0-9.]+', '', s['uri'])" AmountMissing
 step_control "amounts over max_zat" "find(0x10); case()['inputs']['max_zat'] = 1" AmountOverMax
-step_control "amount with nine decimals" "import re; s = find(0x10); s['uri'] = re.sub(r'(amount=[0-9]+\\.[0-9]+)', r'\\g<1>0', s['uri'], count=1)" AmountSyntax
+step_control "amount with nine decimals" "import re; s = find(0x10); s['uri'] = re.sub(r'(amount=[0-9]+\\.[0-9]+)', r'\\g<1>0', s['uri'], count=1)" "ZIP321 amount"
 step_control "query to a wallet without queries" "find(0x12); case()['inputs']['caps'] &= ~4" QueriesUnsupported
 step_control "request state 7 on the wire" "set_byte(find(0x13), 32, 7)" UnknownRequestState
 step_control "declined state with a txid" "s = find(0x13, lambda s: s['state'] == 1); s['txid'] = 'ab' * 32" TxidWithoutTransaction
@@ -237,4 +237,44 @@ fi
 case "$out" in
   *"UA vector"*) echo "control: revision 2 address with a changed outcome refused" ;;
   *) echo "control FAILED: UA vector refused for another reason: $out"; exit 1 ;;
+esac
+# Session state machine (§5): random runs of both sides, with frames out of
+# order, repeated, altered, misdirected and lost, against diff/session_ref.py
+(cd "$root/core" && cargo run -q --example gen_session --features fuzzing -- "$n") > "$tmp/sess.json"
+"$venv/bin/python" -I "$root/diff/session_ref.py" "$tmp/sess.json"
+# control: a delivery the core refused, recorded as accepted
+python3 - "$tmp/sess.json" "$tmp/sess-bad.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+r, k = next((r, k) for r in d["runs"] for k, s in enumerate(r["steps"]) if s.get("outcome") == "Crypto")
+r["steps"][k]["outcome"] = "request"
+d["runs"] = [r]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+if out=$("$venv/bin/python" -I "$root/diff/session_ref.py" "$tmp/sess-bad.json" 2>&1); then
+  echo "control FAILED: a changed session outcome was accepted"; exit 1
+fi
+case "$out" in
+  *"Crypto here, request in the core"*) echo "control: changed session outcome refused" ;;
+  *) echo "control FAILED: session run refused for another reason: $out"; exit 1 ;;
+esac
+# ZIP 321 (§6.2): mutated request URIs, decided by diff/connect_ref.py's own
+# grammar and by the core's check_request, must get the same verdict
+"$venv/bin/python" -I "$root/diff/uri_fuzz.py" make "$root/core/tests/vectors/connect-v1.json" "$tmp/uris.jsonl" $((n * 200))
+(cd "$root/core" && cargo run -q --example check_uris) < "$tmp/uris.jsonl" > "$tmp/uris-rust.txt"
+"$venv/bin/python" -I "$root/diff/uri_fuzz.py" check "$tmp/uris.jsonl" "$tmp/uris-rust.txt"
+# control: a URI the core refused, recorded as accepted
+python3 - "$tmp/uris.jsonl" "$tmp/uris-rust.txt" "$tmp/uris-bad.txt" <<'PY'
+import sys
+v = open(sys.argv[2]).read().split("\n")
+k = next(k for k, x in enumerate(v) if x.startswith("Malformed"))
+v[k] = "ok"
+open(sys.argv[3], "w").write("\n".join(v))
+PY
+if out=$("$venv/bin/python" -I "$root/diff/uri_fuzz.py" check "$tmp/uris.jsonl" "$tmp/uris-bad.txt" 2>&1); then
+  echo "control FAILED: a changed URI verdict was accepted"; exit 1
+fi
+case "$out" in
+  *"disagreements 1"*) echo "control: changed URI verdict refused" ;;
+  *) echo "control FAILED: URI check failed for another reason: $out"; exit 1 ;;
 esac

@@ -137,6 +137,41 @@ pub fn check_count(count: usize, max_payments: u16) -> Result<(), Error> {
     Ok(())
 }
 
+/// The form §6.2 requires beyond what the ZIP 321 parser checks: every
+/// `%` begins an escape of two hex digits (ZIP 321 grammar, RFC 3986
+/// pct-encoded), every parameter of the query is non-empty and has `=`, and
+/// every value percent-decodes to UTF-8.
+fn check_uri_form(uri: &str) -> Result<(), Error> {
+    let b = uri.as_bytes();
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'%' && !(i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit()) {
+            return Err(Error::Malformed("ZIP 321 percent escape"));
+        }
+    }
+    if let Some((_, query)) = uri.split_once('?') {
+        for p in query.split('&') {
+            let Some((_, v)) = p.split_once('=') else {
+                return Err(Error::Malformed("ZIP 321 parameter without a value"));
+            };
+            let (v, mut out, mut i) = (v.as_bytes(), Vec::new(), 0);
+            while i < v.len() {
+                if v[i] == b'%' {
+                    let hex = std::str::from_utf8(&v[i + 1..i + 3]).map_err(|_| Error::Malformed("ZIP 321 percent escape"))?;
+                    out.push(u8::from_str_radix(hex, 16).map_err(|_| Error::Malformed("ZIP 321 percent escape"))?);
+                    i += 3;
+                } else {
+                    out.push(v[i]);
+                    i += 1;
+                }
+            }
+            if std::str::from_utf8(&out).is_err() {
+                return Err(Error::Malformed("ZIP 321 value not UTF-8"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Parses a ZIP 321 URI and applies every rule of §6.2. `max_payments` is
 /// the wallet's declared limit, 0 for none.
 pub fn check_request(
@@ -150,6 +185,7 @@ pub fn check_request(
     if uri.len() > MAX_URI_LEN {
         return Err(Error::TooLarge);
     }
+    check_uri_form(uri)?;
     let req = TransactionRequest::from_uri(uri).map_err(|_| Error::Malformed("ZIP 321 URI"))?;
     let payments = req.payments();
     if payments.is_empty() {

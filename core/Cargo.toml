@@ -32,6 +32,10 @@ serde_json = "1"
 
 [features]
 dev-relay = []
-# Entry points for core/fuzz only: sealing arbitrary bodies and handshake
-# blocks. Never enabled by the ffi crate.
+# Entry points for core/fuzz and examples/gen_session only: sealing arbitrary bodies, handshake
+# blocks and the session root. Never enabled by the ffi crate.
 fuzzing = []
+
+[[example]]
+name = "gen_session"
+required-features = ["fuzzing"]

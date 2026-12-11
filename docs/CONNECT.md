@@ -470,7 +470,9 @@ frame = AEAD(mk, 0, 0x01 || id, block(4080, u8(type) || body))
 The frame carries no header; the receiver knows `(e, n)` from the id it
 polled. A receiver polls the next expected id of each live epoch. It MAY
 derive and store message keys for up to `MAX_SKIP` = 64 ids ahead to accept
-out-of-order frames; a frame more than 64 ahead is not fetched. A frame
+out-of-order frames; a frame more than 64 ahead is not fetched. A receive chain
+holds at most `MAX_SKIP` stored keys: when storing more, the oldest are
+deleted, and a frame whose key was deleted is refused. A frame
 the directory lost (retention, or a restart of its store, §3) leaves its id
 empty for good, so a receiver that polls only the next few ids stops
 seeing frames once that many in a row are lost. A receiver therefore polls
@@ -643,7 +645,12 @@ uri        str16  a ZIP 321 URI, at most 3800 bytes
 ```
 
 The URI carries one or more payments (ZIP 321 `address.N`, `amount.N`,
-`memo.N`, `label.N`).
+`memo.N`, `label.N`). It MUST match ZIP 321's grammar and semantics, and
+in addition: every parameter of the query is non-empty and has `=`
+(`zcash:addr?`, `&&`, a trailing `&` and a bare `x` are refused), and
+every value percent-decodes to UTF-8, known parameter or not. A `%` that
+does not begin two hex digits makes the URI invalid (ZIP 321: percent
+escapes only as RFC 3986 `pct-encoded`).
 
 Rules for the sender, re-checked by the receiver before it shows anything:
 

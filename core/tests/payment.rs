@@ -343,3 +343,37 @@ fn regtest_addresses() {
     assert_eq!(check_request(&uri, Network::Test, max, true, true, 0).err(), Some(Error::WrongNetwork));
     assert_eq!(single_payee_uri(&spec(sapling(T, 1), 1), r).err(), Some(Error::WrongNetwork));
 }
+
+fn form_check(q: &str) -> Result<Vec<CheckedPayment>, Error> {
+    check_request(&format!("zcash:{}?{q}", sapling(T, 1)), Network::Test, MAX_MONEY_ZAT, true, true, 0)
+}
+
+#[test]
+fn uri_percent_sign_must_begin_two_hex_digits() {
+    for q in ["amount=1&x=a%ZZ", "amount=1&label=a%+20b", "amount=1&label=a%2", "amount=1&message=%", "amount=1&x=%G0"] {
+        assert_eq!(form_check(q).err(), Some(Error::Malformed("ZIP 321 percent escape")), "{q}");
+    }
+}
+
+#[test]
+fn uri_parameter_must_be_non_empty_with_a_value() {
+    for q in ["amount=1&&label=Ana", "amount=1&", "&amount=1", "", "amount=1&x", "amount=1&req-x"] {
+        assert_eq!(form_check(q).err(), Some(Error::Malformed("ZIP 321 parameter without a value")), "{q}");
+    }
+}
+
+#[test]
+fn uri_value_must_decode_to_utf8_known_or_not() {
+    for q in ["amount=1&labl=%C3", "amount=1&x=%FF%FE", "amount=1&message=%E2%80"] {
+        assert_eq!(form_check(q).err(), Some(Error::Malformed("ZIP 321 value not UTF-8")), "{q}");
+    }
+}
+
+#[test]
+fn uri_honest_values_pass_the_form_check() {
+    // escapes in either case, '+' literal, multi-byte UTF-8, an unknown
+    // parameter with an empty value
+    for q in ["amount=1&label=Zo%C3%AB%20%e2%9c%93", "amount=1&label=a+b", "amount=1&x=", "amount=0.5&message=hi%21"] {
+        assert!(form_check(q).is_ok(), "{q}: {:?}", form_check(q).err());
+    }
+}

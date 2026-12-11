@@ -297,18 +297,109 @@ def check_ua_vectors(path):
         assert got == a["outcome"], "UA vector %r: %s, recorded %s" % (a["name"], got, a["outcome"])
     return len(v)
 
-def uri_addresses(uri):
-    """Recipient addresses of a ZIP 321 URI, in payment-index order."""
-    assert uri.startswith("zcash:")
-    head, _, query = uri[6:].partition("?")
-    found = {0: head} if head else {}
-    for kv in filter(None, query.split("&")):
-        k, _, v = kv.partition("=")
-        if k == "address":
-            found[0] = v
-        elif k.startswith("address."):
-            found[int(k[8:])] = v
-    return [found[k] for k in sorted(found)]
+# ---------------------------------------------------------------- ZIP 321 (§6.2)
+#
+# The grammar and semantics of ZIP 321 (zips.z.cash/zip-0321, "URI Syntax",
+# "URI Semantics", "ZEC Transfer Amount", "Query Keys", "Forward
+# compatibility"), with RFC 3986 percent-decoding: '+' is a literal.
+
+MAX_URI = 3800                                       # §6.2
+ALNUM = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+B64URL = ALNUM | set("-_")
+QCHAR = ALNUM | set("-._~") | set("!$'()*+,;") | set(":@")
+HEX = set("0123456789abcdefABCDEF")
+KNOWN = ("address", "amount", "label", "memo", "message")
+
+class Zip321(AssertionError):
+    pass
+
+def need(cond, why):
+    if not cond:
+        raise Zip321("ZIP321 " + why)
+
+def qchars(v):
+    """*qchar, percent-decoded to bytes."""
+    i = 0
+    while i < len(v):
+        if v[i] == "%":
+            need(len(v[i + 1:i + 3]) == 2 and set(v[i + 1:i + 3]) <= HEX, "percent escape")
+            i += 3
+        else:
+            need(v[i] in QCHAR, "character %r" % v[i])
+            i += 1
+    return urllib.parse.unquote_to_bytes(v)
+
+def split_key(k):
+    """(paramname, index); index 0 for none. paramindex = "." NONZERO 0*3DIGIT."""
+    name, dot, idx = k.partition(".")
+    need(name[:1].isascii() and name[:1].isalpha() and all(c in ALNUM or c in "+-" for c in name), "parameter name %r" % k)
+    if not dot:
+        return name, 0
+    need(1 <= len(idx) <= 4 and idx.isascii() and idx.isdigit() and idx[0] != "0", "paramindex %r" % k)
+    return name, int(idx)
+
+def zat_of(v):
+    """amount = 1*DIGIT [ "." 1*8DIGIT ], decimal ZEC, at most 21 000 000."""
+    whole, dot, frac = v.partition(".")
+    need(whole.isascii() and whole.isdigit(), "amount %r" % v)
+    need(not dot or (frac.isascii() and frac.isdigit() and 1 <= len(frac) <= 8), "amount %r" % v)
+    zat = int(whole) * 10**8 + int(frac.ljust(8, "0") if dot else 0)
+    need(zat <= MAX_MONEY_ZAT, "amount above 21 000 000 ZEC")
+    return zat
+
+def zip321_parse(uri):
+    """{paramindex: {"address", "amount", "label", "message", "memo"}} of a
+    ZIP 321 URI; raises Zip321 for any URI the ZIP makes invalid."""
+    need(len(uri.encode("utf-8")) <= MAX_URI, "TooLarge")
+    need(uri.startswith("zcash:"), "scheme")
+    head, q, query = uri[6:].partition("?")
+    need(head or q, "no address and no query")
+    need(all(c in ALNUM for c in head), "address %r" % head)
+    params = {}                                       # (name, index) -> raw value or None
+    if head:
+        params[("address", 0)] = head
+    for p in (query.split("&") if q else []):
+        # §6.2 narrows the grammar: no empty parameter, every one with "="
+        need(p != "", "empty parameter")
+        k, eq, v = p.partition("=")
+        need(eq == "=", "%r without a value" % k)
+        name, idx = split_key(k)
+        need((name, idx) not in params, "duplicate %r" % k)
+        if name.startswith("req-"):
+            raise Zip321("ZIP321 required parameter %r not understood" % name)
+        params[(name, idx)] = v
+    pays = {}
+    for (name, idx), v in params.items():
+        pay = pays.setdefault(idx, {})
+        if name not in KNOWN:
+            try:                                      # otherparam: ignored once parsed
+                qchars(v).decode("utf-8")
+            except UnicodeDecodeError:
+                raise Zip321("ZIP321 %s not UTF-8" % name)
+            continue
+        if name == "address":
+            need(v != "" and all(c in ALNUM for c in v), "address %r" % v)
+            pay["address"] = v
+        elif name == "amount":
+            pay["amount"] = zat_of(v)
+        elif name == "memo":
+            need(all(c in B64URL for c in v) and len(v) % 4 != 1, "memo %r" % v)
+            m = base64.urlsafe_b64decode(v + "=" * (-len(v) % 4))
+            need(len(m) <= 512, "memo over 512 bytes")
+            pay["memo"] = m
+        else:
+            try:
+                pay[name] = qchars(v).decode("utf-8")
+            except UnicodeDecodeError:
+                raise Zip321("ZIP321 %s not UTF-8" % name)
+    for idx, pay in pays.items():
+        need("address" in pay, "parameters for index %d without an address" % idx)
+    return pays
+
+def uri_labels(uri):
+    """Decoded labels in paramindex order, None where absent."""
+    pays = zip321_parse(uri)
+    return [pays[i].get("label") for i in sorted(pays)]
 
 MAX_LABEL = 96
 HIDDEN = ({0x00AD, 0x180E, 0x200B, 0xFEFF}
@@ -329,61 +420,31 @@ def label_rules(label):
     assert 1 <= len(label.encode("utf-8")) <= MAX_LABEL, "LabelLength"
     shown_text_rules(label)
 
-def uri_labels(uri):
-    """Decoded `label` parameters of a ZIP 321 URI by payment index, None
-    where absent. Percent-decoding as RFC 3986: '+' is a literal."""
-    _, _, query = uri[6:].partition("?")
-    found = {}
-    for kv in filter(None, query.split("&")):
-        k, _, v = kv.partition("=")
-        if k == "label" or k.startswith("label."):
-            idx = 0 if k == "label" else int(k[6:])
-            found[idx] = urllib.parse.unquote_to_bytes(v).decode("utf-8")
-    n = len(uri_addresses(uri))
-    return [found.get(i) for i in range(n)]
-
-def check_payees(uri, network, caps, max_payments):
-    """§6.2 rule 1 (shielded receiver present), rule 7 (Orchard needs nu63),
-    and §6.1 max_payments (0: no declared limit)."""
-    addrs = uri_addresses(uri)
-    assert addrs, "no payments"
-    assert len(addrs) == 1 or caps & CAP_MULTI_RECIPIENT, "MultiRecipientUnsupported"
-    assert max_payments == 0 or len(addrs) <= max_payments, "TooManyPayments %d > %d" % (len(addrs), max_payments)
-    for a in addrs:
-        tcs = receiver_typecodes(a, network)
-        assert tcs & {0x02, 0x03}, "NotShielded"
-        assert 0x03 not in tcs or caps & CAP_NU63, "OrchardNeedsNu63: %s" % a
-    for label in uri_labels(uri):
-        if label is not None:
-            label_rules(label)
-    _, _, query = uri[6:].partition("?")
-    for kv in filter(None, query.split("&")):
-        k, _, v = kv.partition("=")
-        if k == "message" or k.startswith("message."):
-            shown_text_rules(urllib.parse.unquote_to_bytes(v).decode("utf-8"))
-
 MAX_MONEY_ZAT = 21_000_000 * 10**8
 
-def amount_rules(uri, max_zat):
-    """§6.2 rule 3: every payment carries an amount of at least 1 zatoshi,
-    ZIP 321's decimal ZEC with at most 8 fractional digits, read as integer
-    zatoshi; their sum is at most max_zat and 21 000 000 ZEC."""
-    _, _, query = uri[6:].partition("?")
-    found = {}
-    for kv in filter(None, query.split("&")):
-        k, _, v = kv.partition("=")
-        if k == "amount" or k.startswith("amount."):
-            idx = 0 if k == "amount" else int(k[7:])
-            assert idx not in found, "AmountTwice"
-            whole, dot, frac = v.partition(".")
-            assert whole.isdigit() and whole.isascii() and (not dot or (frac.isdigit() and frac.isascii() and 1 <= len(frac) <= 8)), \
-                "AmountSyntax %r" % v
-            found[idx] = int(whole) * 10**8 + int(frac.ljust(8, "0") if dot else "0")
-    n = len(uri_addresses(uri))
-    assert all(i in found for i in range(n)), "AmountMissing"
-    assert all(v >= 1 for v in found.values()), "AmountZero"
-    total = sum(found.values())
+def request_rules(uri, network, caps, max_payments, max_zat):
+    """Every rule of §6.2 a receiver applies to a PaymentRequest URI; the
+    payments as [(address, zat, label)] in paramindex order."""
+    pays = zip321_parse(uri)
+    assert pays, "no payments"
+    assert len(pays) == 1 or caps & CAP_MULTI_RECIPIENT, "MultiRecipientUnsupported"
+    assert max_payments == 0 or len(pays) <= max_payments, "TooManyPayments %d > %d" % (len(pays), max_payments)
+    total, out = 0, []
+    for i in sorted(pays):
+        p = pays[i]
+        tcs = receiver_typecodes(p["address"], network)
+        assert tcs & {0x02, 0x03}, "NotShielded"
+        assert 0x03 not in tcs or caps & CAP_NU63, "OrchardNeedsNu63: %s" % p["address"]
+        assert "amount" in p, "AmountMissing"
+        assert p["amount"] >= 1, "AmountZero"
+        if "label" in p:
+            label_rules(p["label"])
+        if "message" in p:
+            shown_text_rules(p["message"])
+        total += p["amount"]
+        out.append((p["address"], p["amount"], p.get("label")))
     assert total <= max_zat and total <= MAX_MONEY_ZAT, "AmountOverMax %d > %d" % (total, max_zat)
+    return out
 
 # ---------------------------------------------------------------- payment result (§6.3)
 
@@ -639,8 +700,7 @@ def check_case(c):
     wh = wallet_hello(i["wallet_name"], i["network"], i["caps"], i["max_payments"])
     for s in c["session"]:
         if s["type"] == 0x10:
-            check_payees(s["uri"], i["network"], i["caps"], i["max_payments"])
-            amount_rules(s["uri"], i["max_zat"])
+            request_rules(s["uri"], i["network"], i["caps"], i["max_payments"], i["max_zat"])
             assert uri_labels(s["uri"]) == s["labels"], "labels"
         if s["type"] in (0x12, 0x14):
             assert i["caps"] & CAP_QUERIES, "QueriesUnsupported"
