@@ -373,9 +373,13 @@ code  = out[64:96]       request code key (§6.2.1)
 ```
 
 The session starts in epoch 0 from `root` (§5.1). Each side keeps `code`
-for the life of the session; a rekey does not change it. Both sides MAY show a
-6-digit confirmation code `u32(sas[0:4]) mod 1000000`, zero-padded, for the
-user to confirm matches (compare-and-confirm).
+for the life of the session; a rekey does not change it. Both sides MUST show
+a 6-digit confirmation code `u32(sas[0:4]) mod 1000000`, zero-padded, and ask
+the person to confirm that the two match. A MUST NOT send a frame of the
+session, nor act on one it opens, until the person confirms on A; W MUST NOT
+act on a request until the person confirms on W. W reaches its code only by
+accepting message 2, so a pairing W refused (an expired offer, §2) shows no
+code on W and is not confirmed on A.
 
 ### 4.5 What the handshake guarantees
 
@@ -387,9 +391,15 @@ user to confirm matches (compare-and-confirm).
   each side; after `skA` and `skE` are deleted, recorded traffic stays
   secret if long-term state is later compromised.
 - Confidentiality and authentication both reduce to X-Wing (hybrid) and the
-  secrecy of the offer channel; no classical-only signature is used. An
-  attacker who sees the QR code before W scans it can pair in W's place;
-  the confirmation code exposes that.
+  secrecy of the offer channel; no classical-only signature is used.
+- The confirmation code is a substitution check. An attacker who sees the
+  QR code before W scans it can pair with A in W's place; W then reaches no
+  code, and the person, finding none on W, does not confirm on A. The code
+  does not protect against an attacker who controls the offer channel
+  actively, handing W an offer of its own while pairing with A in W's
+  place: as the sender of message 2 toward W it chooses `ss2` after reading
+  message 1, and can try values until W's code equals A's, each try
+  matching about one time in 10^6 (§8).
 
 ## 5. Session
 
@@ -991,7 +1001,10 @@ version byte that tells the old app to expect it.
   to the directory once per pairing, shortly before its first oblivious
   requests; the fetch names no id.
 - The offer channel (camera, OS intent, Universal Link) is trusted for
-  pairing. On Android the application id is not authenticated: an app
+  pairing. The confirmation code exposes an offer seen by someone else
+  first, and not an offer replaced by someone who also pairs with A in W's
+  place (§4.5): no contribution to `sas` is committed before the other
+  side's is read. On Android the application id is not authenticated: an app
   installed under the wallet's id, where the wallet is not installed,
   receives the offer (§2.1). A that wants more checks the receiving
   package's signing certificate before starting the intent.
