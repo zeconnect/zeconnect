@@ -107,7 +107,7 @@ let App(relay: bitstring, req: bitstring) =
   (* message 1 *)
   in(c, (ct1: bitstring, c1: bitstring));
   let h0 = H((H(l_hs), offer, pk(skA))) in
-  let ck0 = kdf1(h0, psk) in
+  let ck0 = kdf1(H(l_hs), psk) in
   let h1 = H((h0, ct1)) in
   let ss1 = decaps(skA, ct1) in
   let ck1 = kdf1(ck0, ss1) in
@@ -178,7 +178,7 @@ let Wallet(res: bitstring, ans: bitstring) =
   let pkA = adec(kdf1(l_msg0, psk), kdf1(l_id0, psk), f0) in
   if H((l_commit, pkA)) = commit then
   let h0 = H((H(l_hs), offer, pkA)) in
-  let ck0 = kdf1(h0, psk) in
+  let ck0 = kdf1(H(l_hs), psk) in
   new r1: bitstring;
   let ct1 = kemct(pkA, r1) in
   let ss1 = kemss(pkA, r1) in
