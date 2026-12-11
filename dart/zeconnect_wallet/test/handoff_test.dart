@@ -84,8 +84,15 @@ void main() {
       var checked = 0;
       for (var i = 0; i < 400; i++) {
         final relay = 'https://${'h' * (1 + rnd.nextInt(192))}';
-        final name = String.fromCharCodes(
-            List.generate(1 + rnd.nextInt(100), (_) => 0x41 + rnd.nextInt(0x800)));
+        // CONNECT §6.2 rule 8 keeps controls (U+007F..=U+009F) and U+00AD
+        // out of a shown name; the rest of U+0041..=U+0840 is drawn.
+        int shown() {
+          for (;;) {
+            final c = 0x41 + rnd.nextInt(0x800);
+            if (!(c >= 0x7F && c <= 0x9F) && c != 0xAD) return c;
+          }
+        }
+        final name = String.fromCharCodes(List.generate(1 + rnd.nextInt(100), (_) => shown()));
         if (utf8.encode(name).length > 200) continue;
         final t = builtOffer(relay, name);
         expect(coreReads(t), isTrue, reason: t);

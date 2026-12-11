@@ -63,6 +63,7 @@ esac
 # 1..=21e14 are refused by the Python side, and the honest bounds pass.
 "$venv/bin/python" -I - "$root/diff" <<'PY'
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import connect_ref as r
 a = "utest1e023ewr0kagkzcaglwsu5u8h3rattnps8w3ad4mt3k0uerk09v0umnyut6gkf44m9n0jhg63ju05dvpeq9escmp5y03ld27hnsfyrulf"
