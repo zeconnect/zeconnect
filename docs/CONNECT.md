@@ -23,6 +23,10 @@ Key words MUST, MUST NOT, SHOULD are as in RFC 2119.
 | `HKDF(salt, ikm, info, L)` | HKDF-SHA256, RFC 5869 | L |
 | `AEAD(k, n, ad, pt)` | ChaCha20-Poly1305, RFC 8439, nonce = 4 zero bytes `\|\|` u64(n) | tag 16 |
 
+`KEM` encapsulation and decapsulation fail when the X25519 shared secret
+is all zero (a small-order X25519 point, RFC 7748 §6.1), which draft-06
+itself does not check; the message carrying it is refused.
+
 No (key, nonce) pair is ever used twice: session and message-0 keys seal
 one message each with n = 0; handshake keys use the counter in §4.
 
