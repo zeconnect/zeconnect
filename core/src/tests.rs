@@ -2232,3 +2232,43 @@ fn swap_pending_survives_save_and_restore() {
     a2.revoke().unwrap();
     assert!(a2.pending_requests().is_empty());
 }
+
+/// §6.2 rule 11: W refuses a request id among the last SEEN_CAP it
+/// received, and not one that has left that record.
+#[test]
+fn duplicate_rule_covers_the_last_seen_cap_ids() {
+    use crate::session::SEEN_CAP;
+    let (pa, pw) = pair(32);
+    let (mut a, mut w) = (pa.session, pw.session);
+    let uri = crate::payment::build_request(&[spec(1, 5)], Network::Test, 1_000_000, false, true, 0).unwrap();
+    let body = |id: u32| {
+        let mut b = vec![0u8; 12];
+        b.extend_from_slice(&id.to_be_bytes());
+        b.extend_from_slice(&(uri.len() as u16).to_be_bytes());
+        b.extend_from_slice(uri.as_bytes());
+        b
+    };
+    let mut send = |a: &mut Session, w: &mut Session, id: u32| {
+        let f = a.seal(T_PAYMENT_REQUEST, &body(id)).unwrap();
+        let got = w.receive(&f.id, &f.frame, &mut rng());
+        if got.is_ok() {
+            let rid = w.pending_requests()[0];
+            w.send_result(&broadcast(rid)).unwrap();
+        }
+        got
+    };
+    for id in 0..SEEN_CAP as u32 {
+        assert!(matches!(send(&mut a, &mut w, id), Ok(Event::PaymentRequest { .. })), "honest request {id} refused");
+    }
+    // id 0 is the oldest of the last SEEN_CAP: refused, and refused again
+    assert_eq!(send(&mut a, &mut w, 0).err(), Some(Error::Malformed("duplicate request id")));
+    // a new id pushes id 0 out of the record
+    assert!(matches!(send(&mut a, &mut w, SEEN_CAP as u32), Ok(Event::PaymentRequest { .. })));
+    assert!(matches!(send(&mut a, &mut w, 0), Ok(Event::PaymentRequest { .. })), "id past the record refused");
+    // accepting 0 again pushed id 1 out, and accepting 1 pushed id 2 out:
+    // the record is 3..=SEEN_CAP, 0, 1
+    assert!(matches!(send(&mut a, &mut w, 1), Ok(Event::PaymentRequest { .. })));
+    assert!(matches!(send(&mut a, &mut w, 2), Ok(Event::PaymentRequest { .. })));
+    // the record is now 4..=SEEN_CAP, 0, 1, 2
+    assert_eq!(send(&mut a, &mut w, 4).err(), Some(Error::Malformed("duplicate request id")));
+}

@@ -1,6 +1,10 @@
 # zeconnect v1
 
-Status: draft. Wire version byte `0x01`.
+Status: draft. Offer version byte `0x02` (§2), the one version identifier
+of the wire format: it fixes the offer, the handshake and the frame format.
+The `0x01` that begins each frame's associated data (§5.2), the text prefix
+`zeconnect1:` (§2) and the `zeconnect/v1/` labels are constants of this
+version, not version numbers of their own.
 
 zeconnect is a private, post-quantum session between an app (A) and a
 Zcash wallet (W). A asks; W shows its own approval screen,
@@ -671,6 +675,15 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    by its own transaction, so the rule 4 single-transaction guarantee
    covers each request, not the whole settle-up: A tracks every request
    separately and treats the settle-up as paid only when each is.
+11. **Duplicate rule.** A request id is used once in a session. W keeps one
+   record of the last 1024 request ids it received (0x10 and 0x16) or
+   answered 6 for (§6.4), and refuses a request whose id is in it; the refused request is never shown. An id that has left the record
+   is not refused by this rule; A draws request ids at random (16 bytes),
+   so only a sender repeating an id reaches it.
+12. **Pending limit.** At most 1024 requests (0x10 and 0x16 together) are
+   pending — sent or received without a result. A refuses to send a
+   request while 1024 of its own are pending, and W refuses a request
+   received while 1024 are pending; the refused request is never shown.
 
 A plain single-payee `zcash:` URI (rule 5) goes to a wallet that declared
 no capabilities, so rule 7 does not apply to it; ZIP 326 binds that wallet
