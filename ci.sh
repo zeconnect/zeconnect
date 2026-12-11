@@ -56,11 +56,13 @@ fuzz() { # fuzz DIR TARGET
   local seeds=(); [ -d "$1/seeds/$2" ] && seeds=("$1/seeds/$2")
   (cd "$1" && cargo +nightly fuzz run -O "$2" "corpus/$2" "${seeds[@]#$1/}" -- -max_total_time="$FUZZ_SECS")
 }
-for t in offer handshake_msg0 handshake_msg1 handshake_msg2 session_receive session_from_bytes \
-         payment_request payment_result request_status tx_status hello ffi_entry ohttp; do
+# Every target in fuzz_targets/ runs; a new one cannot be left out.
+for f in core/fuzz/fuzz_targets/*.rs; do
+  t="$(basename "$f" .rs)"
   lane "fuzz-core-$t" fuzz core/fuzz "$t"
 done
-for t in mailbox_path mailbox_store mailbox_store_file; do
+for f in mailbox/fuzz/fuzz_targets/*.rs; do
+  t="$(basename "$f" .rs)"
   lane "fuzz-mailbox-$t" fuzz mailbox/fuzz "$t"
 done
 

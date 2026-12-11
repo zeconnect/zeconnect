@@ -57,6 +57,26 @@ fn main() {
     let rid = [5u8; 16];
     let res = PaymentResult { request_id: rid, status: ResultStatus::Broadcast, txid: [7; 32], reason: String::new() };
     put(dir, "payment_result", "broadcast", &res.encode().unwrap());
+    let swap = SwapPaymentRequest {
+        request_id: rid,
+        zat: 5_000_000,
+        asset: "USDC".into(),
+        chain: "base".into(),
+        recipient: "0x9dBDEC4c9A2A4DD7814d7fA9CE1d8E8E7D4784F3".into(),
+        label: "Ana".into(),
+    };
+    put(dir, "swap", "request", &cat(&[&[0], &100_000_000u64.to_be_bytes(), &swap.encode(100_000_000).unwrap()]));
+    let swapped = SwapPaymentResult {
+        request_id: rid,
+        status: ResultStatus::Declined,
+        txid: [0; 32],
+        provider: String::new(),
+        deposit_address: String::new(),
+        deposit_memo: String::new(),
+        reference: String::new(),
+        reason: String::new(),
+    };
+    put(dir, "swap", "result", &cat(&[&[1], &swapped.encode().unwrap()]));
     let q = RequestStatusQuery { query_id: [1; 16], request_id: rid };
     put(dir, "request_status", "query", &q.encode());
     let a = RequestStatusAnswer { query_id: [1; 16], request_id: rid, state: RequestState::Mined, txid: [7; 32], height: 9 };
