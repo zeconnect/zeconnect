@@ -12,12 +12,25 @@ use crate::offer::{MAX_SKEW_SECS, MAX_TTL_SECS, Offer, Route, commit_to};
 use crate::session::{Role, Session};
 use crate::{Error, Outgoing};
 
-pub const MSG1_BLOCK: usize = 1744;
-pub const MSG2_BLOCK: usize = 2944;
+pub const MSG1_BLOCK: usize = 1712;
+pub const MSG2_BLOCK: usize = 2912;
 pub const MSG0_PT: usize = FRAME_LEN - TAG_LEN;
+/// Length of each side's confirmation-code nonce (§4.4).
+pub const NONCE_LEN: usize = 32;
 
-const _: () = assert!(KEM_CT_LEN + KEM_PK_LEN + MSG1_BLOCK + TAG_LEN == FRAME_LEN);
-const _: () = assert!(KEM_CT_LEN + TAG_LEN + MSG2_BLOCK + TAG_LEN == FRAME_LEN);
+const _: () = assert!(KEM_CT_LEN + KEM_PK_LEN + NONCE_LEN + MSG1_BLOCK + TAG_LEN == FRAME_LEN);
+const _: () = assert!(KEM_CT_LEN + TAG_LEN + NONCE_LEN + MSG2_BLOCK + TAG_LEN == FRAME_LEN);
+
+/// A's commitment to its code nonce, sent in message 0 (§4.1).
+fn nonce_commit(n_a: &[u8]) -> [u8; 32] {
+    crypto::sha256(&[b"zeconnect/v1/sas-commit", n_a])
+}
+
+/// The confirmation-code input (§4.4): both KEM public keys and both
+/// nonces, all fixed before A reveals its nonce.
+fn sas_of(pk_a: &[u8], pk_e: &[u8], n_a: &[u8], n_w: &[u8]) -> [u8; 32] {
+    crypto::sha256(&[b"zeconnect/v1/sas", pk_a, pk_e, n_a, n_w])
+}
 
 pub fn handshake_id(psk: &[u8; 32], i: u8) -> [u8; 16] {
     let prk = Zeroizing::new(hkdf_extract(b"zeconnect/v1/mailbox", psk));
@@ -62,10 +75,10 @@ impl Transcript {
         self.mix_hash(c);
         Ok(pt)
     }
-    /// (root, sas, code key) (§4.4)
-    fn split(&self) -> ([u8; 32], [u8; 32], [u8; 32]) {
-        let out: Zeroizing<[u8; 96]> = Zeroizing::new(hkdf(&self.ck, b"", b"zeconnect/v1/split"));
-        (out[..32].try_into().unwrap(), out[32..64].try_into().unwrap(), out[64..].try_into().unwrap())
+    /// (root, code key) (§4.4)
+    fn split(&self) -> ([u8; 32], [u8; 32]) {
+        let out: Zeroizing<[u8; 64]> = Zeroizing::new(hkdf(&self.ck, b"", b"zeconnect/v1/split"));
+        (out[..32].try_into().unwrap(), out[32..].try_into().unwrap())
     }
 }
 
@@ -98,6 +111,7 @@ pub struct AppPairing {
     offer_bytes: Zeroizing<Vec<u8>>,
     sk_a: Option<KemSecret>,
     pk_a: [u8; KEM_PK_LEN],
+    pub(crate) n_a: Zeroizing<[u8; NONCE_LEN]>,
     app_hello: AppHello,
 }
 
@@ -128,11 +142,14 @@ impl AppPairing {
         };
         let offer_bytes = offer.encode()?;
         let id0 = handshake_id(&psk, 0);
+        let mut n_a = Zeroizing::new([0u8; NONCE_LEN]);
+        rng.fill(&mut n_a[..]);
         let mut pt = pk_a.to_vec();
+        pt.extend_from_slice(&nonce_commit(&n_a[..]));
         pt.resize(MSG0_PT, 0);
         let frame = crypto::seal(&msg0_key(&psk), 0, &id0, &pt);
         psk.zeroize();
-        let me = AppPairing { offer, offer_bytes, sk_a: Some(sk_a), pk_a, app_hello };
+        let me = AppPairing { offer, offer_bytes, sk_a: Some(sk_a), pk_a, n_a, app_hello };
         Ok((me, Outgoing { id: id0, frame }))
     }
 
@@ -193,20 +210,23 @@ impl AppPairing {
         let ss1 = crypto::kem_decaps(sk_a, ct1)?;
         t.mix_key(&*ss1);
         let pt = t.open(c1)?;
-        let (pk_e, blk) = pt.split_at(KEM_PK_LEN);
+        let (pk_e, rest) = pt.split_at(KEM_PK_LEN);
+        let (n_w, blk) = rest.split_at(NONCE_LEN);
         crypto::kem_check_public(pk_e)?;
         let wallet_hello = WalletHello::decode(unblock(blk)?)?;
 
         let (ss2, ct2) = crypto::kem_encaps(pk_e, rng)?;
         let mut frame2 = t.seal(&ct2);
         t.mix_key(&*ss2);
-        let blk2 = match block2 {
-            Some(b) => b.to_vec(),
-            None => block(MSG2_BLOCK, &self.app_hello.encode()?)?,
-        };
-        frame2.extend_from_slice(&t.seal(&blk2));
+        let mut pt2 = self.n_a.to_vec();
+        match block2 {
+            Some(b) => pt2.extend_from_slice(b),
+            None => pt2.extend_from_slice(&block(MSG2_BLOCK, &self.app_hello.encode()?)?),
+        }
+        frame2.extend_from_slice(&t.seal(&pt2));
         debug_assert_eq!(frame2.len(), FRAME_LEN);
-        let (root, sas, code_key) = t.split();
+        let (root, code_key) = t.split();
+        let sas = sas_of(&self.pk_a, pk_e, &self.n_a[..], n_w);
 
         self.sk_a = None; // consumed; KemSecret zeroizes on drop
         let id2 = handshake_id(&self.offer.psk, 2);
@@ -222,7 +242,7 @@ impl AppPairing {
 
 enum WalletState {
     AwaitMsg0,
-    AwaitMsg2 { t: Transcript, sk_e: KemSecret },
+    AwaitMsg2 { t: Transcript, sk_e: KemSecret, pk_a: Vec<u8>, pk_e: Vec<u8>, c_a: [u8; 32], n_w: [u8; NONCE_LEN] },
     Done,
 }
 
@@ -276,7 +296,7 @@ impl WalletPairing {
         frame: &[u8],
         now: u64,
         rng: &mut dyn Entropy,
-        pt1: &[u8; KEM_PK_LEN + MSG1_BLOCK],
+        pt1: &[u8; KEM_PK_LEN + NONCE_LEN + MSG1_BLOCK],
     ) -> Result<Outgoing, Error> {
         self.on_msg0_inner(frame, now, rng, Some(pt1))
     }
@@ -286,7 +306,7 @@ impl WalletPairing {
         frame: &[u8],
         now: u64,
         rng: &mut dyn Entropy,
-        pt1_override: Option<&[u8; KEM_PK_LEN + MSG1_BLOCK]>,
+        pt1_override: Option<&[u8; KEM_PK_LEN + NONCE_LEN + MSG1_BLOCK]>,
     ) -> Result<Outgoing, Error> {
         if !matches!(self.state, WalletState::AwaitMsg0) {
             return Err(Error::State("message 0 already processed"));
@@ -299,7 +319,8 @@ impl WalletPairing {
         }
         let psk = Zeroizing::new(self.offer.psk);
         let pt = crypto::open(&msg0_key(&psk), 0, &handshake_id(&psk, 0), frame)?;
-        let (pk_a, pad) = pt.split_at(KEM_PK_LEN);
+        let (pk_a, rest) = pt.split_at(KEM_PK_LEN);
+        let (c_a, pad) = rest.split_at(32);
         if pad.iter().any(|&b| b != 0) {
             return Err(Error::Malformed("message 0 padding"));
         }
@@ -313,10 +334,13 @@ impl WalletPairing {
         t.mix_hash(&ct1);
         t.mix_key(&*ss1);
         let (sk_e, pk_e) = crypto::kem_keygen(rng);
+        let mut n_w = [0u8; NONCE_LEN];
+        rng.fill(&mut n_w);
         let pt1 = match pt1_override {
             Some(p) => p.to_vec(),
             None => {
                 let mut pt1 = pk_e.to_vec();
+                pt1.extend_from_slice(&n_w);
                 pt1.extend_from_slice(&block(MSG1_BLOCK, &self.wallet_hello.encode()?)?);
                 pt1
             }
@@ -324,14 +348,15 @@ impl WalletPairing {
         let mut frame1 = ct1.to_vec();
         frame1.extend_from_slice(&t.seal(&pt1));
         debug_assert_eq!(frame1.len(), FRAME_LEN);
-        self.state = WalletState::AwaitMsg2 { t, sk_e };
+        let c_a: [u8; 32] = c_a.try_into().unwrap();
+        self.state = WalletState::AwaitMsg2 { t, sk_e, pk_a: pk_a.to_vec(), pk_e: pk_e.to_vec(), c_a, n_w };
         Ok(Outgoing { id: handshake_id(&psk, 1), frame: frame1 })
     }
 
     /// Accepts message 2. A frame that fails leaves the pairing waiting;
     /// after the offer's expiry at `now` every frame is refused (§2).
     pub fn on_msg2(&mut self, frame: &[u8], now: u64) -> Result<Paired<AppHello>, Error> {
-        let WalletState::AwaitMsg2 { t, sk_e } = &self.state else {
+        let WalletState::AwaitMsg2 { t, sk_e, pk_a, pk_e, c_a, n_w } = &self.state else {
             return Err(Error::State("not waiting for message 2"));
         };
         if now > self.offer.expiry {
@@ -345,8 +370,14 @@ impl WalletPairing {
         let ct2 = t.open(c2a)?;
         let ss2 = crypto::kem_decaps(sk_e, &ct2)?;
         t.mix_key(&*ss2);
-        let app_hello = AppHello::decode(unblock(&t.open(c2b)?)?)?;
-        let (root, sas, code_key) = t.split();
+        let pt2 = t.open(c2b)?;
+        let (n_a, blk) = pt2.split_at(NONCE_LEN);
+        if nonce_commit(n_a) != *c_a {
+            return Err(Error::CommitMismatch);
+        }
+        let app_hello = AppHello::decode(unblock(blk)?)?;
+        let (root, code_key) = t.split();
+        let sas = sas_of(pk_a, pk_e, n_a, n_w);
         self.state = WalletState::Done;
         let session = Session::new(Role::Wallet, root, code_key, self.wallet_hello.clone(), app_hello.clone());
         Ok(Paired { session, peer_hello: app_hello, confirmation_code: confirmation_code(&sas) })

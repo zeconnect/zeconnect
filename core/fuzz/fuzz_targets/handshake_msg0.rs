@@ -18,11 +18,12 @@ fuzz_target!(|data: &[u8]| {
         0 => inp.0.to_vec(),
         1 => crypto::seal(&key, 0, &id0, &fit::<MSG0_PT>(inp.0)),
         _ => {
-            // the honest key with fuzzed padding
+            // the honest key and nonce commitment with fuzzed padding
             let mut pt = crypto::open(&key, 0, &id0, &m0.frame).unwrap();
             let pad = inp.0;
-            let k = pad.len().min(MSG0_PT - KEM_PK_LEN);
-            pt[KEM_PK_LEN..KEM_PK_LEN + k].copy_from_slice(&pad[..k]);
+            let at = KEM_PK_LEN + 32;
+            let k = pad.len().min(MSG0_PT - at);
+            pt[at..at + k].copy_from_slice(&pad[..k]);
             crypto::seal(&key, 0, &id0, &pt)
         }
     };

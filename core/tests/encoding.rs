@@ -68,7 +68,8 @@ fn offer_roundtrip_and_refusals() {
     let mut b = o.encode().unwrap();
     b.push(0);
     assert!(Offer::decode(&b).is_err());
-    for v in [0u8, 1, 3] {
+    // 0x02 is the layout before the code nonces (§4); every other value is unknown
+    for v in [0u8, 1, 2, 4, 0xff] {
         let mut b = o.encode().unwrap();
         b[0] = v;
         assert!(Offer::decode(&b).is_err(), "version {v}");

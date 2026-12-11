@@ -131,7 +131,7 @@ def offer_bytes(psk, commit, expiry, relay, ohttp_relay, keys_hash, app_name):  
     assert relay.startswith(("https://", "http://")) and rest and not any(c in rest for c in "/?#"), \
         "RelayNotOrigin %r" % relay
     shown_text_rules(app_name)
-    return (b"\x02" + psk + commit + u64(expiry) + str8(relay) + str8(ohttp_relay)
+    return (b"\x03" + psk + commit + u64(expiry) + str8(relay) + str8(ohttp_relay)
             + keys_hash + str8(app_name))
 
 def wallet_hello(name, network, caps, max_payments):               # §6.1
@@ -589,9 +589,9 @@ class State:
         return pt
 
     def split(self):
-        """(root, sas, code key), §4.4."""
-        out = HKDF(self.ck, b"", b"zeconnect/v1/split", 96)
-        return out[0:32], out[32:64], out[64:96]
+        """(root, code key), §4.4."""
+        out = HKDF(self.ck, b"", b"zeconnect/v1/split", 64)
+        return out[0:32], out[32:64]
 
 # ---------------------------------------------------------------- request code (§6.2.1)
 
@@ -657,7 +657,9 @@ def check_case(c):
     # message 0
     id0 = id_hs(psk, 0)
     k0 = HKDF(b"zeconnect/v1/msg0", psk, b"", 32)
-    frame0 = aead(k0, 0, id0, pk_a + b"\x00" * (4080 - 1216))
+    n_a, n_w = b(i["n_a"]), b(i["n_w"])
+    c_a = H(b"zeconnect/v1/sas-commit", n_a)
+    frame0 = aead(k0, 0, id0, pk_a + c_a + b"\x00" * (4080 - 1216 - 32))
     assert (id0.hex(), frame0.hex()) == (o["id0"], o["frame0"]), "message 0"
 
     # message 1 (wallet)
@@ -667,7 +669,7 @@ def check_case(c):
     w.mix_key(ss1)
     ske = b(i["ske_seed"])
     pk_e = xwing_public(ske)
-    frame1 = ct1 + w.seal(pk_e + block(1744, wh))
+    frame1 = ct1 + w.seal(pk_e + n_w + block(1712, wh))
     assert len(frame1) == FRAME
     assert (id_hs(psk, 1).hex(), frame1.hex()) == (o["id1"], o["frame1"]), "message 1"
 
@@ -676,20 +678,23 @@ def check_case(c):
     a.mix_hash(frame1[:1120])
     a.mix_key(xwing_decaps(frame1[:1120], ska))
     pt = a.open(frame1[1120:])
-    assert pt[:1216] == pk_e and unblock(pt[1216:]) == wh
+    assert pt[:1216] == pk_e and pt[1216:1248] == n_w and unblock(pt[1248:]) == wh
     ss2, ct2 = xwing_encaps(pk_e, b(i["eseed2"]))
     frame2 = a.seal(ct2)
     a.mix_key(ss2)
-    frame2 += a.seal(block(2944, app_hello(i["app_name"], i["max_zat"])))
+    frame2 += a.seal(n_a + block(2912, app_hello(i["app_name"], i["max_zat"])))
     assert len(frame2) == FRAME
     assert (id_hs(psk, 2).hex(), frame2.hex()) == (o["id2"], o["frame2"]), "message 2"
 
     # wallet completes from its side and must agree
     assert w.open(frame2[:1136]) == ct2
     w.mix_key(xwing_decaps(ct2, ske))
-    assert unblock(w.open(frame2[1136:])) == app_hello(i["app_name"], i["max_zat"])
-    root, sas, code_key = a.split()
-    assert w.split() == (root, sas, code_key)
+    pt2 = w.open(frame2[1136:])
+    assert H(b"zeconnect/v1/sas-commit", pt2[:32]) == c_a, "CommitMismatch"
+    assert unblock(pt2[32:]) == app_hello(i["app_name"], i["max_zat"])
+    root, code_key = a.split()
+    assert w.split() == (root, code_key)
+    sas = H(b"zeconnect/v1/sas", pk_a, pk_e, n_a, n_w)
     assert "%06d" % (struct.unpack(">I", sas[:4])[0] % 1000000) == o["code"], "code"
 
     # session

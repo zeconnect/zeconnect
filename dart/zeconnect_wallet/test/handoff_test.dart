@@ -34,7 +34,7 @@ String offerText(String relay, String appName) {
 String builtOffer(String relay, String appName) {
   final r = utf8.encode(relay), n = utf8.encode(appName);
   final b = BytesBuilder()
-    ..addByte(2)
+    ..addByte(3) // offer version (§2)
     ..add(List.filled(64, 7))
     ..add((ByteData(8)..setUint64(0, now + 300)).buffer.asUint8List())
     ..addByte(r.length)

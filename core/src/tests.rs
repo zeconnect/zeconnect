@@ -263,7 +263,7 @@ fn wallet_refuses_right_psk_wrong_key() {
     // non-zero padding after the right key
     let real = crypto::open(&msg0_key(&offer.psk), 0, &id0, &m0.frame).unwrap();
     let mut padded = real.clone();
-    padded[KEM_PK_LEN + 5] = 1;
+    padded[KEM_PK_LEN + 32 + 5] = 1;
     let bad = crypto::seal(&msg0_key(&offer.psk), 0, &id0, &padded);
     assert!(w.on_msg0(&bad, NOW, &mut rw).is_err());
     assert!(w.on_msg0(&m0.frame, NOW, &mut rw).is_ok());
@@ -2390,4 +2390,56 @@ fn shown_peer_strings_are_held_to_rule_8() {
         assert_eq!(PaymentResult::decode(&not_built(ok).encode().unwrap()).unwrap().reason, ok);
     }
     assert!(PaymentResult::decode(&not_built("").encode().unwrap()).is_ok());
+}
+
+// ------------------------------------------------- confirmation code (§4.4)
+
+/// Two app sides with the same offer and nonce commitment, and two wallet
+/// sides that sent the same message 1.
+fn twin_pairings() -> ((AppPairing, AppPairing), (WalletPairing, WalletPairing), crate::Outgoing) {
+    let make = || {
+        let mut ra = Seeded([21; 32], 0);
+        let (app, m0) = AppPairing::new(&route(), ah(), NOW, 120, &mut ra).unwrap();
+        let mut w = WalletPairing::from_offer_text(&app.offer_text().unwrap(), NOW, wh()).unwrap();
+        let m1 = w.on_msg0(&m0.frame, NOW, &mut Seeded([22; 32], 0)).unwrap();
+        (app, w, m1)
+    };
+    let (a1, w1, m1) = make();
+    let (a2, w2, m1b) = make();
+    assert_eq!(m1.frame, m1b.frame);
+    ((a1, a2), (w1, w2), m1)
+}
+
+#[test]
+fn the_message_2_sender_cannot_steer_the_code() {
+    let ((mut a1, mut a2), (mut w1, mut w2), m1) = twin_pairings();
+    // A's encapsulation to pkE differs between the two; nothing else does
+    let (p1, m2a) = a1.on_msg1(&m1.frame, NOW, &mut Seeded([31; 32], 0)).unwrap();
+    let (p2, m2b) = a2.on_msg1(&m1.frame, NOW, &mut Seeded([32; 32], 0)).unwrap();
+    assert_ne!(m2a.frame, m2b.frame);
+    let (q1, q2) = (w1.on_msg2(&m2a.frame, NOW).unwrap(), w2.on_msg2(&m2b.frame, NOW).unwrap());
+    assert_ne!(q1.session.to_bytes().unwrap(), q2.session.to_bytes().unwrap(), "the sessions differ");
+    assert_eq!(q1.confirmation_code, q2.confirmation_code, "another ss2 moved W's code");
+    assert_eq!((p1.confirmation_code, p2.confirmation_code), (q1.confirmation_code.clone(), q2.confirmation_code));
+}
+
+#[test]
+fn a_message_2_revealing_another_nonce_is_refused() {
+    let ((mut a1, mut a2), (mut w1, _), m1) = twin_pairings();
+    a1.n_a[0] ^= 1; // reveals a nonce the commitment in message 0 does not match
+    let (_, bad) = a1.on_msg1(&m1.frame, NOW, &mut Seeded([31; 32], 0)).unwrap();
+    assert_eq!(w1.on_msg2(&bad.frame, NOW).err(), Some(Error::CommitMismatch));
+    // the refusal leaves W waiting; the honest message 2 is accepted
+    let (_, good) = a2.on_msg1(&m1.frame, NOW, &mut Seeded([31; 32], 0)).unwrap();
+    assert!(w1.on_msg2(&good.frame, NOW).is_ok());
+}
+
+#[test]
+fn the_code_follows_each_nonce() {
+    let mut codes = std::collections::HashSet::new();
+    for seed in 40..48u8 {
+        let (pa, _) = pair(seed);
+        codes.insert(pa.confirmation_code);
+    }
+    assert!(codes.len() >= 7, "codes {codes:?}");
 }

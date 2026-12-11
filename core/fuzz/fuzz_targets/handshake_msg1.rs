@@ -3,7 +3,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use zeconnect::crypto::{self, KEM_PK_LEN};
-use zeconnect::handshake::MSG1_BLOCK;
+use zeconnect::handshake::{MSG1_BLOCK, NONCE_LEN};
 use zeconnect::messages::WalletHello;
 use zeconnect_fuzz::{Input, NOW, Seeded, fit, offer, wh};
 
@@ -14,15 +14,16 @@ fuzz_target!(|data: &[u8]| {
     let frame = match mode % 3 {
         0 => inp.0.to_vec(),
         m => {
-            let mut pt1 = [0u8; KEM_PK_LEN + MSG1_BLOCK];
+            // pkE, the wallet's code nonce (any 32 bytes), the blocked hello
+            let mut pt1 = [0u8; KEM_PK_LEN + NONCE_LEN + MSG1_BLOCK];
             if m == 1 {
                 let (_, pk_e) = crypto::kem_keygen(&mut Seeded([7; 32], 0));
                 pt1[..KEM_PK_LEN].copy_from_slice(&pk_e);
-                pt1[KEM_PK_LEN..].copy_from_slice(&fit::<MSG1_BLOCK>(inp.0));
+                pt1[KEM_PK_LEN + NONCE_LEN..].copy_from_slice(&fit::<MSG1_BLOCK>(inp.0));
             } else {
                 pt1[..KEM_PK_LEN].copy_from_slice(&fit::<KEM_PK_LEN>(inp.0));
                 let blk = zeconnect::codec::block(MSG1_BLOCK, &wh().encode().unwrap()).unwrap();
-                pt1[KEM_PK_LEN..].copy_from_slice(&blk);
+                pt1[KEM_PK_LEN + NONCE_LEN..].copy_from_slice(&blk);
             }
             w.fuzz_on_msg0(&m0.frame, NOW, &mut rw, &pt1).unwrap().frame
         }

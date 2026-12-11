@@ -89,11 +89,11 @@ fn case(i: u32) -> Value {
     let mut ra = Rec::new(sha256(&[&seed, b"app"]));
     let mut rw = Rec::new(sha256(&[&seed, b"wallet"]));
     let (mut app, m0) = AppPairing::new(&route, app_hello.clone(), now, ttl, &mut ra).unwrap();
-    let app_draws = ra.take(&[32, 32]);
+    let app_draws = ra.take(&[32, 32, 32]);
     let offer_text = app.offer_text().unwrap();
     let mut w = WalletPairing::from_offer_text(&offer_text, now, wallet_hello.clone()).unwrap();
     let m1 = w.on_msg0(&m0.frame, now, &mut rw).unwrap();
-    let wallet_draws = rw.take(&[64, 32]);
+    let wallet_draws = rw.take(&[64, 32, 32]);
     let (pa, m2) = app.on_msg1(&m1.frame, now, &mut ra).unwrap();
     let app_draws2 = ra.take(&[64]);
     let pw = w.on_msg2(&m2.frame, now).unwrap();
@@ -207,8 +207,8 @@ fn case(i: u32) -> Value {
             "app_name": app_hello.app_name, "max_zat": app_hello.max_zat,
             "wallet_name": wallet_hello.wallet_name, "network": net_u8, "caps": wallet_hello.caps,
             "max_payments": wallet_hello.max_payments,
-            "psk": app_draws[0], "ska_seed": app_draws[1],
-            "eseed1": wallet_draws[0], "ske_seed": wallet_draws[1], "eseed2": app_draws2[0],
+            "psk": app_draws[0], "ska_seed": app_draws[1], "n_a": app_draws[2],
+            "eseed1": wallet_draws[0], "ske_seed": wallet_draws[1], "n_w": wallet_draws[2], "eseed2": app_draws2[0],
         },
         "outputs": {
             "offer_text": offer_text,

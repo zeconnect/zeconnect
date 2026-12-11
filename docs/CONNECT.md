@@ -1,6 +1,6 @@
 # zeconnect v1
 
-Status: draft. Offer version byte `0x02` (§2), the one version identifier
+Status: draft. Offer version byte `0x03` (§2), the one version identifier
 of the wire format: it fixes the offer, the handshake and the frame format.
 The `0x01` that begins each frame's associated data (§5.2), the text prefix
 `zeconnect1:` (§2) and the `zeconnect/v1/` labels are constants of this
@@ -44,7 +44,7 @@ A creates a pairing:
 The **offer** is:
 
 ```
-offer = 0x02                      version
+offer = 0x03                      version
      || psk            [32]
      || commit         [32]
      || expiry         u64        unix seconds; W MUST refuse after this
@@ -63,8 +63,9 @@ no userinfo, and no backslash, whitespace or control character. `relay`
 is moreover an origin: no path, query or fragment, not even a lone `/`, so
 `{relay}/m/…` (§3) and `{relay}/.well-known/ohttp-gateway` (§3.1) join one
 way. `ohttp_relay` is the full URL a request is POSTed to. A version
-other than 0x02 is refused; a version-1 offer named no Oblivious HTTP
-route.
+other than 0x03 is refused: a version-1 offer named no Oblivious HTTP
+route, and a version-2 pairing derived its confirmation code without the
+nonces of §4.
 
 The offer is shown as a QR code (cross device) or passed in a Universal Link
 / explicit intent (same device, §2.1) as the text `zeconnect1:` followed by
@@ -346,11 +347,14 @@ MixKey(psk)
 
 ```
 k0 = HKDF(salt = "zeconnect/v1/msg0", ikm = psk, info = "", 32)
-frame0 = AEAD(k0, 0, id_hs(0), pkA || zeros(4080 - 1216))
+nA = 32 random bytes                       A's code nonce, kept until message 2
+cA = H("zeconnect/v1/sas-commit" || nA)
+frame0 = AEAD(k0, 0, id_hs(0), pkA || cA || zeros(4080 - 1216 - 32))
 ```
 
-W decrypts, takes the first 1216 bytes as `pkA'`, and MUST abort unless
-the other 2864 bytes are zero,
+W decrypts, takes the first 1216 bytes as `pkA'` and the next 32 as `cA`,
+keeps `cA` for message 2, and MUST abort unless the other 2832 bytes are
+zero,
 `H("zeconnect/v1/commit" || pkA') == commit` and `pkA'` decodes as an
 X-Wing public key (the ML-KEM part passes the FIPS 203 §7.2 modulus check).
 Message 0 only carries the key; it is not mixed into the transcript beyond
@@ -365,7 +369,8 @@ W:
 MixHash(ct1)
 MixKey(ss1)
 (skE, pkE) = KEM.KeyGen()                  W's ephemeral
-c1 = Seal(pkE || block(1744, WalletHello))
+nW = 32 random bytes                       W's code nonce
+c1 = Seal(pkE || nW || block(1712, WalletHello))
 frame1 = ct1 || c1                          1120 + 2960 + 16 = 4096
 ```
 
@@ -385,21 +390,27 @@ A:
 (ss2, ct2) = KEM.Encaps(pkE)
 c2a = Seal(ct2)                             1120 + 16, nonce 1 under the key of c1
 MixKey(ss2)
-c2b = Seal(block(2944, AppHello))           2944 + 16
+c2b = Seal(nA || block(2912, AppHello))     32 + 2912 + 16
 frame2 = c2a || c2b                         1136 + 2960 = 4096
 ```
 
 W opens `c2a`, decapsulates `ct2` with `skE`, `MixKey(ss2)`, opens `c2b`,
-then deletes `skE`.
+MUST abort unless `H("zeconnect/v1/sas-commit" || nA) == cA`, then deletes
+`skE`.
 
 ### 4.4 Split
 
 ```
-out = HKDF(salt = ck, ikm = "", info = "zeconnect/v1/split", 96)
-root  = out[0:32]
-sas   = out[32:64]
-code  = out[64:96]       request code key (§6.2.1)
+out  = HKDF(salt = ck, ikm = "", info = "zeconnect/v1/split", 64)
+root = out[0:32]
+code = out[32:64]        request code key (§6.2.1)
+sas  = H("zeconnect/v1/sas" || pkA || pkE || nA || nW)
 ```
+
+Every input of `sas` is fixed before A reveals `nA`: A committed to `nA`
+in message 0, before W chose `pkE` and `nW`, and W sent those before it
+learns `nA`. No side can choose its contribution after reading the
+other's.
 
 The session starts in epoch 0 from `root` (§5.1). Each side keeps `code`
 for the life of the session; a rekey does not change it. Both sides MUST show
@@ -424,11 +435,12 @@ code on W and is not confirmed on A.
 - The confirmation code is a substitution check. An attacker who sees the
   QR code before W scans it can pair with A in W's place; W then reaches no
   code, and the person, finding none on W, does not confirm on A. The code
-  does not protect against an attacker who controls the offer channel
-  actively, handing W an offer of its own while pairing with A in W's
-  place: as the sender of message 2 toward W it chooses `ss2` after reading
-  message 1, and can try values until W's code equals A's, each try
-  matching about one time in 10^6 (§8).
+  also catches an attacker who controls the offer channel actively,
+  handing W an offer of its own while pairing with A in W's place, except
+  with probability about 10^-6 per pairing: toward W it committed to its
+  nonce before W's `pkE` and `nW`, and toward A it sends `pkE` and `nW`
+  before A reveals `nA`, so neither code can be steered to equal the
+  other (§4.4).
 
 ## 5. Session
 
@@ -1051,9 +1063,9 @@ version byte that tells the old app to expect it.
   requests; the fetch names no id.
 - The offer channel (camera, OS intent, Universal Link) is trusted for
   pairing. The confirmation code exposes an offer seen by someone else
-  first, and not an offer replaced by someone who also pairs with A in W's
-  place (§4.5): no contribution to `sas` is committed before the other
-  side's is read. On Android the application id is not authenticated: an app
+  first, and an offer replaced by someone who also pairs with A in W's
+  place except one time in 10^6 (§4.5); it depends on the person
+  comparing the two codes. On Android the application id is not authenticated: an app
   installed under the wallet's id, where the wallet is not installed,
   receives the offer (§2.1). A that wants more checks the receiving
   package's signing certificate before starting the intent.

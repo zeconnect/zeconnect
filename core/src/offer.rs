@@ -9,7 +9,7 @@ use crate::codec::{Reader, Writer};
 use crate::crypto::sha256;
 use crate::Error;
 
-pub const VERSION: u8 = 0x02;
+pub const VERSION: u8 = 0x03;
 pub const TEXT_PREFIX: &str = "zeconnect1:";
 /// Longest offer lifetime an app may set.
 pub const MAX_TTL_SECS: u64 = 300;
