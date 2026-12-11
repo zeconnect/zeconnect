@@ -104,7 +104,8 @@ impl Slots {
                 }
                 Ok(())
             }
-            Slots::File(f) => f.write_all_at(sealed, offset(slot)),
+            // On disk before the PUT is answered 201.
+            Slots::File(f) => f.write_all_at(sealed, offset(slot)).and_then(|_| f.sync_data()),
         }
     }
 
