@@ -393,3 +393,90 @@ fn a_store_key_file_keeps_frames_across_a_restart() {
     assert!(err.contains("--store-key-file needs a path"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A gateway that answers every request with `status` and a Location to
+/// `target`, counting the requests `target` receives.
+fn redirecting_gateway(status: u16, target: &str) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let target = target.to_owned();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap() == 1 {
+                head.push(b[0]);
+            }
+            let _ = s.write_all(
+                format!("HTTP/1.1 {status} Moved\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            );
+        }
+    });
+    port
+}
+
+/// Answers 200 "INTERNAL" to anything, counting what it is asked.
+fn internal_service() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h = hits.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nINTERNAL");
+        }
+    });
+    (port, hits)
+}
+
+#[test]
+fn the_relay_follows_no_redirect_from_the_gateway() {
+    let (ip, hits) = internal_service();
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    for status in [301u16, 302, 303, 307, 308] {
+        let gp = redirecting_gateway(status, &format!("http://127.0.0.1:{ip}/latest/meta-data"));
+        let rp = free_port();
+        let _relay = Kill(
+            Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
+                .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait_up(rp);
+        let mut r = agent
+            .post(&format!("http://127.0.0.1:{rp}/"))
+            .header("Content-Type", "message/ohttp-req")
+            .send(&b"a"[..])
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 502, "{status}");
+        assert!(r.headers().get("location").is_none(), "{status}");
+        assert_ne!(r.body_mut().read_to_vec().unwrap(), b"INTERNAL", "{status}");
+    }
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "the internal service was never reached");
+    // honest: a gateway answering 200 is still relayed
+    let gp = echo_type_gateway();
+    let rp = free_port();
+    let _relay = Kill(
+        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
+            .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_up(rp);
+    let r = agent
+        .post(&format!("http://127.0.0.1:{rp}/"))
+        .header("Content-Type", "message/ohttp-res")
+        .send(&b"a"[..])
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+}

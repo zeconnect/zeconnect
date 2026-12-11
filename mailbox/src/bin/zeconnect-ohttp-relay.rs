@@ -28,8 +28,10 @@ fn main() {
         eprintln!("bind {listen}: {e}");
         std::process::exit(2)
     });
+    // The gateway URL is the only destination: a redirect is not followed.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .into();
@@ -76,6 +78,7 @@ fn known_type(ct: &str) -> &'static str {
 fn forward(agent: &ureq::Agent, gateway: &str, r: Req) -> HttpAnswer {
     let ct = r.content_type.unwrap_or_default();
     match agent.post(gateway).header("Content-Type", &ct).send(&r.body[..]) {
+        Ok(resp) if resp.status().is_redirection() => answer(502, "text/plain", Vec::new()),
         Ok(mut resp) => {
             let status = resp.status().as_u16();
             let rct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).map_or("text/plain", known_type);
