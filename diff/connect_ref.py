@@ -141,6 +141,7 @@ def wallet_hello(name, network, caps, max_payments):               # §6.1
     return str16(name) + bytes([network]) + u32(caps) + u16(max_payments)
 
 def app_hello(name, max_zat):
+    assert 1 <= max_zat <= MAX_MONEY_ZAT, "Amount(max_zat)"
     return str16(name) + u64(max_zat)
 
 # ---------------------------------------------------------------- addresses (§6.2)
@@ -358,9 +359,9 @@ def check_payees(uri, network, caps, max_payments):
 MAX_MONEY_ZAT = 21_000_000 * 10**8
 
 def amount_rules(uri, max_zat):
-    """§6.2 rule 3: every payment carries an amount, ZIP 321's decimal ZEC
-    with at most 8 fractional digits, read as integer zatoshi; their sum is at
-    most max_zat and 21 000 000 ZEC."""
+    """§6.2 rule 3: every payment carries an amount of at least 1 zatoshi,
+    ZIP 321's decimal ZEC with at most 8 fractional digits, read as integer
+    zatoshi; their sum is at most max_zat and 21 000 000 ZEC."""
     _, _, query = uri[6:].partition("?")
     found = {}
     for kv in filter(None, query.split("&")):
@@ -374,6 +375,7 @@ def amount_rules(uri, max_zat):
             found[idx] = int(whole) * 10**8 + int(frac.ljust(8, "0") if dot else "0")
     n = len(uri_addresses(uri))
     assert all(i in found for i in range(n)), "AmountMissing"
+    assert all(v >= 1 for v in found.values()), "AmountZero"
     total = sum(found.values())
     assert total <= max_zat and total <= MAX_MONEY_ZAT, "AmountOverMax %d > %d" % (total, max_zat)
 

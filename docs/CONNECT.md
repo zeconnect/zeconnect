@@ -556,7 +556,8 @@ WalletHello: wallet_name str16 (1..=64)
              max_payments u16    present exactly when bit 3 is set: the most payments
                                  W takes in one request (§6.2 rule 10), 2..=65535
 AppHello:    app_name    str16 (1..=64)
-             max_zat     u64     upper bound A will ever request in one payment request
+             max_zat     u64     upper bound A will ever request in one payment request,
+                                 1..=2 100 000 000 000 000 (21 000 000 × 10^8)
 ```
 
 **Network.** A receiver refuses any other `network` value. Each network
@@ -627,8 +628,9 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    decision is made by decoding the address and reading receiver typecodes,
    never by its string prefix.
 2. **Network.** Every address MUST be for the network in WalletHello.
-3. **Amounts.** Every payment MUST carry an amount; amounts are integer
-   zatoshi and their sum MUST NOT exceed `max_zat` or 21 000 000 × 10^8.
+3. **Amounts.** Every payment MUST carry an amount of at least 1 zatoshi;
+   amounts are integer zatoshi and their sum MUST NOT exceed `max_zat` or
+   21 000 000 × 10^8.
 4. **Multiple payments** are sent only to a wallet whose WalletHello set
    `multiRecipient`. A wallet that set it MUST pay every payment of the
    request in one transaction or refuse the whole request.
@@ -663,7 +665,8 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    wallet shows it beside the address, never in its place.
 9. **Exact outputs.** A wallet that accepts a request MUST pay exactly its
    payments in one transaction: each address the amount the request gives
-   it, as one output per payment, with no payment merged with another,
+   it, paid to a shielded receiver (Orchard or Sapling) of a Unified Address
+   and never to its transparent receiver, as one output per payment, with no payment merged with another,
    split, re-routed or changed in amount, and no output added other than
    change to the wallet's own account and the fee. A wallet that cannot
    build that transaction — a fee rule, a missing pool, too many outputs —

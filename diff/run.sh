@@ -59,6 +59,28 @@ case "$out" in
   *OrchardNeedsNu63*) echo "control: Orchard payee without nu63 refused" ;;
   *) echo "control FAILED: refused for another reason: $out"; exit 1 ;;
 esac
+# controls: §6.2 rule 3 and §6.1 — a zero amount and a max_zat outside
+# 1..=21e14 are refused by the Python side, and the honest bounds pass.
+"$venv/bin/python" -I - "$root/diff" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import connect_ref as r
+a = "utest1e023ewr0kagkzcaglwsu5u8h3rattnps8w3ad4mt3k0uerk09v0umnyut6gkf44m9n0jhg63ju05dvpeq9escmp5y03ld27hnsfyrulf"
+def refused(f, reason):
+    try:
+        f()
+    except AssertionError as e:
+        assert str(e).startswith(reason), "refused for another reason: %s" % e
+        return
+    raise SystemExit("control FAILED: %s accepted" % reason)
+refused(lambda: r.amount_rules("zcash:%s?amount=0" % a, 10**8), "AmountZero")
+refused(lambda: r.amount_rules("zcash:?address=%s&amount=0.00000001&address.1=%s&amount.1=0.0" % (a, a), 10**8), "AmountZero")
+r.amount_rules("zcash:%s?amount=0.00000001" % a, 10**8)
+refused(lambda: r.app_hello("Splitz", 0), "Amount(max_zat)")
+refused(lambda: r.app_hello("Splitz", r.MAX_MONEY_ZAT + 1), "Amount(max_zat)")
+r.app_hello("Splitz", 1); r.app_hello("Splitz", r.MAX_MONEY_ZAT)
+print("control: zero amount and max_zat out of range refused; bounds pass")
+PY
 # controls: §6.3 — each must be refused by the Python side for the reason named.
 # "body" edits reach the parser; field edits reach the builder.
 result_control() { # name python-edit expected-reason
