@@ -127,6 +127,9 @@ def unblock(b):
 
 def offer_bytes(psk, commit, expiry, relay, ohttp_relay, keys_hash, app_name):  # §2
     assert len(keys_hash) == 32
+    rest = relay.partition("://")[2]
+    assert relay.startswith(("https://", "http://")) and rest and not any(c in rest for c in "/?#"), \
+        "RelayNotOrigin %r" % relay
     shown_text_rules(app_name)
     return (b"\x02" + psk + commit + u64(expiry) + str8(relay) + str8(ohttp_relay)
             + keys_hash + str8(app_name))

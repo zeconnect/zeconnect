@@ -126,24 +126,54 @@ fn offer_relay_must_be_https() {
             assert!(r.is_err(), "{bad} accepted");
         }
     }
-    for good in [
+    let with_path = [
         "https://relay.example/path",
-        "https://relay.example:8443",
         "https://relay.example:65535/a/b",
-        "https://[::1]:8787",
-        "https://[2001:db8::1]",
         "https://10.0.0.2:8787/",
         "https://r.example:8443/p?q=1",
         "https://relay.example?x=1",
         "https://relay.example/#f",
         "https://relay.example/a@b",
-    ] {
+        "https://relay.example/",
+    ];
+    let origins = [
+        "https://relay.example",
+        "https://relay.example:8443",
+        "https://[::1]:8787",
+        "https://[2001:db8::1]",
+        "https://10.0.0.2:8787",
+    ];
+    // the directory is an origin (§2): a path, query, fragment or lone `/`
+    // is refused there, and every origin passes
+    for bad in with_path {
+        let mut o = offer();
+        o.relay = bad.into();
+        assert_eq!(o.encode().err(), Some(zeconnect::Error::Malformed("relay must be an origin")), "{bad}");
+    }
+    for good in origins {
         let mut o = offer();
         o.relay = good.into();
         assert!(o.encode().is_ok(), "{good} refused");
         let (back, _) = Offer::from_text(&o.to_text().unwrap()).unwrap();
         assert_eq!(back.relay, good);
     }
+    // the OHTTP relay is a full URL: the same forms pass there
+    for good in with_path.iter().chain(origins.iter()) {
+        let mut o = offer();
+        o.ohttp_relay = (*good).into();
+        assert!(o.encode().is_ok(), "{good} refused as ohttp_relay");
+        let (back, _) = Offer::from_text(&o.to_text().unwrap()).unwrap();
+        assert_eq!(back.ohttp_relay, *good);
+    }
+    // decode refuses a directory with a path
+    let mut o = offer();
+    o.ohttp_relay = "https://ohttp.example/x".into();
+    let mut b = o.encode().unwrap();
+    let at = b.windows(22).position(|w| w == b"https://ohttp.example/").unwrap();
+    let relay_at = b.windows(21).position(|w| w == b"https://relay.example").unwrap();
+    assert!(relay_at < at);
+    b[relay_at + 20] = b'/';
+    assert_eq!(Offer::decode(&b).err(), Some(zeconnect::Error::Malformed("relay must be an origin")));
     // decode refuses what encode refuses
     // decode refuses what encode refuses, in either URL field
     for at in [74, 74 + 21 + 1] {

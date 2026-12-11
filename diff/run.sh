@@ -87,6 +87,10 @@ for bad in ["A\u202eB", "A\u2028B", "A\nB"]:
     refused(lambda: r.payment_result(bytes(16), 2, bytes(32), bad), "LabelControl")
 r.wallet_hello("Zo\u00eb \U0001f469\u200d\U0001f4bb", 0, 0, 0); r.payment_result(bytes(16), 2, bytes(32), "\u0645\u200f")
 print("control: shown peer strings with control, separator or override refused; honest text passes")
+for bad in ["https://r.example/", "https://r.example/v1", "https://r.example?q=1", "https://r.example#f"]:
+    refused(lambda: r.offer_bytes(bytes(32), bytes(32), 1, bad, "https://o/", bytes(32), "A"), "RelayNotOrigin")
+r.offer_bytes(bytes(32), bytes(32), 1, "https://r.example:8443", "https://o.example/g", bytes(32), "A")
+print("control: a relay with a path, query or fragment refused; an origin passes")
 PY
 # controls: §6.3 — each must be refused by the Python side for the reason named.
 # "body" edits reach the parser; field edits reach the builder.

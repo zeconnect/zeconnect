@@ -55,7 +55,10 @@ str   = u8 length || UTF-8 bytes  (length 1..=200; empty and invalid UTF-8 refus
 
 URL rule, for `relay` and `ohttp_relay`: https only (development builds
 MAY also accept http), with a non-empty host, an optional port 1..=65535,
-no userinfo, and no backslash, whitespace or control character. A version
+no userinfo, and no backslash, whitespace or control character. `relay`
+is moreover an origin: no path, query or fragment, not even a lone `/`, so
+`{relay}/m/…` (§3) and `{relay}/.well-known/ohttp-gateway` (§3.1) join one
+way. `ohttp_relay` is the full URL a request is POSTed to. A version
 other than 0x02 is refused; a version-1 offer named no Oblivious HTTP
 route.
 

@@ -54,7 +54,7 @@ fn case(i: u32) -> Value {
     let pick = |k: usize| seed[k] as u64;
     let names = ["Example App", "Ünïcode App ✓", "a", &"x".repeat(64)];
     let wallets = ["Example Wallet", "Another Wallet", "Ünïcode wallet ✓", &"w".repeat(64)];
-    let relays = ["https://relay.example", "https://mailbox.example.org/v1", "https://r.example:8443/p?q=1"];
+    let relays = ["https://relay.example", "https://mailbox.example.org", "https://r.example:8443"];
     let now = 1_800_000_000 + pick(0) * 1000;
     let ttl = 1 + pick(1) % 300;
     let app_hello = AppHello { app_name: names[i as usize % 4].into(), max_zat: 1 + pick(2) * 10_000_000 };

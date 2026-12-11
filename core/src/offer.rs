@@ -62,6 +62,18 @@ pub fn commit_to(pk: &[u8]) -> [u8; 32] {
 /// An absolute https URL (http too with `dev-relay`) whose host is not
 /// empty, with an optional port of 1..=65535, no userinfo, and no
 /// backslash, whitespace or control character (CONNECT §2).
+/// The directory's `relay` is an origin: an https URL with a host and an
+/// optional port, and no path, query or fragment, not even a lone `/` (§2),
+/// so `{relay}/m/…` and `{relay}/.well-known/ohttp-gateway` join one way.
+fn check_origin(relay: &str) -> Result<(), Error> {
+    check_relay(relay)?;
+    let rest = relay.split_once("://").map_or("", |(_, r)| r);
+    if rest.contains(['/', '?', '#']) {
+        return Err(Error::Malformed("relay must be an origin"));
+    }
+    Ok(())
+}
+
 fn check_relay(relay: &str) -> Result<(), Error> {
     const BAD: Error = Error::Malformed("relay must be an https URL with a host");
     let rest = match relay.strip_prefix("https://") {
@@ -103,7 +115,7 @@ fn check_relay(relay: &str) -> Result<(), Error> {
 impl Offer {
     /// The offer's bytes, which carry `psk`: wiped when dropped.
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, Error> {
-        check_relay(&self.relay)?;
+        check_origin(&self.relay)?;
         check_relay(&self.ohttp_relay)?;
         // Sized for the longest offer, so the buffer is never reallocated and
         // leaves no unwiped copy of `psk` behind.
@@ -134,7 +146,7 @@ impl Offer {
         let keys_hash = r.array()?;
         let app_name = r.str8(1, 200)?;
         r.finish()?;
-        check_relay(&relay)?;
+        check_origin(&relay)?;
         check_relay(&ohttp_relay)?;
         crate::payment::check_shown_text(&app_name)?;
         Ok(Offer { psk, commit, expiry, relay, ohttp_relay, keys_hash, app_name })
