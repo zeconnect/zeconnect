@@ -32,6 +32,23 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 LockPersonality=true
+# No capabilities, only the system calls an ordinary service makes, and no
+# view of other processes, the clock, the hostname or the kernel log.
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectProc=invisible
+# Only its own user and group exist in its user namespace.
+PrivateUsers=true
 MemoryDenyWriteExecute=true
 
 [Install]
