@@ -24,8 +24,10 @@ for f in "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/le
   cmp -s connect.pv "$f" && { echo "control $(basename "$f"): edit did not apply"; fail=1; }
 done
 
+nmain=0
 expect() { # file query-substring expected(true|false)
   local got
+  [ "$1" = connect.pv ] && nmain=$((nmain + 1))
   got=$(grep -F "RESULT" "$1.out" | grep -F -- "$2" | head -1 | sed -E 's/.* is (true|false)\.$/\1/')
   if [ "$got" = "$3" ]; then echo "ok   $(basename "$1") :: $2 = $3"
   else echo "FAIL $(basename "$1") :: $2 expected $3 got '${got:-missing}'"; fail=1; fi
@@ -42,6 +44,7 @@ expect $M "attacker_p1(secret_rk[])" true
 expect $M "attacker_p1(secret_ans[])" true
 expect $M "attacker_p1(secret_code[])" true
 expect $M "inj-event(WAccepted(o,r)) ==> inj-event(AAccepted(o,r))" true
+expect $M "event(AAccepted(o,r)) ==> event(AOfferSent(o))" true
 expect $M "inj-event(AGotMsg1(o,r)) ==> inj-event(WSentMsg1(o,r))" true
 expect $M "inj-event(WGotReq(r,m)) ==> inj-event(ASentReq(r,m))" true
 expect $M "inj-event(AGotRes(r,m)) ==> inj-event(WSentRes(r,m))" true
@@ -55,6 +58,11 @@ expect $M "not event(WRekeyed(r,r2_1))" false
 expect $M "not event(WCode(r,x,k))" false
 expect $M "not event(AReadCopy(false))" false
 expect $M "not event(WReadCopy(false))" false
+
+# every query of the model has an expectation above
+nq=$(grep -c "^RESULT" connect.pv.out || true)
+if [ "$nq" -ne "$nmain" ]; then echo "FAIL connect.pv: $nq queries, $nmain expected results"; fail=1
+else echo "ok   connect.pv: all $nq queries checked"; fi
 
 O="$tmp/offer_public.pv"
 expect "$O" "attacker_p1(secret_req[])" false
