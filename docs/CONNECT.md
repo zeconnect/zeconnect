@@ -1,18 +1,65 @@
 # zeconnect v1
 
-Status: draft. Offer version byte `0x03` (§2), the one version identifier
-of the wire format: it fixes the offer, the handshake and the frame format.
-The `0x01` that begins each frame's associated data (§5.2), the text prefix
+```
+ZIP: Unassigned
+Title: zeconnect: Private Post-Quantum Sessions between Apps and Zcash Wallets
+Owners: zeconnect maintainers
+Status: Draft
+Category: Standards / Wallet
+Created: 2026-11-25
+License: MIT
+```
+
+## Terminology
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
+"SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
+"OPTIONAL" in this document are to be interpreted as described in BCP 14
+[RFC 2119] [RFC 8174] when, and only when, they appear in all capitals,
+as shown here. "Refused" means the input is not acted on; where a refusal
+is answered (a payment result of status 2, a request state of 6), the
+section names the answer.
+
+- **App (A):** the program that asks for payments and never holds spending
+  keys.
+- **Wallet (W):** the program that holds the keys, shows its own approval
+  screen, and builds, proves, signs and broadcasts.
+- **Offer:** the text A shows W once, by camera, OS intent or link (§2).
+- **Directory:** the mailbox server that stores fixed-size frames by id
+  (§3); **relay:** the Oblivious HTTP relay in front of it (§3.1).
+- **Epoch:** the keys between two rekeys of a session (§5).
+
+Offer version byte `0x03` (§2) is the one version identifier of the wire
+format: it fixes the offer, the handshake and the frame format. The `0x01`
+that begins each frame's associated data (§5.2), the text prefix
 `zeconnect1:` (§2) and the `zeconnect/v1/` labels are constants of this
 version, not version numbers of their own.
 
-zeconnect is a private, post-quantum session between an app (A) and a
-Zcash wallet (W). A asks; W shows its own approval screen,
-builds, proves, signs and broadcasts, and returns the outcome. A never holds
-spending keys, and so cannot read the wallet's history; it asks W over the
-session instead (§6.4, §6.5).
+## Abstract
 
-Key words MUST, MUST NOT, SHOULD are as in RFC 2119.
+zeconnect is a private, post-quantum session between an app (A) and a
+Zcash wallet (W). A asks; W shows its own approval screen, builds, proves,
+signs and broadcasts, and returns the outcome. A never holds spending keys,
+and so cannot read the wallet's history; it asks W over the session instead
+(§6.4, §6.5).
+
+## Motivation
+
+A ZIP 321 URI travels one way: the app that made it learns nothing of
+whether, how or in which transaction it was paid, and nothing travels
+back over it. An app that needs outcomes either holds viewing keys, which
+reveal the whole history, or asks the person to copy a transaction id
+back.
+
+zeconnect gives the app a session with the wallet instead. Pairing is done
+once, by a single offer. Requests and results then travel end-to-end
+encrypted as fixed-size frames under ids only the two sides can derive,
+through a directory reached via an Oblivious HTTP relay (§8 lists what
+timing still shows). Key agreement is hybrid (X-Wing), so recorded
+traffic stays confidential if ML-KEM-768 holds against a future quantum
+adversary.
+
+## Specification
 
 ## 1. Primitives
 
@@ -25,7 +72,7 @@ Key words MUST, MUST NOT, SHOULD are as in RFC 2119.
 
 `KEM` encapsulation and decapsulation fail when the X25519 shared secret
 is all zero (a small-order X25519 point, RFC 7748 §6.1), which draft-06
-itself does not check; the message carrying it is refused.
+itself does not check; the message carrying it MUST be refused.
 
 No (key, nonce) pair is ever used twice: session and message-0 keys seal
 one message each with n = 0; handshake keys use the counter in §4.
@@ -54,7 +101,7 @@ offer = 0x03                      version
      || keys_hash      [32]       H("zeconnect/v1/ohttp-keys" || keys), keys
                                   the gateway's application/ohttp-keys body
      || app_name       str        display only, not authenticated
-str   = u8 length || UTF-8 bytes  (length 1..=200; empty and invalid UTF-8 refused)
+str   = u8 length || UTF-8 bytes  (length 1..=200; empty and invalid UTF-8 MUST be refused)
 ```
 
 URL rule, for `relay` and `ohttp_relay`: https only (development builds
@@ -63,7 +110,7 @@ no userinfo, and no backslash, whitespace or control character. `relay`
 is moreover an origin: no path, query or fragment, not even a lone `/`, so
 `{relay}/m/…` (§3) and `{relay}/.well-known/ohttp-gateway` (§3.1) join one
 way. `ohttp_relay` is the full URL a request is POSTed to. A version
-other than 0x03 is refused: a version-1 offer named no Oblivious HTTP
+other than 0x03 MUST be refused: a version-1 offer named no Oblivious HTTP
 route, and a version-2 pairing derived its confirmation code without the
 nonces of §4.
 
@@ -71,7 +118,7 @@ The offer is shown as a QR code (cross device) or passed in a Universal Link
 / explicit intent (same device, §2.1) as the text `zeconnect1:` followed by
 base64url without padding of `offer`, in canonical form: the unused low
 bits of the last character are zero (RFC 4648 §3.5), and other text is
-refused. Trailing bytes after `app_name` are refused.
+refused. Trailing bytes after `app_name` MUST be refused.
 
 The offer text is therefore 181..=955 ASCII characters: the 11-character
 prefix and 170..=944 characters of the alphabet `A-Z a-z 0-9 - _`, the
@@ -82,7 +129,7 @@ base64url text has a length of 1 modulo 4.
 The offer is a one-time secret: whoever holds it can complete pairing until
 A accepts the first valid message 1 or the offer expires. A MUST accept at
 most one message 1 per offer. `expiry` MUST be 1..=300 s after creation. W
-refuses an offer whose `expiry` is more than 600 s after its own clock
+MUST refuse an offer whose `expiry` is more than 600 s after its own clock
 (300 s of lifetime and 300 s by which A's clock may run ahead).
 
 ### 2.1 Same-device handoff
@@ -156,7 +203,7 @@ For example `https://wallet.example/zeconnect/pair#zeconnect1:AQ…`.
   when the link is opened in a browser. Every character of the offer text
   is allowed in a fragment without percent-encoding (RFC 3986 §3.5:
   `fragment = *( pchar / "/" / "?" )`; `pchar` includes `unreserved` and
-  `":"`); A MUST NOT percent-encode it, and W refuses a fragment that is
+  `":"`); A MUST NOT percent-encode it, and W MUST refuse a fragment that is
   not exactly an offer text.
 - W claims the host: its entitlement lists `applinks:<host>`, and
   `https://<host>/.well-known/apple-app-site-association` (served over
@@ -218,7 +265,7 @@ kept with that state and sent after a restore.
 
 **A reader may fetch a frame twice.** A reader that saved its state and
 stopped before its DELETE, or whose DELETE failed, can fetch or be handed
-the same frame again. The session refuses the second copy without changing
+the same frame again. The session MUST refuse the second copy without changing
 state: a consumed frame's message key was deleted when it was first used
 (§5.2), and the receive window has moved past its id, so the id is not
 polled again. A frame never produces a second event. A reader keeps the
@@ -300,7 +347,7 @@ no field, and the frame as content for a 200. Each message is padded with
 zero bytes to `PLAIN` = 4160 bytes (RFC 9292 §3.8; the longest, a PUT, is
 4148), so every encapsulated request is 5303 bytes (7 + 1120 + 4160 + 16)
 and every encapsulated answer 4208 (32 + 4160 + 16), whatever the
-operation and outcome. A receiver refuses non-zero padding and any other
+operation and outcome. A receiver MUST refuse non-zero padding and any other
 length.
 
 **Errors.** A request the gateway cannot open (wrong length, unknown key
@@ -375,8 +422,8 @@ frame1 = ct1 || c1                          1120 + 2960 + 16 = 4096
 ```
 
 `block(n, body)` = `u16(len(body)) || body || zeros(n - 2 - len(body))`;
-`len(body) > n - 2` is refused, and on receipt any non-zero padding byte is
-refused.
+`len(body) > n - 2` MUST be refused, and on receipt any non-zero padding byte
+MUST be refused.
 
 A: splits `frame1`, decapsulates `ct1` with `skA`, mixes as above, opens
 `c1`, and MUST validate `pkE` as in §4.1. A then deletes `skA` and marks the
@@ -472,7 +519,7 @@ polled. A receiver polls the next expected id of each live epoch. It MAY
 derive and store message keys for up to `MAX_SKIP` = 64 ids ahead to accept
 out-of-order frames; a frame more than 64 ahead is not fetched. A receive chain
 holds at most `MAX_SKIP` stored keys: when storing more, the oldest are
-deleted, and a frame whose key was deleted is refused. A frame
+deleted, and a frame whose key was deleted MUST be refused. A frame
 the directory lost (retention, or a restart of its store, §3) leaves its id
 empty for good, so a receiver that polls only the next few ids stops
 seeing frames once that many in a row are lost. A receiver therefore polls
@@ -569,7 +616,7 @@ requires a new offer.
 Encoding is strict and deterministic: fields in the order listed, no
 optional fields other than one whose presence a capability bit decides
 (§6.1 `max_payments`), `str16` = `u16 length || UTF-8`, lists = `u16 count ||
-items`. Trailing bytes, invalid UTF-8 and unknown types are refused.
+items`. Trailing bytes, invalid UTF-8 and unknown types MUST be refused.
 
 ### 6.1 Hellos
 
@@ -588,7 +635,7 @@ AppHello:    app_name    str16 (1..=64)
                                  1..=2 100 000 000 000 000 (21 000 000 × 10^8)
 ```
 
-**Network.** A receiver refuses any other `network` value. Each network
+**Network.** A receiver MUST refuse any other `network` value. Each network
 has its own address encodings (zcash_address 0.14.0 `src/constants.rs`,
 modules `mainnet`, `testnet`, `regtest`):
 
@@ -605,8 +652,8 @@ A Unified Address of either revision is decoded as ZIP 316 defines it:
 items in ascending typecode order without duplicates, receivers of their
 fixed lengths, no P2PKH with P2SH, and the 16-byte padding naming the HRP.
 Metadata items (typecodes `0xC0..=0xFC`) are not receivers. A revision 0
-address holding a metadata item of typecode `0xE0` or above is refused;
-a revision 2 address is refused for an unrecognised one of `0xE2` and
+address holding a metadata item of typecode `0xE0` or above MUST be refused;
+a revision 2 address MUST be refused for an unrecognised one of `0xE2` and
 above, for an expiry height (`0xE0`) not of 4 bytes or an expiry time
 (`0xE1`) not of 8, and, under a `zu` HRP, for a transparent receiver.
 Expiry values are not evaluated here; the wallet, which builds the
@@ -630,7 +677,7 @@ A wallet whose signer limits one transaction, for example an offline
 signer that takes a bounded number of outputs or a bounded request size,
 sets `maxPayments` and the largest count it can sign in one transaction.
 Bit 3 MUST NOT be set without bit 0: a wallet without `multiRecipient`
-takes one payment per request already. A receiver refuses a WalletHello
+takes one payment per request already. A receiver MUST refuse a WalletHello
 with bit 3 set and the field missing, a `max_payments` below 2, bit 3
 without bit 0, or bytes after `caps` when bit 3 is clear. A WalletHello
 without bit 3 is encoded as it was before the bit existed. Without bit 3
@@ -647,7 +694,7 @@ uri        str16  a ZIP 321 URI, at most 3800 bytes
 The URI carries one or more payments (ZIP 321 `address.N`, `amount.N`,
 `memo.N`, `label.N`). It MUST match ZIP 321's grammar and semantics, and
 in addition: every parameter of the query is non-empty and has `=`
-(`zcash:addr?`, `&&`, a trailing `&` and a bare `x` are refused), and
+(`zcash:addr?`, `&&`, a trailing `&` and a bare `x` MUST be refused), and
 every value percent-decodes to UTF-8, known parameter or not. A `%` that
 does not begin two hex digits makes the URI invalid (ZIP 321: percent
 escapes only as RFC 3986 `pct-encoded`).
@@ -657,7 +704,7 @@ Rules for the sender, re-checked by the receiver before it shows anything:
 1. **Shielded only.** Every recipient address MUST be a Sapling address or
    a Unified Address whose receivers include an Orchard (typecode `0x03`) or
    Sapling (`0x02`) receiver. Transparent addresses, TEX addresses (ZIP
-   320) and Unified Addresses with no shielded receiver are refused. The
+   320) and Unified Addresses with no shielded receiver MUST be refused. The
    decision is made by decoding the address and reading receiver typecodes,
    never by its string prefix.
 2. **Network.** Every address MUST be for the network in WalletHello.
@@ -696,8 +743,8 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    other peer string a party shows: the offer's `app_name` (§2), the
    `wallet_name` and `app_name` of the hellos (§6.1) and the `reason` of a
    payment or swap result (§6.3, §6.6); an offer or message carrying one
-   that breaks them is refused. Percent-decoding is RFC 3986's: `+` is a literal
-   plus sign. A request with a label that breaks this is refused whole. A
+   that breaks them MUST be refused. Percent-decoding is RFC 3986's: `+` is a literal
+   plus sign. A request with a label that breaks this MUST be refused whole. A
    label is the app's claim, not authenticated against the address; a
    wallet shows it beside the address, never in its place.
 9. **Exact outputs.** A wallet that accepts a request MUST pay exactly its
@@ -707,7 +754,7 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    split, re-routed or changed in amount, and no output added other than
    change to the wallet's own account and the fee. A wallet that cannot
    build that transaction — a fee rule, a missing pool, too many outputs —
-   refuses the whole request (§6.3 status 2) and builds nothing else in its
+   MUST refuse the whole request (§6.3 status 2) and builds nothing else in its
    place.
 10. **Payment limit.** A request MUST NOT carry more payments than a
    WalletHello's `max_payments`, when it is present. When a settle-up has
@@ -718,12 +765,12 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    separately and treats the settle-up as paid only when each is.
 11. **Duplicate rule.** A request id is used once in a session. W keeps one
    record of the last 1024 request ids it received (0x10 and 0x16) or
-   answered 6 for (§6.4), and refuses a request whose id is in it; the refused request is never shown. An id that has left the record
+   answered 6 for (§6.4), and MUST refuse a request whose id is in it; the refused request is never shown. An id that has left the record
    is not refused by this rule; A draws request ids at random (16 bytes),
    so only a sender repeating an id reaches it.
 12. **Pending limit.** At most 1024 requests (0x10 and 0x16 together) are
-   pending — sent or received without a result. A refuses to send a
-   request while 1024 of its own are pending, and W refuses a request
+   pending — sent or received without a result. A MUST refuse to send a
+   request while 1024 of its own are pending, and W MUST refuse a request
    received while 1024 are pending; the refused request is never shown.
 
 A plain single-payee `zcash:` URI (rule 5) goes to a wallet that declared
@@ -799,13 +846,13 @@ timed out, was cut off, or whose outcome the wallet cannot read) is status
 3, never 2. Reporting 2 for a transaction that then lands lets A pay the
 debt twice; this protocol has no remedy for an overpayment.
 
-A receiver refuses a result whose status is not 0..=3, a status-0 result
+A receiver MUST refuse a result whose status is not 0..=3, a status-0 result
 whose txid is all zero or whose reason is not empty, and a status-1 or
 status-2 result whose txid is not all zero.
 
 A treats a request with no result as pending, never as paid or declined.
 A result for an unknown `request_id`, or a second result for one request,
-is refused. A result that was lost, or that left A holding a status-3
+MUST be refused. A result that was lost, or that left A holding a status-3
 request, is recovered with a RequestStatusQuery (§6.4).
 
 **Transaction id byte order.** Every `txid` field in this protocol (§6.3,
@@ -825,7 +872,7 @@ digest `3956b54c…bdf064` and is sent as the bytes of
 
 A keyless app cannot read the wallet's history. A RequestStatusQuery asks
 the wallet what its own record says became of a request A sent. It is
-separate from the PaymentResult: it may be sent any number of times,
+separate from the PaymentResult: it MAY be sent any number of times,
 before or after a result was delivered or lost.
 
 ```
@@ -857,7 +904,7 @@ answers 3 with an all-zero txid.
 State 6 is final. W answers 6 only for a request id this session never
 received; having answered it, W records the id as seen (§6.2 duplicate
 rule), so if the request arrives afterwards — it was still in the mailbox —
-it is refused and never shown. A wallet that received the request and has
+it MUST be refused and never shown. A wallet that received the request and has
 since lost its record answers 3, not 6. W keeps its record of every request
 it signed a transaction for as long as the session lives. A MAY therefore
 treat 6 as it treats 2: the request will never be paid by this wallet.
@@ -868,20 +915,20 @@ for it says nothing about whether it was paid; A MUST NOT ask about it in
 a later session or read any answer there as 1, 2 or 6.
 
 A keeps a record of the request ids it sent in the session, saved with the
-session, and refuses to send a RequestStatusQuery for any other id. The
+session, and MUST refuse to send a RequestStatusQuery for any other id. The
 record is bounded: the reference core keeps the last 1024 ids sent, and
 also accepts any request still without a result. An id that has left the
-record is refused, never asked about: refusing loses one query, while
+record MUST be refused, never asked about: refusing loses one query, while
 asking about an id from another session could have its answer misread as
 1, 2 or 6.
 
 A sends a query only to a wallet whose WalletHello set `queries`; a wallet
-that did not set it refuses one. Each side holds at most 16 open queries;
+that did not set it MUST refuse one. Each side holds at most 16 open queries;
 opening another forgets the oldest, whose answer is then refused. W answers
-each query at most once, with the query's `request_id`. A refuses an
+each query at most once, with the query's `request_id`. A MUST refuse an
 answer whose `query_id` names no open query (unknown or already answered),
 whose `request_id` differs from the query's, that answers a TxStatusQuery,
-or that breaks the table above. W refuses a second query with an open
+or that breaks the table above. W MUST refuse a second query with an open
 `query_id`.
 
 ### 6.5 Transaction status (A → W type 0x14, W → A type 0x15)
@@ -935,9 +982,9 @@ entries is 16 + 2 + 45n bytes: 90 entries are 4068 bytes and fit, 91 are
 about more transactions with more queries.
 
 `queries` gates this message as it gates §6.4, with the same open-query
-limit and matching rule. A refuses an answer whose `query_id` names no open
+limit and matching rule. A MUST refuse an answer whose `query_id` names no open
 query, whose txids are not the query's in the query's order, that answers a
-RequestStatusQuery, or that breaks the table above; a receiver refuses a
+RequestStatusQuery, or that breaks the table above; a receiver MUST refuse a
 count of 0 or above 90, a duplicate or all-zero txid, and an unknown state.
 
 ### 6.6 Swap payment (A → W type 0x16, W → A type 0x17)
@@ -970,14 +1017,14 @@ SwapPaymentResult (0x17):  request_id      [16]
 Rules for the sender, re-checked by the receiver before it shows anything:
 
 1. **Gated.** A sends 0x16 only to a wallet whose WalletHello set `swaps`;
-   a wallet that did not set it refuses one.
+   a wallet that did not set it MUST refuse one.
 2. **Amount.** `zat` is 1..=`max_zat` (§6.1 AppHello). It is what leaves
    for the deposit, not counting the fee, and is the figure A records.
 3. **Asset and chain together.** `asset` and `chain` are 1..=32 bytes of
    printable ASCII (`0x21..=0x7E`), and `recipient` 1..=128 bytes of the
    same. The wallet matches its provider's assets on both halves together,
    ASCII letters compared without case and every other byte exactly, and
-   refuses the request (status 2) unless exactly one asset matches: one
+   MUST refuse the request (status 2) unless exactly one asset matches: one
    symbol exists on many chains, and a match on the symbol alone delivers
    to a network the recipient cannot reach. Chains are named as NEAR
    Intents 1Click names them (`GET /v0/tokens`, field `blockchain`).
@@ -991,7 +1038,7 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    the memo the provider requires), change to its own account and the fee,
    and nothing else. A wallet that cannot — no provider carries the asset,
    the recipient is not an address on that chain, the provider quotes
-   another amount — refuses the whole request (status 2) and pays nothing
+   another amount — MUST refuse the whole request (status 2) and pays nothing
    in its place.
 6. **Shown before approval.** The wallet's approval screen shows the
    recipient, asset, chain, label, `zat`, the provider, what the provider
@@ -1003,7 +1050,7 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    about any other; its txid is the deposit's.
 
 **Result.** The §6.3 status table, the in-doubt rule (a wallet in doubt
-reports 3) and the txid rules hold unchanged. A refuses a SwapPaymentResult
+reports 3) and the txid rules hold unchanged. A MUST refuse a SwapPaymentResult
 for a request that was not a SwapPaymentRequest, and a PaymentResult for one
 that was. For status 0 and 3, `provider` and `deposit_address` are not empty:
 a built deposit has a quote behind it, and A needs both to follow the swap.
@@ -1042,13 +1089,15 @@ gates a request with several payments and `nu63` gates a class of payee;
 `maxPayments` adds a WalletHello field and limits requests (§6.2 rule 10).
 A sends 0x16 only to a wallet that set `swaps`. A sends 0x12 and 0x14 only to a wallet that set `queries`, so a wallet
 that predates them never receives a type it cannot parse; a wallet that
-did not set `queries` refuses them. A receiver refuses a WalletHello with
+did not set `queries` MUST refuse them. A receiver MUST refuse a WalletHello with
 an unknown capability bit (§6.1), so a wallet that sets `queries` pairs
 only with an app that knows the bit. This version is a draft with no
 deployed peers; once there are some, a new bit is added only with a
 version byte that tells the old app to expect it.
 
-## 8. Known limits
+## 8. Privacy and Security Considerations
+
+The limits of what §1–§7 protect:
 
 - X25519 points and ML-KEM ciphertexts in `ct1` are not encoded to be
   indistinguishable from random; a directory can tell a message-1 frame
@@ -1096,7 +1145,7 @@ version byte that tells the old app to expect it.
   SwapPaymentResult are the wallet's word.
 - A TxStatusAnswer carries no memos. A payee app that needs a memo to tie a
   transaction to what it pays for cannot read one over this session.
-- A TxStatusQuery may name any txid (§6.5): a paired app learns, 90 txids
+- A TxStatusQuery MAY name any txid (§6.5): a paired app learns, 90 txids
   per query, which are in the wallet's history and what each brought to
   the session's account. Pairing grants this; a payee app needs it for
   transactions other people sent. A wallet that wants less disclosure
@@ -1116,3 +1165,93 @@ version byte that tells the old app to expect it.
   most 16 KiB and 32 fields, a body within 10 s and at most one
   encapsulated request plus one byte, and a connection closes 120 s after
   it opens (mailbox/src/http.rs).
+
+## Rationale
+
+- **Hybrid key agreement.** X-Wing is secure if SHA3 is secure and either
+  X25519 or ML-KEM-768 is (X-Wing §6): ML-KEM-768 against a future quantum
+  adversary that records traffic today, X25519 against a flaw in the newer
+  scheme.
+- **One offer, no account.** The offer carries a fresh pre-shared key and
+  a commitment to A's KEM key (§2). Nothing is registered anywhere, and
+  the directory sees only random-looking ids.
+- **Committed confirmation code.** Every input to `sas` is fixed before A
+  reveals `nA` (§4.4). An active attacker in the offer channel cannot
+  choose a key after seeing the other side's, so the two codes it would
+  have to match agree only by chance.
+- **Fixed frames and a blind directory.** Every frame is 4096 bytes, and
+  ids derive from secrets (§3, §5.2): no two ids of a session are linked
+  by their values, and no size tells one message type from another. The
+  Oblivious HTTP relay (§3.1) keeps client addresses from the directory;
+  what timing still shows is in §8.
+- **The wallet decides and acts.** A sends requests and reads outcomes. W
+  shows its own screen and alone builds, signs and broadcasts, so a
+  compromised app can ask for a payment but cannot make one without the
+  person's approval in the wallet.
+- **One version identifier.** A single offer byte fixes every wire layout.
+  A change to any layout is a new version, refused by the old one, rather
+  than a negotiation an attacker could steer.
+
+## Reference Implementation
+
+In this repository:
+
+- `core/`: Rust implementation of §1–§7 (offer, handshake, session,
+  bodies, Oblivious HTTP client and gateway).
+- `ffi/`: the task-level binding over `core` (uniffi), with its Dart
+  binding in `dart/zeconnect_wallet`.
+- `mailbox/`: the directory and relay of §3 and §3.1.
+- `diff/`: a second implementation in Python, from this document.
+  `connect_ref.py` covers the offer, handshake, bodies and ZIP 321 grammar;
+  `session_ref.py` covers the session state machine of §5; `ohttp_ref.py`
+  covers §3.1. `run.sh` compares each with the Rust core on generated
+  inputs.
+- `model/connect.pv`: ProVerif model of the pairing, handshake and
+  session.
+
+Rust dependencies are pinned exactly in `core/Cargo.toml`: `libcrux-kem`
+0.0.11, `libcrux-chacha20poly1305` 0.0.11, `libcrux-hkdf` 0.0.10,
+`libcrux-sha2` 0.0.10, `hpke-rs` 0.8.1, `bhttp` 0.8.0, `zcash_address`
+0.14.0, `zcash_protocol` 0.11.0 and `zip321` 0.10.0. The Python
+implementation uses `cryptography` 50.0.2 and `kyber-py` 1.2.0
+(`diff/requirements.txt`). These versions are properties of the
+implementations, not of the protocol.
+
+## Test Vectors
+
+In `core/tests/vectors/`:
+
+| File | Content | Source |
+|---|---|---|
+| `connect-v1.json` | offers, handshakes, confirmation codes and session frames from recorded random draws | generated by `core/examples/gen_vectors.rs` |
+| `ohttp-python.json` | Oblivious HTTP requests made by the Python implementation | `diff/ohttp_ref.py` |
+| `xwing-draft06.json` | X-Wing key generation, encapsulation, decapsulation | draft-connolly-cfrg-xwing-kem-06, Appendix C |
+| `acvp-mlkem768.json` | ML-KEM-768 key generation and encapsulation | NIST ACVP-Server, FIPS 203 |
+| `wycheproof-x25519.json`, `wycheproof-chacha20poly1305.json`, `wycheproof-hkdf-sha256.json` | edge cases of the primitives | C2SP Wycheproof |
+| `ua-revisions.json` | Unified Address revisions 0 and 2 and their outcomes under §6.1 | generated |
+| `txid-order.json` | txid byte order | `zcash_primitives` test data |
+
+## References
+
+- [RFC 2119] Key words for use in RFCs to Indicate Requirement Levels.
+- [RFC 8174] Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words.
+- [RFC 3986] Uniform Resource Identifier (URI): Generic Syntax.
+- [RFC 4648] The Base16, Base32, and Base64 Data Encodings.
+- [RFC 5869] HMAC-based Extract-and-Expand Key Derivation Function (HKDF).
+- [RFC 7748] Elliptic Curves for Security.
+- [RFC 8439] ChaCha20 and Poly1305 for IETF Protocols.
+- [RFC 9110] HTTP Semantics.
+- [RFC 9180] Hybrid Public Key Encryption.
+- [RFC 9292] Binary Representation of HTTP Messages.
+- [RFC 9458] Oblivious HTTP.
+- [RFC 9540] Discovery of Oblivious Services via Service Binding Records.
+- [FIPS 203] Module-Lattice-Based Key-Encapsulation Mechanism Standard.
+- [X-Wing] draft-connolly-cfrg-xwing-kem-06, X-Wing: general-purpose
+  hybrid post-quantum KEM.
+- [ZIP 244] Transaction Identifier Non-Malleability.
+- [ZIP 316] Unified Addresses and Unified Viewing Keys.
+- [ZIP 320] Defining an Address Type to which funds can only be sent from
+  Transparent Addresses.
+- [ZIP 321] Payment Request URIs.
+- [ZIP 326] NU6.3 Consequences for Wallets.
+
