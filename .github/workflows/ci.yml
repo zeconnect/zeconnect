@@ -1,6 +1,8 @@
 name: ci
 # Every job runs a subset of ./ci.sh's lanes (CI_LANES); ci.sh is the one
 # list of lanes. Weekly and on demand: 600 s per fuzz target and cargo-mutants.
+# Only GitHub's own actions: the repository allows no others, so Flutter and
+# the cargo tools are installed at pinned versions by the jobs themselves.
 on:
   push:
     branches: [main]
@@ -15,6 +17,7 @@ permissions:
 env:
   RUST_VERSION: 1.98.1
   NIGHTLY: nightly-2026-11-25
+  FLUTTER_VERSION: 3.41.6
   CARGO_TERM_COLOR: never
 
 jobs:
@@ -32,10 +35,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          channel: stable
-          flutter-version: 3.41.6
+      - run: |
+          git clone -q --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - run: ./ci.sh
         env:
           CI_LANES: '^test-wallet$'
@@ -80,9 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: cargo-deny@0.22.1,cargo-audit@0.22.2,cargo-vet@0.10.3
+      - run: cargo install --locked cargo-deny@0.22.1 cargo-audit@0.22.2 cargo-vet@0.10.3
       - run: ./ci.sh
         env:
           CI_LANES: '^(deny|audit|vet)-'
@@ -106,9 +106,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: cargo-mutants@27.1.0
+      - run: cargo install --locked cargo-mutants@27.1.0
       - run: ./ci.sh --mutants
         env:
           CI_LANES: '^mutants-'
