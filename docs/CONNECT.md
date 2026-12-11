@@ -188,6 +188,16 @@ is lost in transit, or a reader that stops before saving, costs nothing:
 the next GET returns the same frame. A reader also deletes a frame it
 discarded because it did not open (§5.2).
 
+**A frame leaves only after its sender has saved.** A sender MUST save,
+durably, the state a frame was sealed from — the session after the call
+that sealed it — before the frame leaves the device, and MUST NOT PUT a
+frame sealed from state it has not saved. A sender that stops before its
+save restores the earlier state, and a frame sealed again from it takes the
+same message key, nonce and id as the one that was lost: two plaintexts
+under one ChaCha20-Poly1305 key and nonce, and a second PUT to an id
+already used. Frames sealed from saved state that have not yet left are
+kept with that state and sent after a restore.
+
 **A reader may fetch a frame twice.** A reader that saved its state and
 stopped before its DELETE, or whose DELETE failed, can fetch or be handed
 the same frame again. The session refuses the second copy without changing

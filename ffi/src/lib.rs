@@ -7,7 +7,9 @@
 //! Mailbox ids cross as 16-byte lists and frames as byte lists. Every method
 //! that changes a `Session` changes its secrets; the host persists
 //! `Session::to_bytes` after each such call, in Keychain/Keystore-protected
-//! storage only.
+//! storage only, and sends a frame the call sealed only once that save has
+//! completed (docs/CONNECT.md §3): a frame sent before it would, after a
+//! crash, be sealed again under the same message key, nonce and id.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
