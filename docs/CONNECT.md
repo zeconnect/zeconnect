@@ -71,8 +71,9 @@ of 1 modulo 4.
 
 The offer is a one-time secret: whoever holds it can complete pairing until
 A accepts the first valid message 1 or the offer expires. A MUST accept at
-most one message 1 per offer. `expiry` SHOULD be at most 300 s after
-creation.
+most one message 1 per offer. `expiry` MUST be 1..=300 s after creation. W
+refuses an offer whose `expiry` is more than 600 s after its own clock
+(300 s of lifetime and 300 s by which A's clock may run ahead).
 
 ### 2.1 Same-device handoff
 

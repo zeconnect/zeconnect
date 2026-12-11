@@ -8,7 +8,7 @@ use crate::crypto::{
     hkdf_extract, sha256,
 };
 use crate::messages::{AppHello, WalletHello};
-use crate::offer::{MAX_TTL_SECS, Offer, Route, commit_to};
+use crate::offer::{MAX_SKEW_SECS, MAX_TTL_SECS, Offer, Route, commit_to};
 use crate::session::{Role, Session};
 use crate::{Error, Outgoing};
 
@@ -238,6 +238,9 @@ impl WalletPairing {
         let (offer, offer_bytes) = Offer::from_text(text)?;
         if now > offer.expiry {
             return Err(Error::Expired);
+        }
+        if offer.expiry - now > MAX_TTL_SECS + MAX_SKEW_SECS {
+            return Err(Error::Malformed("offer expiry too far ahead"));
         }
         wallet_hello.encode()?;
         Ok(WalletPairing { offer, offer_bytes, wallet_hello, state: WalletState::AwaitMsg0 })

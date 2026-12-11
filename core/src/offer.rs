@@ -13,6 +13,10 @@ pub const VERSION: u8 = 0x02;
 pub const TEXT_PREFIX: &str = "zeconnect1:";
 /// Longest offer lifetime an app may set.
 pub const MAX_TTL_SECS: u64 = 300;
+/// How far ahead of the wallet's clock the app's clock may run: a wallet
+/// refuses an offer expiring more than MAX_TTL_SECS + MAX_SKEW_SECS after
+/// its own `now`.
+pub const MAX_SKEW_SECS: u64 = 300;
 
 /// A pairing offer. `psk` is wiped when the offer is dropped and is never
 /// printed by `Debug`.

@@ -2272,3 +2272,28 @@ fn duplicate_rule_covers_the_last_seen_cap_ids() {
     // the record is now 4..=SEEN_CAP, 0, 1, 2
     assert_eq!(send(&mut a, &mut w, 4).err(), Some(Error::Malformed("duplicate request id")));
 }
+
+/// §2: W refuses an offer expiring more than 600 s after its own clock, and
+/// takes one from an app whose clock runs up to 300 s ahead.
+#[test]
+fn wallet_bounds_how_far_ahead_an_offer_expires() {
+    let mut ra = Seeded([5; 32], 0);
+    let (app, _) = AppPairing::new(&route(), ah(), NOW, 300, &mut ra).unwrap();
+    let text = app.offer_text().unwrap();
+    // expiry NOW+300: 600 s ahead of a wallet clock 300 s behind
+    assert!(WalletPairing::from_offer_text(&text, NOW - 300, wh()).is_ok());
+    assert_eq!(
+        WalletPairing::from_offer_text(&text, NOW - 301, wh()).err(),
+        Some(Error::Malformed("offer expiry too far ahead"))
+    );
+    assert!(WalletPairing::from_offer_text(&text, NOW, wh()).is_ok());
+    // an offer written to expire at the end of time
+    let (mut offer, _) = crate::offer::Offer::from_text(&text).unwrap();
+    offer.expiry = u64::MAX;
+    let far = offer.to_text().unwrap();
+    assert_eq!(
+        WalletPairing::from_offer_text(&far, NOW, wh()).err(),
+        Some(Error::Malformed("offer expiry too far ahead"))
+    );
+    assert_eq!(WalletPairing::from_offer_text(&far, 0, wh()).err(), Some(Error::Malformed("offer expiry too far ahead")));
+}
