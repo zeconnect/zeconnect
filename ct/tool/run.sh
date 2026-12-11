@@ -35,14 +35,16 @@ echo "$(valgrind --version), $(uname -m)"
 cd /src/ct && cargo build -q --release --locked
 B=/target/release/zeconnect-ct
 [ -x "$B" ] || { echo "FAIL: no binary"; exit 1; }
-ALLOWED="neon.rs:204 neon.rs:208 curve25519.rs:14"
+# crate-version/path:line, so a same-named file elsewhere is not allowed
+ALLOWED="libcrux-ml-kem-0.0.12/src/vector/neon.rs:204 libcrux-ml-kem-0.0.12/src/vector/neon.rs:208 libcrux-ecdh-0.0.10/src/hacl/curve25519.rs:14"
 fail=0
 for c in control-branch control-index xwing-decaps xwing-decaps-reject xwing-keygen aead-open aead-open-bad-tag hkdf; do
-  valgrind -q --error-limit=no --num-callers=40 "$B" "$c" 2> "/tmp/$c.vg" || true
+  valgrind -q --error-limit=no --num-callers=40 --fullpath-after= "$B" "$c" 2> "/tmp/$c.vg" || true
   n=$(grep -c -E "Conditional jump or move depends on uninitialised|Use of uninitialised value" "/tmp/$c.vg" || true)
-  # innermost frame of each report outside core/std/alloc, as file:line
+  # innermost frame of each report outside core/std/alloc, as
+  # crate-version/path:line (registry crates) or /src/... (this tree)
   locs=$(awk "/Conditional jump|Use of uninitialised/{r=1; next}
-    r && /\\(.*\\.rs:[0-9]+\\)/ { if (\$0 !~ /\\/(core|std|alloc)\\//) { match(\$0, /[^ (\\/]+\\.rs:[0-9]+/); print substr(\$0, RSTART, RLENGTH); r=0 } }
+    r && /\\(.*\\.rs:[0-9]+\\)/ { if (\$0 !~ /\\/(core|std|alloc)\\//) { match(\$0, /\\([^()]+\\.rs:[0-9]+\\)/); p = substr(\$0, RSTART + 1, RLENGTH - 2); sub(/.*\\/registry\\/src\\/[^\\/]+\\//, \"\", p); print p; r=0 } }
     /^==[0-9]+== \$/{r=0}" "/tmp/$c.vg" | sort | uniq -c | sort -rn)
   other=$(printf "%s\n" "$locs" | awk -v ok="$ALLOWED" "BEGIN{split(ok,a,\" \"); for(i in a) A[a[i]]=1} NF==2 && !(\$2 in A)")
   case "$c" in
