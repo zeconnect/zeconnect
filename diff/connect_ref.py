@@ -624,7 +624,9 @@ def session_frame(mk, mid, ty, body):
 # ---------------------------------------------------------------- checks
 
 def check_xwing(path):
-    for v in json.load(open(path)):
+    tests = json.load(open(path))["tests"]
+    assert len(tests) == 3, "xwing vector count"
+    for v in tests:
         seed, pk = bytes.fromhex(v["seed"]), bytes.fromhex(v["pk"])
         assert xwing_public(seed) == pk, "xwing pk"
         ss, ct = xwing_encaps(pk, bytes.fromhex(v["eseed"]))

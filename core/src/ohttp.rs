@@ -837,7 +837,7 @@ mod xwing_seed {
     fn gateway_public_key_is_the_x_wing_key_of_its_seed() {
         let v: serde_json::Value =
             serde_json::from_str(include_str!("../tests/vectors/xwing-draft06.json")).unwrap();
-        let case = &v.as_array().map(|a| &a[0]).unwrap_or(&v["vectors"][0]);
+        let case = &v["tests"][0];
         let sk: [u8; 32] = hex::decode(case["sk"].as_str().unwrap()).unwrap().try_into().unwrap();
         let pk = hex::decode(case["pk"].as_str().unwrap()).unwrap();
         let g = Gateway::from_seed(1, &sk).unwrap();

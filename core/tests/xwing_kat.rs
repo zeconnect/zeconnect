@@ -11,7 +11,9 @@ impl Entropy for Fixed {
 }
 
 fn vectors() -> Vec<serde_json::Value> {
-    serde_json::from_str(include_str!("vectors/xwing-draft06.json")).unwrap()
+    let all: serde_json::Value = serde_json::from_str(include_str!("vectors/xwing-draft06.json")).unwrap();
+    assert!(all["source"].as_str().unwrap().starts_with("draft-connolly-cfrg-xwing-kem-06"));
+    all["tests"].as_array().unwrap().clone()
 }
 fn h(v: &serde_json::Value, k: &str) -> Vec<u8> {
     hex::decode(v[k].as_str().unwrap()).unwrap()
