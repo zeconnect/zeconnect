@@ -51,8 +51,9 @@ for c in core ffi mailbox tls-front; do
 done
 lane "test-core-dev-relay" bash -c "cd core && cargo test --locked --features dev-relay"
 # The wallet package's tests load ffi/target/debug/libzeconnect_ffi.dylib
-# (test/support.dart): macOS only.
-lane "test-wallet" bash -c "(cd ffi && cargo build --locked --features dev-relay) && \
+# (test/support.dart): macOS only. Its Dart binding (lib/src/ffi) is generated,
+# not tracked: build-native.sh package writes it and the host library.
+lane "test-wallet" bash -c "ffi/tools/build-native.sh package && \
   (cd mailbox && cargo build --locked --bin zeconnect-mailbox) && cd dart/zeconnect_wallet && flutter test"
 lane "diff-rust-python" diff/run.sh 64
 lane "proverif-model" model/run.sh
