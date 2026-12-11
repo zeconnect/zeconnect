@@ -88,6 +88,7 @@ impl WalletHello {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         self.check()?;
         let mut w = Writer::default();
+        crate::payment::check_shown_text(&self.wallet_name)?;
         w.str16(&self.wallet_name, 1, 64)?;
         w.u8(self.network.to_u8()).u32(self.caps);
         if self.max_payments != 0 {
@@ -98,6 +99,7 @@ impl WalletHello {
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
         let mut r = Reader::new(b);
         let wallet_name = r.str16(1, 64)?;
+        crate::payment::check_shown_text(&wallet_name)?;
         let network = Network::from_u8(r.u8()?)?;
         let caps = r.u32()?;
         if caps & !CAPS_KNOWN != 0 {
@@ -123,6 +125,7 @@ impl AppHello {
             return Err(Error::Amount("max_zat"));
         }
         let mut w = Writer::default();
+        crate::payment::check_shown_text(&self.app_name)?;
         w.str16(&self.app_name, 1, 64)?;
         w.u64(self.max_zat);
         Ok(w.0)
@@ -130,6 +133,7 @@ impl AppHello {
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
         let mut r = Reader::new(b);
         let app_name = r.str16(1, 64)?;
+        crate::payment::check_shown_text(&app_name)?;
         let max_zat = r.u64()?;
         r.finish()?;
         if max_zat == 0 || max_zat > MAX_MONEY_ZAT {
@@ -204,6 +208,7 @@ impl PaymentResult {
         w.bytes(&self.request_id);
         w.u8(self.status.to_u8());
         w.bytes(&self.txid);
+        crate::payment::check_shown_text(&self.reason)?;
         w.str16(&self.reason, 0, 200)?;
         Ok(w.0)
     }
@@ -213,6 +218,7 @@ impl PaymentResult {
         let status = ResultStatus::from_u8(r.u8()?)?;
         let txid = r.array()?;
         let reason = r.str16(0, 200)?;
+        crate::payment::check_shown_text(&reason)?;
         r.finish()?;
         let res = PaymentResult { request_id, status, txid, reason };
         res.check()?;
@@ -636,6 +642,7 @@ impl SwapPaymentResult {
         w.str16(&self.deposit_address, 0, MAX_SWAP_FIELD_LEN)?;
         w.str16(&self.deposit_memo, 0, MAX_SWAP_FIELD_LEN)?;
         w.str16(&self.reference, 0, MAX_SWAP_FIELD_LEN)?;
+        crate::payment::check_shown_text(&self.reason)?;
         w.str16(&self.reason, 0, 200)?;
         Ok(w.0)
     }
@@ -652,6 +659,7 @@ impl SwapPaymentResult {
             reason: r.str16(0, 200)?,
         };
         r.finish()?;
+        crate::payment::check_shown_text(&res.reason)?;
         res.check()?;
         Ok(res)
     }

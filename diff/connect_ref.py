@@ -127,10 +127,12 @@ def unblock(b):
 
 def offer_bytes(psk, commit, expiry, relay, ohttp_relay, keys_hash, app_name):  # §2
     assert len(keys_hash) == 32
+    shown_text_rules(app_name)
     return (b"\x02" + psk + commit + u64(expiry) + str8(relay) + str8(ohttp_relay)
             + keys_hash + str8(app_name))
 
 def wallet_hello(name, network, caps, max_payments):               # §6.1
+    shown_text_rules(name)
     assert network in NETWORKS, "UnknownNetwork %d" % network
     assert caps & ~(CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS) == 0, "UnknownCap"
     declared = bool(caps & CAP_MAX_PAYMENTS)
@@ -141,6 +143,7 @@ def wallet_hello(name, network, caps, max_payments):               # §6.1
     return str16(name) + bytes([network]) + u32(caps) + u16(max_payments)
 
 def app_hello(name, max_zat):
+    shown_text_rules(name)
     assert 1 <= max_zat <= MAX_MONEY_ZAT, "Amount(max_zat)"
     return str16(name) + u64(max_zat)
 
@@ -386,6 +389,7 @@ RESULT_STATUSES = (0, 1, 2, 3)  # broadcast, declined, not built, built not sent
 def result_rules(status, txid, reason):
     assert status in RESULT_STATUSES, "UnknownStatus %d" % status
     assert len(txid) == 32 and len(reason.encode("utf-8")) <= 200
+    shown_text_rules(reason)
     zero = txid == bytes(32)
     if status == 0:
         assert not zero and reason == "", "BroadcastNeedsTxid"

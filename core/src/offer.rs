@@ -107,6 +107,7 @@ impl Offer {
         check_relay(&self.ohttp_relay)?;
         // Sized for the longest offer, so the buffer is never reallocated and
         // leaves no unwiped copy of `psk` behind.
+        crate::payment::check_shown_text(&self.app_name)?;
         let mut w = Writer(Vec::with_capacity(1 + 32 + 32 + 8 + 3 * (1 + 200) + 32));
         w.u8(VERSION).bytes(&self.psk).bytes(&self.commit).u64(self.expiry);
         let out = w
@@ -135,6 +136,7 @@ impl Offer {
         r.finish()?;
         check_relay(&relay)?;
         check_relay(&ohttp_relay)?;
+        crate::payment::check_shown_text(&app_name)?;
         Ok(Offer { psk, commit, expiry, relay, ohttp_relay, keys_hash, app_name })
     }
 

@@ -2325,3 +2325,69 @@ fn wallet_bounds_how_far_ahead_an_offer_expires() {
     );
     assert_eq!(WalletPairing::from_offer_text(&far, 0, wh()).err(), Some(Error::Malformed("offer expiry too far ahead")));
 }
+
+// ------------------------------------------------------------ shown peer strings (§6.2 rule 8)
+
+/// Every peer string a screen shows — the offer's app name, both hellos'
+/// names, and a result's reason — is held to rule 8's characters, on encode
+/// and on decode; honest text with bidi marks and joiners passes.
+#[test]
+fn shown_peer_strings_are_held_to_rule_8() {
+    use crate::messages::SwapPaymentResult;
+    use crate::offer::Offer;
+    const PLACE: &str = "Q~~~Q";
+    // Encoded with PLACE, then its three tildes swapped for `bad`'s 3 bytes.
+    fn swapped(bytes: &[u8], bad: &str) -> Vec<u8> {
+        assert_eq!(bad.len(), 3);
+        let at = bytes.windows(3).position(|w| w == b"~~~").expect("placeholder");
+        let mut out = bytes.to_vec();
+        out[at..at + 3].copy_from_slice(bad.as_bytes());
+        out
+    }
+    let refused = Err(Error::Label("control character"));
+    let offer = |name: &str| Offer {
+        psk: [1; 32], commit: [2; 32], expiry: 10, relay: "https://r.example".into(),
+        ohttp_relay: "https://o.example/".into(), keys_hash: [3; 32], app_name: name.into(),
+    };
+    let not_built = |reason: &str| PaymentResult {
+        request_id: [4; 16], status: ResultStatus::NotBuilt, txid: [0; 32], reason: reason.into(),
+    };
+    let swap_not_built = |reason: &str| SwapPaymentResult {
+        request_id: [5; 16], status: ResultStatus::NotBuilt, txid: [0; 32], provider: String::new(),
+        deposit_address: String::new(), deposit_memo: String::new(), reference: String::new(),
+        reason: reason.into(),
+    };
+    for bad in ["\u{202E}", "\u{2028}", "\u{2066}", "\u{FEFF}"] {
+        let s = format!("A{bad}B");
+        // original: encode refuses
+        assert_eq!(WalletHello { wallet_name: s.clone(), ..wh() }.encode().map(|_| ()), refused, "{bad:?}");
+        assert_eq!(AppHello { app_name: s.clone(), max_zat: 1 }.encode().map(|_| ()), refused);
+        assert_eq!(offer(&s).encode().map(|_| ()), refused);
+        assert_eq!(not_built(&s).encode().map(|_| ()), refused);
+        assert_eq!(swap_not_built(&s).encode().map(|_| ()), refused);
+        if bad.len() != 3 {
+            continue;
+        }
+        // variant: the same string arriving from a peer that encodes freely
+        let wb = swapped(&WalletHello { wallet_name: PLACE.into(), ..wh() }.encode().unwrap(), bad);
+        assert_eq!(WalletHello::decode(&wb).map(|_| ()), refused);
+        let ab = swapped(&AppHello { app_name: PLACE.into(), max_zat: 1 }.encode().unwrap(), bad);
+        assert_eq!(AppHello::decode(&ab).map(|_| ()), refused);
+        let ob = swapped(&offer(PLACE).encode().unwrap(), bad);
+        assert_eq!(Offer::decode(&ob).map(|_| ()), refused);
+        let rb = swapped(&not_built(PLACE).encode().unwrap(), bad);
+        assert_eq!(PaymentResult::decode(&rb).map(|_| ()), refused);
+        let sb = swapped(&swap_not_built(PLACE).encode().unwrap(), bad);
+        assert_eq!(SwapPaymentResult::decode(&sb).map(|_| ()), refused);
+    }
+    // a C0 control in a name, as the audit's probe sent
+    assert_eq!(WalletHello { wallet_name: "A\nB".into(), ..wh() }.encode().map(|_| ()), refused);
+    // honest: right-to-left, a joiner sequence, bidi marks and an empty reason pass
+    for ok in ["محفظة\u{200F}", "Zoë 👩\u{200D}💻", "東京 Wallet"] {
+        let w = WalletHello { wallet_name: ok.into(), ..wh() };
+        assert_eq!(WalletHello::decode(&w.encode().unwrap()).unwrap().wallet_name, ok);
+        assert_eq!(Offer::decode(&offer(ok).encode().unwrap()).unwrap().app_name, ok);
+        assert_eq!(PaymentResult::decode(&not_built(ok).encode().unwrap()).unwrap().reason, ok);
+    }
+    assert!(PaymentResult::decode(&not_built("").encode().unwrap()).is_ok());
+}

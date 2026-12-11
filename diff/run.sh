@@ -80,6 +80,13 @@ refused(lambda: r.app_hello("Splitz", 0), "Amount(max_zat)")
 refused(lambda: r.app_hello("Splitz", r.MAX_MONEY_ZAT + 1), "Amount(max_zat)")
 r.app_hello("Splitz", 1); r.app_hello("Splitz", r.MAX_MONEY_ZAT)
 print("control: zero amount and max_zat out of range refused; bounds pass")
+for bad in ["A\u202eB", "A\u2028B", "A\nB"]:
+    refused(lambda: r.wallet_hello(bad, 0, 0, 0), "LabelControl")
+    refused(lambda: r.app_hello(bad, 1), "LabelControl")
+    refused(lambda: r.offer_bytes(bytes(32), bytes(32), 1, "https://r", "https://o/", bytes(32), bad), "LabelControl")
+    refused(lambda: r.payment_result(bytes(16), 2, bytes(32), bad), "LabelControl")
+r.wallet_hello("Zo\u00eb \U0001f469\u200d\U0001f4bb", 0, 0, 0); r.payment_result(bytes(16), 2, bytes(32), "\u0645\u200f")
+print("control: shown peer strings with control, separator or override refused; honest text passes")
 PY
 # controls: §6.3 — each must be refused by the Python side for the reason named.
 # "body" edits reach the parser; field edits reach the builder.

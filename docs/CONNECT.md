@@ -659,7 +659,11 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    U+E0000..=U+E007F), which break, reorder or hide text on screen. Bidi
    marks (U+061C, U+200E, U+200F) and U+200C, U+200D are allowed:
    right-to-left text, scripts and emoji sequences use them. A ZIP 321 `message` is held to
-   the same characters, with no length rule beyond the URI's. Percent-decoding is RFC 3986's: `+` is a literal
+   the same characters, with no length rule beyond the URI's. So is every
+   other peer string a party shows: the offer's `app_name` (§2), the
+   `wallet_name` and `app_name` of the hellos (§6.1) and the `reason` of a
+   payment or swap result (§6.3, §6.6); an offer or message carrying one
+   that breaks them is refused. Percent-decoding is RFC 3986's: `+` is a literal
    plus sign. A request with a label that breaks this is refused whole. A
    label is the app's claim, not authenticated against the address; a
    wallet shows it beside the address, never in its place.
