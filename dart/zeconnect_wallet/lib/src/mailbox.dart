@@ -51,8 +51,12 @@ class Mailbox {
     if (cached != null) return cached;
     final http.Response r;
     try {
-      r = await _client.get(Uri.parse('$_base$gatewayPath'),
-          headers: {'Accept': 'application/ohttp-keys'}).timeout(_timeout);
+      r = await sendCapped(
+              _client,
+              http.Request('GET', Uri.parse('$_base$gatewayPath'))
+                ..headers['Accept'] = 'application/ohttp-keys',
+              maxKeysLen)
+          .timeout(_timeout);
     } on Exception {
       throw MailboxException(0, '$what keys');
     }
@@ -73,9 +77,12 @@ class Mailbox {
     final req = OhttpRequest.create(MailboxCall(keys: keys, keysHash: route.keysHash, op: op, id: id, frame: frame));
     final http.Response r;
     try {
-      r = await _client
-          .post(Uri.parse(route.ohttpRelay),
-              headers: {'Content-Type': 'message/ohttp-req'}, body: req.body().bytes)
+      r = await sendCapped(
+              _client,
+              http.Request('POST', Uri.parse(route.ohttpRelay))
+                ..headers['Content-Type'] = 'message/ohttp-req'
+                ..bodyBytes = req.body().bytes,
+              encapsulatedAnswerLen)
           .timeout(_timeout);
     } on Exception {
       throw MailboxException(0, what);
@@ -136,4 +143,28 @@ bool _equal(Uint8List a, Uint8List b) {
     d |= a[i] ^ b[i];
   }
   return d == 0;
+}
+
+/// Largest gateway key configuration read (`MAX_KEYS_LEN`,
+/// zeconnect core/src/ohttp.rs) and the one length of an encapsulated
+/// answer (CONNECT §3.1: 32 + 4160 + 16).
+const maxKeysLen = 8192;
+const encapsulatedAnswerLen = 4208;
+
+/// Sends [request] and reads at most [cap] bytes of the answer. A longer
+/// body is cut off and read as empty, which neither a pinned key hash nor
+/// an encapsulated answer matches.
+Future<http.Response> sendCapped(http.Client client, http.BaseRequest request, int cap) async {
+  final s = await client.send(request);
+  final b = BytesBuilder(copy: false);
+  var over = false;
+  await for (final chunk in s.stream) {
+    if (b.length + chunk.length > cap) {
+      over = true;
+      break;
+    }
+    b.add(chunk);
+  }
+  return http.Response.bytes(over ? const <int>[] : b.takeBytes(), s.statusCode,
+      request: s.request, headers: s.headers);
 }
