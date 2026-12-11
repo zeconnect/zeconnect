@@ -995,7 +995,7 @@ fn read_ids(r: &mut Reader, cap: usize) -> Result<Vec<[u8; 16]>, Error> {
 
 impl Session {
     /// Serialises the whole session, secrets included.
-    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+    pub fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>, Error> {
         if self.pending.len() > SEEN_CAP {
             return Err(Error::State("too many pending requests"));
         }
@@ -1079,7 +1079,7 @@ impl Session {
             }
         }
         write_ids(&mut w, &self.swap_pending);
-        Ok(w.0)
+        Ok(Zeroizing::new(std::mem::take(&mut w.0)))
     }
 
     pub fn from_bytes(b: &[u8]) -> Result<Self, Error> {

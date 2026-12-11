@@ -724,13 +724,19 @@ fn from_mailbox(f: &Fetched, want: [u8; 16]) -> Result<()> {
 }
 
 /// What the app shows and polls while an offer is open.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct OfferInfo {
     /// The `zeconnect1:` text the QR code carries.
     pub text: String,
     pub expiry: u64,
     /// Mailbox id to poll for message 1.
     pub msg1_id: Vec<u8>,
+}
+
+impl std::fmt::Debug for OfferInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OfferInfo").field("expiry", &self.expiry).field("msg1_id", &self.msg1_id).finish_non_exhaustive()
+    }
 }
 
 /// Where both sides reach the mailbox (CONNECT §2, §3.1): the directory
@@ -787,9 +793,15 @@ pub struct PollIds {
 }
 
 /// Every session secret. Store only in Keychain/Keystore-protected storage.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SessionBytes {
     pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for SessionBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SessionBytes({} bytes)", self.bytes.len())
+    }
 }
 
 /// A payment request sealed for the wallet.
@@ -926,7 +938,7 @@ impl Session {
     }
 
     pub fn to_bytes(&self) -> Result<SessionBytes> {
-        Ok(SessionBytes { bytes: lock(&self.inner)?.to_bytes()? })
+        Ok(SessionBytes { bytes: std::mem::take(&mut *lock(&self.inner)?.to_bytes()?) })
     }
 
     pub fn info(&self) -> Result<SessionInfo> {

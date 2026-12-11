@@ -37,7 +37,7 @@ pub(crate) trait V6 {
 
 impl V6 for Session {
     fn to_v6(&self) -> Vec<u8> {
-        let mut b = self.to_bytes().unwrap();
+        let mut b = self.to_bytes().unwrap().to_vec();
         assert_eq!((b[0], &b[b.len() - 2..]), (7, &[0u8, 0][..]), "version 7, no swap pending");
         b.truncate(b.len() - 2);
         b[0] = 6;

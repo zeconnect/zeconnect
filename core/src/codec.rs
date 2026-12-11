@@ -3,33 +3,52 @@
 
 use crate::Error;
 
+/// An append-only buffer. It grows by copying into a larger buffer and
+/// wiping the old one before it is freed, so what it held leaves no copy on
+/// the heap.
 #[derive(Default)]
 pub struct Writer(pub Vec<u8>);
 
 impl Writer {
+    fn room(&mut self, n: usize) {
+        use zeroize::Zeroize;
+        let need = self.0.len() + n;
+        if need > self.0.capacity() {
+            let mut grown = Vec::with_capacity(need.max(2 * self.0.capacity()).max(64));
+            grown.extend_from_slice(&self.0);
+            self.0.zeroize();
+            self.0 = grown;
+        }
+    }
     pub fn u8(&mut self, v: u8) -> &mut Self {
+        self.room(1);
         self.0.push(v);
         self
     }
     pub fn u16(&mut self, v: u16) -> &mut Self {
+        self.room(2);
         self.0.extend_from_slice(&v.to_be_bytes());
         self
     }
     pub fn u32(&mut self, v: u32) -> &mut Self {
+        self.room(4);
         self.0.extend_from_slice(&v.to_be_bytes());
         self
     }
     pub fn u64(&mut self, v: u64) -> &mut Self {
+        self.room(8);
         self.0.extend_from_slice(&v.to_be_bytes());
         self
     }
     pub fn bytes(&mut self, v: &[u8]) -> &mut Self {
+        self.room(v.len());
         self.0.extend_from_slice(v);
         self
     }
     /// u8 length prefix; `min..=max` bytes.
     pub fn str8(&mut self, s: &str, min: usize, max: usize) -> Result<&mut Self, Error> {
         check_len(s.len(), min, max.min(255))?;
+        self.room(1 + s.len());
         self.0.push(s.len() as u8);
         self.0.extend_from_slice(s.as_bytes());
         Ok(self)
@@ -37,6 +56,7 @@ impl Writer {
     /// u16 length prefix; `min..=max` bytes.
     pub fn str16(&mut self, s: &str, min: usize, max: usize) -> Result<&mut Self, Error> {
         check_len(s.len(), min, max.min(u16::MAX as usize))?;
+        self.room(2 + s.len());
         self.0.extend_from_slice(&(s.len() as u16).to_be_bytes());
         self.0.extend_from_slice(s.as_bytes());
         Ok(self)

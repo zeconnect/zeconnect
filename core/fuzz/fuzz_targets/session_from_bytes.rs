@@ -10,7 +10,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(mut s) = Session::from_bytes(data) else { return };
     let b = s.to_bytes().expect("a loaded session saves");
     if data[0] == 7 {
-        assert_eq!(b, data, "a version 7 state saves to its own bytes");
+        assert_eq!(&b[..], data, "a version 7 state saves to its own bytes");
     }
     let again = Session::from_bytes(&b).expect("saved bytes load").to_bytes().unwrap();
     assert_eq!(again, b);

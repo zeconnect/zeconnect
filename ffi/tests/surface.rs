@@ -640,3 +640,19 @@ fn wallet_steps_refuse_an_expired_offer() {
     assert!(matches!(w.on_msg2(got(&ap.msg2), NOW + 121), Err(ConnectError::Expired)));
     assert!(w.on_msg2(got(&ap.msg2), NOW + 120).is_ok());
 }
+
+#[test]
+fn debug_output_names_no_secret() {
+    let a = AppPairing::new(route(), app(), NOW, 120).unwrap();
+    let offer = a.offer().unwrap();
+    let shown = format!("{offer:?}");
+    let body = offer.text.trim_start_matches("zeconnect1:");
+    assert!(!shown.contains(body), "OfferInfo Debug shows the offer text: {shown}");
+    assert!(shown.contains(&offer.expiry.to_string()), "{shown}");
+    let (s, ..) = pair(false);
+    let state = s.to_bytes().unwrap();
+    let shown = format!("{state:?}");
+    assert_eq!(shown, format!("SessionBytes({} bytes)", state.bytes.len()));
+    let hex: String = state.bytes[7..39].iter().map(|b| format!("{b}")).collect::<Vec<_>>().join(", ");
+    assert!(!shown.contains(&hex), "SessionBytes Debug shows the root key");
+}
