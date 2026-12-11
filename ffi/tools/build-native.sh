@@ -39,6 +39,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Cargo builds where this script reads, copies and stamps.
+export CARGO_TARGET_DIR="$here/target"
 app="${APP_DIR:-}"
 need_app() {
   if [ -z "$app" ] || [ ! -f "$app/pubspec.yaml" ]; then
