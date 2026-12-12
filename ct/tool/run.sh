@@ -25,12 +25,27 @@ root="$(cd "$here/../.." && pwd)"
 # One build cache per lockfile and toolchain: a cache built from another
 # lockfile once compiled bindgen against the wrong syn.
 cache="zeconnect-ct-target-$(cat "$root/ct/Cargo.lock" <(echo "$RUST_VERSION") | shasum -a 256 | cut -c1-12)"
+# The toolchain image with Valgrind and libclang, built once per Rust version
+# and reused: `docker rmi zeconnect-ct:$RUST_VERSION` rebuilds it. A mirror
+# mid-sync answers 404 for a while and a connection can stall: three
+# attempts, 30 s apart, each dropping a connection idle for 5 min.
+image="zeconnect-ct:$RUST_VERSION"
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+  docker build -q -t "$image" - >/dev/null <<EOF
+FROM rust:$RUST_VERSION-trixie
+RUN for i in 1 2 3; do \
+      apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=300 -o Acquire::https::Timeout=300 update -qq \
+      && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=300 \
+         -o Acquire::https::Timeout=300 install -y -qq valgrind libclang-dev \
+      && exit 0; \
+      [ "\$i" = 3 ] && exit 1; sleep 30; \
+    done
+EOF
+fi
 docker run --rm -v "$root:/src:ro" -v "$cache:/target" -v zeconnect-ct-cargo:/usr/local/cargo/registry \
   -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_DEBUG=2 -e RUSTFLAGS="--cfg valgrind_ct_test" \
-  "rust:$RUST_VERSION-trixie" bash -c '
+  "$image" bash -c '
 set -euo pipefail
-apt-get update -qq >/dev/null
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq valgrind libclang-dev >/dev/null
 echo "$(valgrind --version), $(uname -m)"
 cd /src/ct && cargo build -q --release --locked
 B=/target/release/zeconnect-ct

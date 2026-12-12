@@ -19,24 +19,39 @@ env:
   NIGHTLY: nightly-2026-11-25
   FLUTTER_VERSION: 3.41.6
   CARGO_TERM_COLOR: never
+  # Downloads: a connection that stalls for 5 min is dropped and retried
+  # (cargo, git, curl, apt); a slow one runs on. Steps that fetch have their
+  # own timeout-minutes; every job has one.
+  CARGO_NET_RETRY: 5
+  CARGO_HTTP_TIMEOUT: 300
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 300
 
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - timeout-minutes: 10
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
       - run: ./ci.sh
         env:
           CI_LANES: '^test-(core|ffi|mailbox|tls-front|core-dev-relay)$'
 
   wallet:
     runs-on: macos-15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - run: |
-          git clone -q --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+      - timeout-minutes: 10
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - timeout-minutes: 15
+        run: |
+          for i in 1 2 3; do
+            git clone -q --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter" && break
+            rm -rf "$RUNNER_TEMP/flutter"; [ "$i" = 3 ] && exit 1; sleep 15
+          done
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - run: ./ci.sh
         env:
@@ -44,25 +59,30 @@ jobs:
 
   differential:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - timeout-minutes: 10
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
       - run: ./ci.sh
         env:
           CI_LANES: '^diff-'
 
   model:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # ProVerif 2.05; the checksum is the one opam-repository records for it.
       # Only the Ubuntu archive is needed: the image's third-party apt
       # sources are dropped so their outages cannot fail the update.
-      - run: |
+      - timeout-minutes: 20
+        run: |
           grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ | xargs -r sudo rm -f
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ocaml-nox ocamlbuild ocaml-findlib
-          curl -sSfLo /tmp/pv.tgz https://proverif.inria.fr/proverif2.05.tar.gz
+          apt=(-o Acquire::Retries=5 -o Acquire::http::Timeout=300 -o Acquire::https::Timeout=300)
+          sudo apt-get "${apt[@]}" update -qq
+          sudo apt-get "${apt[@]}" install -y -qq ocaml-nox ocamlbuild ocaml-findlib
+          curl -sSfL --connect-timeout 30 --speed-limit 1 --speed-time 300 --retry 5 --retry-all-errors --retry-delay 10 -o /tmp/pv.tgz https://proverif.inria.fr/proverif2.05.tar.gz
           echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  /tmp/pv.tgz" | sha256sum -c
           tar -xzf /tmp/pv.tgz -C /tmp
           (cd /tmp/proverif2.05 && ./build -nointeract)
@@ -74,6 +94,7 @@ jobs:
   constant-time:
     # aarch64: the phones' architecture, and the NEON path ct/tool/run.sh allows.
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: ./ci.sh
@@ -82,10 +103,13 @@ jobs:
 
   supply-chain:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - run: cargo install --locked cargo-deny@0.22.1 cargo-audit@0.22.2 cargo-vet@0.10.3
+      - timeout-minutes: 10
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - timeout-minutes: 30
+        run: cargo install --locked cargo-deny@0.22.1 cargo-audit@0.22.2 cargo-vet@0.10.3
       - run: ./ci.sh
         env:
           CI_LANES: '^(deny|audit|vet)-'
@@ -95,8 +119,10 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$NIGHTLY" --profile minimal
-      - run: cargo "+$NIGHTLY" install --locked cargo-fuzz@0.13.2
+      - timeout-minutes: 10
+        run: rustup toolchain install "$NIGHTLY" --profile minimal
+      - timeout-minutes: 20
+        run: cargo "+$NIGHTLY" install --locked cargo-fuzz@0.13.2
       - run: ./ci.sh
         env:
           FUZZ_SECS: ${{ github.event_name == 'schedule' && '600' || github.event_name == 'workflow_dispatch' && '600' || '60' }}
@@ -108,8 +134,10 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - run: cargo install --locked cargo-mutants@27.1.0
+      - timeout-minutes: 10
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - timeout-minutes: 20
+        run: cargo install --locked cargo-mutants@27.1.0
       - run: ./ci.sh --mutants
         env:
           CI_LANES: '^mutants-'

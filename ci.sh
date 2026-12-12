@@ -12,6 +12,8 @@
 #   CI_LANES='^test-' ./ci.sh   only the lanes whose name matches the regex;
 #                      a regex matching no lane fails
 #   NIGHTLY=nightly-2026-11-25  toolchain for the fuzz lanes (default nightly)
+#   LANE_SECS=1800 ./ci.sh   time limit per lane; a lane past it is killed and
+#                      fails as TIMEOUT (lane_secs sets the longer ones)
 #
 # Each lane runs even when an earlier one failed; its output goes to
 # target/ci/<lane>.log and the tally names the log of each failure.
@@ -32,15 +34,86 @@ for a in "$@"; do
 done
 pass=(); fail=()
 
+lane_secs() { # the fuzz lanes build first; mutants-core alone takes ~25 min
+  case "$1" in
+    fuzz-*) echo $((FUZZ_SECS + 1800)) ;;
+    mutants-*) echo 7200 ;;
+    *) echo "$LANE_SECS" ;;
+  esac
+}
+
+# Every lane has a time limit: past it, the lane and everything it started are
+# killed and it fails as TIMEOUT. LANE_SECS (default 1800 s) unless lane_secs
+# names a longer one. cargo drops a download that stalls for 5 min and retries.
+LANE_SECS="${LANE_SECS:-1800}"
+export CARGO_NET_RETRY="${CARGO_NET_RETRY:-5}" CARGO_HTTP_TIMEOUT="${CARGO_HTTP_TIMEOUT:-300}"
+cur=""
+# tree PID: PID and every process under it, children first.
+tree() {
+  local c
+  for c in $(ps -A -o pid= -o ppid= | awk -v p="$1" '$2 == p {print $1}'); do tree "$c"; done
+  echo "$1"
+}
+# bounded SECS CMD...: past SECS, CMD and every process under it get TERM,
+# then KILL 10 s later, and the status is 124. The watchdog polls, so it ends
+# with the lane and leaves nothing behind. CMD is a program, not a shell
+# function: bash starts a background command with SIGINT and SIGQUIT
+# ignored, and perl puts them back before it runs CMD, so a lane's own
+# processes can still be stopped by them.
+bounded() {
+  local secs="$1"; shift
+  local fired; fired="$(mktemp)"; rm -f "$fired"
+  perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec {$ARGV[0]} @ARGV or die "cannot run $ARGV[0]: $!\n"' "$@" &
+  cur=$!
+  (
+    end=$((SECONDS + secs))
+    while kill -0 "$cur" 2>/dev/null; do
+      if [ "$SECONDS" -ge "$end" ]; then
+        : > "$fired"; pids="$(tree "$cur")"
+        kill -TERM $pids 2>/dev/null
+        for _ in $(seq 20); do kill -0 $pids 2>/dev/null || exit 0; sleep 0.5; done
+        kill -KILL $pids $(tree "$cur") 2>/dev/null; exit 0
+      fi
+      sleep 0.5
+    done
+  ) &
+  local dog=$!
+  wait "$cur"; local rc=$?
+  wait "$dog"
+  cur=""
+  if [ -e "$fired" ]; then rm -f "$fired"; return 124; fi
+  return "$rc"
+}
+# group_rest: every process under ci.sh, and every process of its process
+# group that has lost its parent (a lane's, once the lane's first process was
+# stopped). Other members of the group keep a living parent and are left alone.
+group_rest() {
+  local g
+  g="$(ps -o pgid= -p $$ | tr -d ' ')"
+  tree $$ | grep -vx "$$"
+  ps -A -o pid= -o ppid= -o pgid= | awk -v g="$g" '$3 == g && $2 == 1 {print $1}'
+}
+# On Ctrl-C or a TERM sent to ci.sh, every process the lane started is
+# stopped, wherever it now hangs in the process tree.
+trap 'kill -TERM $([ -n "$cur" ] && tree "$cur") $(group_rest) 2>/dev/null; exit 130' INT TERM
+
 lane() { # lane NAME CMD...
   local name="$1"; shift
   if [ -n "$CI_LANES" ] && ! [[ "$name" =~ $CI_LANES ]]; then return 0; fi
   printf '%-34s ' "$name"
-  local t0=$SECONDS
-  if ( "$@" ) > "$logs/$name.log" 2>&1; then
+  local t0=$SECONDS secs rc
+  secs="$(lane_secs "$name")"
+  bounded "$secs" "$@" > "$logs/$name.log" 2>&1; rc=$?
+  if [ "$rc" -eq 0 ]; then
     pass+=("$name"); echo "ok    $((SECONDS - t0))s"
   else
-    fail+=("$name"); echo "FAIL  $((SECONDS - t0))s  $logs/$name.log"
+    fail+=("$name")
+    if [ "$rc" -eq 124 ]; then
+      echo "lane killed: no result within ${secs}s" >> "$logs/$name.log"
+      echo "TIMEOUT $((SECONDS - t0))s  $logs/$name.log"
+    else
+      echo "FAIL  $((SECONDS - t0))s  $logs/$name.log"
+    fi
     [ -n "${GITHUB_ACTIONS:-}" ] && { echo "::group::$name.log"; cat "$logs/$name.log"; echo "::endgroup::"; }
   fi
   return 0
@@ -64,19 +137,19 @@ for c in core ffi mailbox tls-front ct; do
   lane "vet-$c" bash -c "cd $c && cargo vet --locked"
 done
 
-fuzz() { # fuzz DIR TARGET
-  mkdir -p "$1/corpus/$2"
-  local seeds=(); [ -d "$1/seeds/$2" ] && seeds=("$1/seeds/$2")
-  (cd "$1" && cargo "+$NIGHTLY" fuzz run -O "$2" "corpus/$2" "${seeds[@]#$1/}" -- -max_total_time="$FUZZ_SECS")
-}
+export NIGHTLY FUZZ_SECS
+# fuzz DIR TARGET, as a program: a lane runs a command, not a shell function.
+fuzz=(bash -c 'mkdir -p "$1/corpus/$2"
+  seeds=(); [ -d "$1/seeds/$2" ] && seeds=("seeds/$2")
+  cd "$1" && cargo "+$NIGHTLY" fuzz run -O "$2" "corpus/$2" "${seeds[@]}" -- -max_total_time="$FUZZ_SECS"' fuzz)
 # Every target in fuzz_targets/ runs; a new one cannot be left out.
 for f in core/fuzz/fuzz_targets/*.rs; do
   t="$(basename "$f" .rs)"
-  lane "fuzz-core-$t" fuzz core/fuzz "$t"
+  lane "fuzz-core-$t" "${fuzz[@]}" core/fuzz "$t"
 done
 for f in mailbox/fuzz/fuzz_targets/*.rs; do
   t="$(basename "$f" .rs)"
-  lane "fuzz-mailbox-$t" fuzz mailbox/fuzz "$t"
+  lane "fuzz-mailbox-$t" "${fuzz[@]}" mailbox/fuzz "$t"
 done
 
 if [ "$mutants" = 1 ]; then

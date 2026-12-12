@@ -140,9 +140,9 @@ mailbox_lane() {
   check "$v relay.key" "$(own /opt/zeconnect/var/mailbox/relay.key)" "600 zeconnect-mailbox zeconnect-mailbox"
   check "$v relay key length" "$(docker exec $c stat -c %s /opt/zeconnect/var/mailbox/relay.key)" 32
   check "$v install prints relay_key" "$(echo "$out" | grep -c '^relay_key=/opt/zeconnect/var/mailbox/relay.key ')" 1
-  check "$v POST without the relay key refused" "$(docker exec $c curl -s -o /dev/null -w '%{http_code}' --resolve mailbox.example.org:8443:127.0.0.1 -X POST -H 'Content-Type: message/ohttp-req' --data-binary x https://mailbox.example.org:8443/.well-known/ohttp-gateway)" 403
-  check "$v POST with the relay key reaches the gateway" "$(docker exec $c sh -c 'curl -s -o /dev/null -w "%{http_code}" --resolve mailbox.example.org:8443:127.0.0.1 -X POST -H "Content-Type: message/ohttp-req" -H "Zeconnect-Relay-Key: $(od -An -tx1 /opt/zeconnect/var/mailbox/relay.key | tr -d " \n")" --data-binary x https://mailbox.example.org:8443/.well-known/ohttp-gateway')" 400
-  check "$v key configuration still public" "$(docker exec $c curl -s -o /dev/null -w '%{http_code}' --resolve mailbox.example.org:8443:127.0.0.1 https://mailbox.example.org:8443/.well-known/ohttp-gateway)" 200
+  check "$v POST without the relay key refused" "$(docker exec $c curl -s --max-time 10 -o /dev/null -w '%{http_code}' --resolve mailbox.example.org:8443:127.0.0.1 -X POST -H 'Content-Type: message/ohttp-req' --data-binary x https://mailbox.example.org:8443/.well-known/ohttp-gateway)" 403
+  check "$v POST with the relay key reaches the gateway" "$(docker exec $c sh -c 'curl -s --max-time 10 -o /dev/null -w "%{http_code}" --resolve mailbox.example.org:8443:127.0.0.1 -X POST -H "Content-Type: message/ohttp-req" -H "Zeconnect-Relay-Key: $(od -An -tx1 /opt/zeconnect/var/mailbox/relay.key | tr -d " \n")" --data-binary x https://mailbox.example.org:8443/.well-known/ohttp-gateway')" 400
+  check "$v key configuration still public" "$(docker exec $c curl -s --max-time 10 -o /dev/null -w '%{http_code}' --resolve mailbox.example.org:8443:127.0.0.1 https://mailbox.example.org:8443/.well-known/ohttp-gateway)" 200
   check "$v old store file emptied" "$(docker exec $c stat -c %s /opt/zeconnect/var/mailbox/frames)" 32
   # File permissions alone, outside any unit's namespace: each user reads
   # its own secrets and no other unit's.

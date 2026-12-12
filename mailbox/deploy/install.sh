@@ -202,7 +202,7 @@ fi
 wait_code() {
   local want="$1" code=""; shift
   for _ in $(seq 1 15); do
-    code="$(curl -s -o /dev/null -w '%{http_code}' "$@")" || true
+    code="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "$@")" || true
     [ "$code" = "$want" ] && break
     sleep 1
   done
