@@ -56,7 +56,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # ProVerif 2.05; the checksum is the one opam-repository records for it.
+      # Only the Ubuntu archive is needed: the image's third-party apt
+      # sources are dropped so their outages cannot fail the update.
       - run: |
+          grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ | xargs -r sudo rm -f
           sudo apt-get update -qq
           sudo apt-get install -y -qq ocaml-nox ocamlbuild ocaml-findlib
           curl -sSfLo /tmp/pv.tgz https://proverif.inria.fr/proverif2.05.tar.gz
