@@ -656,3 +656,31 @@ fn debug_output_names_no_secret() {
     let hex: String = state.bytes[7..39].iter().map(|b| format!("{b}")).collect::<Vec<_>>().join(", ");
     assert!(!shown.contains(&hex), "SessionBytes Debug shows the root key");
 }
+
+/// `sent_request` answers across the boundary: true for a request the
+/// session sent, pending or answered; false for one sealed by a state that
+/// was not saved, and for one never sent (§3). A wallet and a request id of
+/// another length are refused.
+#[test]
+fn sent_request_tells_a_sent_request_from_one_never_sent() {
+    let (a, w, ..) = pair(false);
+    let saved = a.to_bytes().unwrap();
+    let pay = |s: &Session, b: u8| s.request_payment(vec![PaymentSpec { address: sapling(b), amount_zat: 1000, label: None }]).unwrap();
+    let unsaved = pay(&a, 1);
+    let rid = |s: &RequestSent| RequestId { request_id: s.request_id.clone() };
+    assert!(a.sent_request(rid(&unsaved)).unwrap(), "pending in the live state");
+    let restored = Session::from_bytes(saved).unwrap();
+    assert!(!restored.sent_request(rid(&unsaved)).unwrap(), "sealed from an unsaved state");
+    assert!(!restored.sent_request(RequestId { request_id: vec![0x5a; 16] }).unwrap(), "never sent");
+    let kept = pay(&restored, 2);
+    assert!(restored.sent_request(rid(&kept)).unwrap(), "pending");
+    let Event::PaymentRequest { request_id, .. } = w.receive(got(&kept.outgoing)).unwrap() else { panic!() };
+    let out = w
+        .send_result(PaymentResult { request_id, status: ResultStatus::Declined, txid: vec![0; 32], reason: String::new() })
+        .unwrap();
+    restored.receive(got(&out)).unwrap();
+    assert!(restored.info().unwrap().pending_requests.is_empty());
+    assert!(restored.sent_request(rid(&kept)).unwrap(), "answered and still known");
+    assert!(matches!(w.sent_request(rid(&kept)), Err(ConnectError::WrongDirection)));
+    assert!(matches!(restored.sent_request(RequestId { request_id: vec![0; 15] }), Err(ConnectError::Malformed { .. })));
+}

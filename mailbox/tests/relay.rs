@@ -690,4 +690,39 @@ fn the_relay_forwards_only_message_ohttp_req_and_never_its_parameters() {
         assert_eq!(post(Some(good)), 200, "{good:?}");
         assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap(), "message/ohttp-req", "{good:?}");
     }
+    // the body bound is one encapsulated request and one byte more: a body
+    // that long is forwarded, one byte longer is refused unread
+    let sized = |n: usize| {
+        agent.post(&relay).header("Content-Type", "message/ohttp-req").send(&vec![1u8; n][..]).unwrap().status().as_u16()
+    };
+    let bound = zeconnect::ohttp::ENC_REQUEST_LEN + 1;
+    assert_eq!(sized(bound), 200);
+    assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap(), "message/ohttp-req");
+    assert_eq!(sized(bound + 1), 400);
+    assert!(seen.try_recv().is_err(), "a body over the bound reached the gateway");
+}
+
+/// The relay key is accepted only as the exact lower-case hex of the key:
+/// one digit changed anywhere is refused, and so is a byte whose two digits
+/// are both changed by the same bits.
+#[test]
+fn a_relay_key_differing_in_one_digit_or_one_byte_is_refused() {
+    use zeconnect_mailbox::relay_key_matches;
+    let key: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(37) ^ 0x5c);
+    let hex: Vec<u8> = key.iter().flat_map(|b| format!("{b:02x}").into_bytes()).collect();
+    let as_str = |h: &[u8]| String::from_utf8(h.to_vec()).unwrap();
+    assert!(relay_key_matches(&key, Some(&as_str(&hex))), "the key itself");
+    // each digit in turn swapped for another hex digit
+    for i in 0..64 {
+        let mut h = hex.clone();
+        h[i] = if h[i] == b'0' { b'1' } else { b'0' };
+        assert!(!relay_key_matches(&key, Some(&as_str(&h))), "digit {i} changed");
+    }
+    // each byte's two digits changed by the same bits: '0'^'1' == '2'^'3'
+    for i in 0..32 {
+        let mut h = hex.clone();
+        h[2 * i] ^= 1;
+        h[2 * i + 1] ^= 1;
+        assert!(!relay_key_matches(&key, Some(&as_str(&h))), "byte {i} changed");
+    }
 }

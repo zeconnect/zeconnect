@@ -86,6 +86,13 @@ fn a_body_one_byte_over_the_bound_is_refused_and_one_at_it_is_read() {
     let mut msg = format!("POST {GATEWAY_PATH} HTTP/1.1\r\nHost: x\r\nContent-Type: message/ohttp-req\r\nContent-Length: {at}\r\n\r\n").into_bytes();
     msg.extend(vec![0u8; at]);
     assert!(raw(port, &msg).starts_with("HTTP/1.1 400"));
+    // the bound is one encapsulated request and one byte more: a body that
+    // long reaches the gateway, which answers its other Content-Type 415
+    // where a body refused unread is answered 400
+    let at = zeconnect::ohttp::ENC_REQUEST_LEN + 1;
+    let mut msg = format!("POST {GATEWAY_PATH} HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: {at}\r\n\r\n").into_bytes();
+    msg.extend(vec![0u8; at]);
+    assert!(raw(port, &msg).starts_with("HTTP/1.1 415"));
     // and an honest request still works
     let c = support::Client::new(&base);
     assert_eq!(c.call(Op::Put, &[9; 16], &vec![1u8; FRAME_LEN]).0, 201);

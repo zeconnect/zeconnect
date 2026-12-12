@@ -285,6 +285,7 @@ fn declared_payment_limit() {
     let uri1 = build_request(&specs[..1], Network::Test, max, false, true, 0).unwrap();
     assert!(check_request(&uri1, Network::Test, max, false, true, 0).is_ok());
     assert_eq!(check_request(&uri4, Network::Test, max, false, true, 2).err(), Some(Error::MultiRecipientUnsupported));
+    assert_eq!(build_request(&specs, Network::Test, max, false, true, 2).err(), Some(Error::MultiRecipientUnsupported));
     assert_eq!(check_count(5, 4), Err(Error::TooManyPayments { max: 4 }));
     assert_eq!(check_count(4, 4), Ok(()));
     assert_eq!(check_count(usize::MAX, 0), Ok(()));

@@ -4,8 +4,10 @@
 //! role, revoked, the u32 epoch, then the root; session.rs write_cur).
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use zeconnect::codec::Writer;
 use zeconnect::crypto::{Entropy, sha256};
 use zeconnect::handshake::{AppPairing, WalletPairing};
 use zeconnect::messages::{AppHello, CAP_MULTI_RECIPIENT, Network, WalletHello};
@@ -36,6 +38,9 @@ unsafe impl GlobalAlloc for Logging {
 #[global_allocator]
 static A: Logging = Logging;
 
+/// Serialises the tests of this binary: the log is shared.
+static SERIAL: Mutex<()> = Mutex::new(());
+
 /// Runs `f` with freed blocks logged; returns its value and whether any
 /// freed block held `secret` (read after `f`'s value is dropped by the caller).
 fn freed_during<T>(f: impl FnOnce() -> T) -> T {
@@ -65,6 +70,7 @@ impl Entropy for Seeded {
 
 #[test]
 fn saving_a_session_frees_no_copy_of_its_root_key() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let route = Route { relay: "https://relay.example".into(), ohttp_relay: "https://o.example/g".into(), keys_hash: [5; 32] };
     let now = 1_800_000_000;
     let (mut ra, mut rw) = (Seeded([1; 32], 0), Seeded([2; 32], 0));
@@ -91,4 +97,30 @@ fn saving_a_session_frees_no_copy_of_its_root_key() {
     freed_during(|| drop(paired.session.to_bytes().unwrap()));
     assert!(USED.load(Ordering::SeqCst) > 0, "to_bytes freed blocks, so the search had something to read");
     assert!(!log_holds(&root), "a freed block held the root key");
+}
+
+/// A string write reserves its length prefix and its bytes in one step, so
+/// the buffer grows only by copying and wiping: the write that crosses the
+/// capacity frees no copy of what the Writer held. Each case fills the
+/// 64-byte first allocation so that the prefix is the byte that crosses it.
+#[test]
+fn string_writes_free_no_copy_of_what_the_writer_held() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let secret = sha256(&[b"writer secret"]);
+    let a32 = "a".repeat(32);
+    type Write = fn(&mut Writer, &str);
+    let cases: [(&str, usize, &str, Write); 2] = [
+        ("str8", 32, &a32, |w, s| { w.str8(s, 0, 255).unwrap(); }),
+        ("str16", 62, "a", |w, s| { w.str16(s, 0, 64).unwrap(); }),
+    ];
+    for (name, held, s, write) in cases {
+        let mut w = Writer::default();
+        w.bytes(&secret).bytes(&vec![0u8; held - secret.len()]);
+        assert_eq!((w.0.len(), w.0.capacity()), (held, 64), "{name}: the first allocation");
+        freed_during(|| write(&mut w, s));
+        assert!(w.0.capacity() > 64, "{name}: the write grew the buffer");
+        assert!(USED.load(Ordering::SeqCst) > 0, "{name}: the growth freed a block");
+        assert!(!log_holds(&secret), "{name}: a freed block held what the Writer wrote before");
+        zeroize::Zeroize::zeroize(&mut w.0);
+    }
 }

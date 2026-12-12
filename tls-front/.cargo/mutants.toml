@@ -4,5 +4,5 @@
 exclude_re = [
     # READ_BUF only sets how many bytes each charge to a budget covers; any
     # size the compile-time assert accepts gives the same waits in total.
-    "src/main.rs:52:28: replace \\* with \\+",
+    "src/main.rs:61:28: replace \\* with \\+",
 ]

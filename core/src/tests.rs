@@ -1863,6 +1863,8 @@ fn txid_count_edges_in_query_and_answer() {
         let mut b = head(n);
         b.extend(std::iter::repeat_n(5u8, 32 * n as usize));
         assert_eq!(TxStatusQuery::decode(&b).err(), Some(Error::Malformed("txid count")), "query {n}");
+        // the count is refused before any txid is read
+        assert_eq!(TxStatusQuery::decode(&head(n)).err(), Some(Error::Malformed("txid count")), "query head {n}");
         assert_eq!(TxStatusAnswer::decode(&head(n)).err(), Some(Error::Malformed("txid count")), "answer {n}");
     }
 }
