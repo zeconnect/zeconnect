@@ -1,0 +1,41 @@
+/// Wallet side of zeconnect (docs/CONNECT.md) over the shared Rust core.
+library;
+
+export 'src/connector.dart';
+export 'src/ffi/zeconnect_ffi.dart'
+    show
+        AppHello,
+        BuildInfo,
+        CheckedPayment,
+        ConnectErrorException,
+        ConnectErrorExceptionAmount,
+        ConnectErrorExceptionBadKey,
+        ConnectErrorExceptionCommitMismatch,
+        ConnectErrorExceptionCrypto,
+        ConnectErrorExceptionExpired,
+        ConnectErrorExceptionLabel,
+        ConnectErrorExceptionMalformed,
+        ConnectErrorExceptionMultiRecipientUnsupported,
+        ConnectErrorExceptionNotShielded,
+        ConnectErrorExceptionOrchardNeedsNu63,
+        ConnectErrorExceptionQueriesUnsupported,
+        ConnectErrorExceptionRevoked,
+        ConnectErrorExceptionState,
+        ConnectErrorExceptionSwap,
+        ConnectErrorExceptionSwapsUnsupported,
+        ConnectErrorExceptionTooLarge,
+        ConnectErrorExceptionTooManyPayments,
+        ConnectErrorExceptionUnknownQuery,
+        ConnectErrorExceptionUnknownRequest,
+        ConnectErrorExceptionWrongDirection,
+        ConnectErrorExceptionWrongNetwork,
+        Network,
+        RequestState,
+        SwapPaymentSpec,
+        TxState,
+        buildInfo,
+        WalletHello;
+export 'src/handoff.dart';
+export 'src/mailbox.dart' show MailboxException;
+export 'src/native.dart';
+export 'src/state.dart' show IncomingRequest, IncomingSwapRequest, MemoryWalletStore, WalletStore, hexOf;

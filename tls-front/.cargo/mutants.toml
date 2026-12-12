@@ -1,0 +1,8 @@
+# cargo-mutants: mutants left out, each with the reason no test can tell it
+# from the original. A line-anchored entry stops matching when its line
+# moves, and the mutant is then tested again.
+exclude_re = [
+    # READ_BUF only sets how many bytes each charge to a budget covers; any
+    # size the compile-time assert accepts gives the same waits in total.
+    "src/main.rs:52:28: replace \\* with \\+",
+]

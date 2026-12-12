@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# Runs every lane locally and prints a tally; exits non-zero when any lane fails.
+#
+#   ./ci.sh            tests, differential, model, constant time (Valgrind in
+#                      Docker, ct/tool/run.sh), supply chain (deny, audit,
+#                      vet against each crate's supply-chain/), a short fuzz pass
+#   ./ci.sh --deploy   also mailbox/deploy/build.sh and test.sh (Docker, ~10 min)
+#   ./ci.sh --mutants  also cargo-mutants on core (~25 min), mailbox
+#                      (~2 min), tls-front (~1 min) and ffi (~2 min); fails on any surviving mutant not excluded,
+#                      with its reason, in <crate>/.cargo/mutants.toml
+#   FUZZ_SECS=300 ./ci.sh   longer fuzz pass per target (default 30)
+#   CI_LANES='^test-' ./ci.sh   only the lanes whose name matches the regex;
+#                      a regex matching no lane fails
+#   NIGHTLY=nightly-2026-11-25  toolchain for the fuzz lanes (default nightly)
+#   LANE_SECS=1800 ./ci.sh   time limit per lane; a lane past it is killed and
+#                      fails as TIMEOUT (lane_secs sets the longer ones)
+#   FUZZ_JOBS=4 ./ci.sh      fuzz lanes run at once (default 4; 1 runs them in turn)
+#
+# Each lane runs even when an earlier one failed; its output goes to
+# target/ci/<lane>.log and the tally names the log of each failure.
+set -u
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$root"
+logs="$root/target/ci"; rm -rf "$logs"; mkdir -p "$logs"
+FUZZ_SECS="${FUZZ_SECS:-30}"
+NIGHTLY="${NIGHTLY:-nightly}"
+CI_LANES="${CI_LANES:-}"
+deploy=0; mutants=0
+for a in "$@"; do
+  case "$a" in
+    --deploy) deploy=1 ;;
+    --mutants) mutants=1 ;;
+    *) echo "usage: ./ci.sh [--deploy] [--mutants]" >&2; exit 2 ;;
+  esac
+done
+pass=(); fail=()
+FUZZ_JOBS="${FUZZ_JOBS:-4}"
+[[ "$FUZZ_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "FUZZ_JOBS must be a positive integer" >&2; exit 2; }
+
+lane_secs() { # the fuzz lanes build first; mutants-core alone takes ~25 min
+  case "$1" in
+    fuzz-*) echo $((FUZZ_SECS + 1800)) ;;
+    mutants-*) echo 7200 ;;
+    *) echo "$LANE_SECS" ;;
+  esac
+}
+
+# Every lane has a time limit: past it, the lane and everything it started are
+# killed and it fails as TIMEOUT. LANE_SECS (default 1800 s) unless lane_secs
+# names a longer one. cargo drops a download that stalls for 5 min and retries.
+LANE_SECS="${LANE_SECS:-1800}"
+export CARGO_NET_RETRY="${CARGO_NET_RETRY:-5}" CARGO_HTTP_TIMEOUT="${CARGO_HTTP_TIMEOUT:-300}"
+cur=""
+# tree PID: PID and every process under it, children first.
+tree() {
+  local c
+  for c in $(ps -A -o pid= -o ppid= | awk -v p="$1" '$2 == p {print $1}'); do tree "$c"; done
+  echo "$1"
+}
+# bounded SECS CMD...: past SECS, CMD and every process under it get TERM,
+# then KILL 10 s later, and the status is 124. The watchdog polls, so it ends
+# with the lane and leaves nothing behind. CMD is a program, not a shell
+# function: bash starts a background command with SIGINT and SIGQUIT
+# ignored, and perl puts them back before it runs CMD, so a lane's own
+# processes can still be stopped by them.
+bounded() {
+  local secs="$1"; shift
+  local fired; fired="$(mktemp)"; rm -f "$fired"
+  perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec {$ARGV[0]} @ARGV or die "cannot run $ARGV[0]: $!\n"' "$@" &
+  cur=$!
+  (
+    end=$((SECONDS + secs))
+    while kill -0 "$cur" 2>/dev/null; do
+      if [ "$SECONDS" -ge "$end" ]; then
+        : > "$fired"; pids="$(tree "$cur")"
+        kill -TERM $pids 2>/dev/null
+        for _ in $(seq 20); do kill -0 $pids 2>/dev/null || exit 0; sleep 0.5; done
+        kill -KILL $pids $(tree "$cur") 2>/dev/null; exit 0
+      fi
+      sleep 0.5
+    done
+  ) &
+  local dog=$!
+  wait "$cur"; local rc=$?
+  wait "$dog"
+  cur=""
+  if [ -e "$fired" ]; then rm -f "$fired"; return 124; fi
+  return "$rc"
+}
+# group_rest: every process under ci.sh, and every process of its process
+# group that has lost its parent (a lane's, once the lane's first process was
+# stopped). Other members of the group keep a living parent and are left alone.
+group_rest() {
+  local g
+  g="$(ps -o pgid= -p $$ | tr -d ' ')"
+  tree $$ | grep -vx "$$"
+  ps -A -o pid= -o ppid= -o pgid= | awk -v g="$g" '$3 == g && $2 == 1 {print $1}'
+}
+# On Ctrl-C or a TERM sent to ci.sh, every process the lane started is
+# stopped, wherever it now hangs in the process tree.
+trap 'kill -TERM $([ -n "$cur" ] && tree "$cur") $(group_rest) 2>/dev/null; exit 130' INT TERM
+
+lane() { # lane NAME CMD...
+  local name="$1"; shift
+  if [ -n "$CI_LANES" ] && ! [[ "$name" =~ $CI_LANES ]]; then return 0; fi
+  printf '%-34s ' "$name"
+  local t0=$SECONDS secs rc
+  secs="$(lane_secs "$name")"
+  bounded "$secs" "$@" > "$logs/$name.log" 2>&1; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    pass+=("$name"); echo "ok    $((SECONDS - t0))s"
+  else
+    fail+=("$name")
+    if [ "$rc" -eq 124 ]; then
+      echo "lane killed: no result within ${secs}s" >> "$logs/$name.log"
+      echo "TIMEOUT $((SECONDS - t0))s  $logs/$name.log"
+    else
+      echo "FAIL  $((SECONDS - t0))s  $logs/$name.log"
+    fi
+    [ -n "${GITHUB_ACTIONS:-}" ] && { echo "::group::$name.log"; cat "$logs/$name.log"; echo "::endgroup::"; }
+  fi
+  return 0
+}
+
+for c in core ffi mailbox tls-front; do
+  lane "test-$c" bash -c "cd $c && cargo test --locked"
+done
+lane "test-core-dev-relay" bash -c "cd core && cargo test --locked --features dev-relay"
+# The wallet package's tests load ffi/target/debug/libzeconnect_ffi.dylib
+# (test/support.dart): macOS only. Its Dart binding (lib/src/ffi) is generated,
+# not tracked: build-native.sh package writes it and the host library.
+lane "test-wallet" bash -c "ffi/tools/build-native.sh package && \
+  (cd mailbox && cargo build --locked --bin zeconnect-mailbox --bin zeconnect-ohttp-relay) && cd dart/zeconnect_wallet && flutter test"
+lane "diff-rust-python" diff/run.sh 64
+lane "proverif-model" model/run.sh
+lane "constant-time-valgrind" ct/tool/run.sh
+for c in core ffi mailbox tls-front ct; do
+  lane "deny-$c" bash -c "cd $c && cargo deny --config ../deny.toml check"
+  lane "audit-$c" bash -c "cd $c && cargo audit -q"
+  lane "vet-$c" bash -c "cd $c && cargo vet --locked"
+done
+
+# plane NAME CMD...: lane, in the background, with at most FUZZ_JOBS running;
+# plane_wait waits for them all, then prints each one's line in the order
+# they were started and adds it to pass or fail.
+pdir="$(mktemp -d)"; started=()
+plane() {
+  local name="$1"
+  if [ -n "$CI_LANES" ] && ! [[ "$name" =~ $CI_LANES ]]; then return 0; fi
+  while [ "$(jobs -rp | wc -l)" -ge "$FUZZ_JOBS" ]; do sleep 1; done
+  started+=("$name")
+  ( pass=(); fail=(); lane "$@" > "$pdir/$name.line"
+    [ ${#pass[@]} -eq 1 ] && : > "$pdir/$name.ok" ) &
+}
+plane_wait() {
+  wait
+  local n
+  for n in ${started[@]+"${started[@]}"}; do
+    cat "$pdir/$n.line"
+    if [ -e "$pdir/$n.ok" ]; then pass+=("$n"); else fail+=("$n"); fi
+  done
+  started=(); rm -rf "$pdir"
+}
+
+export NIGHTLY FUZZ_SECS
+# fuzz DIR TARGET, as a program: a lane runs a command, not a shell function.
+fuzz=(bash -c 'mkdir -p "$1/corpus/$2"
+  seeds=(); [ -d "$1/seeds/$2" ] && seeds=("seeds/$2")
+  cd "$1" && cargo "+$NIGHTLY" fuzz run -O "$2" "corpus/$2" "${seeds[@]}" -- -max_total_time="$FUZZ_SECS"' fuzz)
+# Every target in fuzz_targets/ runs; a new one cannot be left out.
+for f in core/fuzz/fuzz_targets/*.rs; do
+  t="$(basename "$f" .rs)"
+  plane "fuzz-core-$t" "${fuzz[@]}" core/fuzz "$t"
+done
+for f in mailbox/fuzz/fuzz_targets/*.rs; do
+  t="$(basename "$f" .rs)"
+  plane "fuzz-mailbox-$t" "${fuzz[@]}" mailbox/fuzz "$t"
+done
+plane_wait
+
+if [ "$mutants" = 1 ]; then
+  lane "mutants-core" bash -c "cd core && cargo mutants -j 4 --timeout 120 -o '$logs/mutants'"
+  lane "mutants-mailbox" bash -c "cd mailbox && cargo mutants -j 4 --timeout 60 -o '$logs/mutants-mailbox'"
+  lane "mutants-tls-front" bash -c "cd tls-front && cargo mutants -j 4 --timeout 60 -o '$logs/mutants-tls-front'"
+  lane "mutants-ffi" bash -c "cd ffi && cargo mutants -j 4 --timeout 120 -o '$logs/mutants-ffi'"
+fi
+if [ "$deploy" = 1 ]; then
+  lane "deploy-build" mailbox/deploy/build.sh
+  lane "deploy-test" mailbox/deploy/test.sh
+fi
+
+echo "${#pass[@]} passed, ${#fail[@]} failed"
+if [ $(( ${#pass[@]} + ${#fail[@]} )) -eq 0 ]; then echo "no lane matches CI_LANES='$CI_LANES'"; exit 1; fi
+[ "$deploy" = 1 ] || echo "not run: deploy-build, deploy-test (./ci.sh --deploy)"
+[ "$mutants" = 1 ] || echo "not run: mutants-core, mutants-mailbox, mutants-tls-front, mutants-ffi (./ci.sh --mutants)"
+for f in ${fail[@]+"${fail[@]}"}; do echo "  FAIL $f: $logs/$f.log"; done
+[ "${#fail[@]}" -eq 0 ]

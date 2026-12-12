@@ -1,0 +1,61 @@
+# Installed by the zeconnect deploy kit (mailbox/deploy); uninstall.sh removes it.
+[Unit]
+Description=zeconnect mailbox and Oblivious HTTP gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=zeconnect-mailbox
+Group=zeconnect-mailbox
+# At most 1 000 000 frames, in a file sealed under the key in store.key (made
+# at first start, mode 0600): up to 4.2 GB of disk (SLOT_LEN 4160 bytes each),
+# grown as frames are held. Frames held at a restart or reboot are held again
+# until 14 days after their PUT; a store file under another key stops the start.
+# A POST is taken only with the key in relay.key (made at first start, mode
+# 0600), which the relay sends: install.sh relay copies it there.
+ExecStart=/opt/zeconnect/bin/zeconnect-mailbox 127.0.0.1:8787 --seed-file /opt/zeconnect/var/mailbox/gateway.seed --max-frames 1000000 --store-file /opt/zeconnect/var/mailbox/frames --store-key-file /opt/zeconnect/var/mailbox/store.key --relay-key-file /opt/zeconnect/var/mailbox/relay.key
+Restart=on-failure
+# Above the 1024 connections the server takes at once (mailbox/src/http.rs).
+LimitNOFILE=8192
+RestartSec=5
+UMask=0077
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=100
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/zeconnect/var/mailbox
+# Each unit runs as its own user and its secrets are that user's alone
+# (install.sh); its namespace also hides the secrets of the others.
+InaccessiblePaths=-/opt/zeconnect/cloudflare.token -/opt/zeconnect/var/lego -/opt/zeconnect/var/tls
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+# No capabilities, only the system calls an ordinary service makes, and no
+# view of other processes, the clock, the hostname or the kernel log.
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectProc=invisible
+# Only its own user and group exist in its user namespace.
+PrivateUsers=true
+# It listens on and is reached from the loopback interface only.
+IPAddressAllow=localhost
+IPAddressDeny=any
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target
