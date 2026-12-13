@@ -1244,4 +1244,32 @@ void main() {
     final cut5 = MemoryWalletStore()..bytes = Uint8List.fromList(utf8.encode(jsonEncode(shortHash)));
     expect(await connector(cut5).open(), isA<Refused<void>>());
   });
+
+  test('a request sent before the wallet confirms waits until confirm, and a restart mid-confirm restores nothing', () async {
+    final st = MemoryWalletStore();
+    final w = connector(st);
+    await w.open();
+    final app = AppDriver(server.route, () => now);
+    await w.pairFromOfferText(await app.offer());
+    expect(await app.acceptMsg1(), isTrue);
+    await w.poll();
+    expect(w.phase, WalletPhase.confirming);
+    // the app sends a request before the wallet confirms
+    await app.request([const PaymentSpec(address: orchardUa2, amountZat: 7, label: null)]);
+    for (var i = 0; i < 3; i++) {
+      await w.poll();
+    }
+    expect(w.requests, isEmpty, reason: 'request shown before confirm');
+    expect(st.bytes, isNull, reason: 'state persisted before confirm');
+    // restart mid-confirm: nothing restored, idle
+    final again = connector(st);
+    await again.open();
+    expect(again.phase, WalletPhase.idle);
+    expect(again.requests, isEmpty);
+    // confirmed on the original: the request arrives once
+    expect(await w.confirm(), isA<Done<void>>());
+    final r = await nextRequest(w);
+    expect(r.payments.single.amountZat, 7);
+    expect(w.requests.length, 1);
+  });
 }
