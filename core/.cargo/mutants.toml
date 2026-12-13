@@ -6,7 +6,7 @@ exclude_re = [
     # core/fuzz; the ffi crate never enables it.
     "fuzz_",
     # the length of the fuzz override's array type; the product passes None.
-    "src/handshake.rs:309:(47|59): replace \\+ with [-*] in WalletPairing::on_msg0_inner",
+    "src/handshake.rs:311:(47|59): replace \\+ with [-*] in WalletPairing::on_msg0_inner",
     # root_for_diff is compiled only under the `fuzzing` feature, for
     # examples/gen_session.
     "src/session.rs:405:9: replace Session::root_for_diff ",

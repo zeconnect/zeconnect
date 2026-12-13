@@ -181,11 +181,19 @@ for f in mailbox/fuzz/fuzz_targets/*.rs; do
 done
 plane_wait
 
+# mutate CRATE TIMEOUT OUT: cargo-mutants exits 3 when any mutant timed out,
+# ahead of 2 for a missed one (cargo-mutants 27.1.0 src/outcome.rs
+# exit_code), so the lane reads missed.txt: it passes on 0, or on 3 with no
+# missed mutant. A timed-out mutant made the tests hang and is listed.
+mutate=(bash -c 'cd "$1" && { cargo mutants -j 4 --timeout "$2" -o "$3"; rc=$?; }
+  m="$3/mutants.out"
+  [ -s "$m/timeout.txt" ] && { echo "timed out (tests hang under the mutant):"; cat "$m/timeout.txt"; }
+  [ "$rc" -eq 0 ] || { [ "$rc" -eq 3 ] && [ -f "$m/missed.txt" ] && [ ! -s "$m/missed.txt" ]; }' mutants)
 if [ "$mutants" = 1 ]; then
-  lane "mutants-core" bash -c "cd core && cargo mutants -j 4 --timeout 120 -o '$logs/mutants'"
-  lane "mutants-mailbox" bash -c "cd mailbox && cargo mutants -j 4 --timeout 60 -o '$logs/mutants-mailbox'"
-  lane "mutants-tls-front" bash -c "cd tls-front && cargo mutants -j 4 --timeout 60 -o '$logs/mutants-tls-front'"
-  lane "mutants-ffi" bash -c "cd ffi && cargo mutants -j 4 --timeout 120 -o '$logs/mutants-ffi'"
+  lane "mutants-core" "${mutate[@]}" core 120 "$logs/mutants"
+  lane "mutants-mailbox" "${mutate[@]}" mailbox 60 "$logs/mutants-mailbox"
+  lane "mutants-tls-front" "${mutate[@]}" tls-front 60 "$logs/mutants-tls-front"
+  lane "mutants-ffi" "${mutate[@]}" ffi 120 "$logs/mutants-ffi"
 fi
 if [ "$deploy" = 1 ]; then
   lane "deploy-build" mailbox/deploy/build.sh
