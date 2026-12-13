@@ -227,9 +227,11 @@ fn hellos() {
     assert!(WalletHello::decode(&b).unwrap().queries());
     *b.last_mut().unwrap() |= 0x10; // swaps
     assert!(WalletHello::decode(&b).unwrap().swaps());
-    *b.last_mut().unwrap() |= 0x20; // unknown capability bit
+    *b.last_mut().unwrap() |= 0x20; // handoffReturn
+    assert!(WalletHello::decode(&b).unwrap().handoff_return());
+    *b.last_mut().unwrap() |= 0x40; // unknown capability bit
     assert_eq!(WalletHello::decode(&b).err(), Some(Error::Malformed("caps")));
-    assert_eq!(WalletHello { caps: 0x20, ..w.clone() }.encode().err(), Some(Error::Malformed("caps")));
+    assert_eq!(WalletHello { caps: 0x40, ..w.clone() }.encode().err(), Some(Error::Malformed("caps")));
     assert_eq!(WalletHello { caps: 1 << 31, ..w.clone() }.encode().err(), Some(Error::Malformed("caps")));
     let mut b = w.encode().unwrap();
     let net_at = b.len() - 5;
@@ -243,14 +245,14 @@ fn hellos() {
         assert_eq!(WalletHello::decode(&b).err(), Some(Error::Malformed("network")));
     }
 
-    let a = AppHello { app_name: "Example App".into(), max_zat: MAX_MONEY_ZAT };
-    assert_eq!(AppHello::decode(&a.encode().unwrap()).unwrap(), a);
+    let a = AppHello { app_name: "Example App".into(), max_zat: MAX_MONEY_ZAT, return_link: None };
+    assert_eq!(AppHello::decode(&a.encode().unwrap(), false).unwrap(), a);
     assert!(AppHello { max_zat: MAX_MONEY_ZAT + 1, ..a.clone() }.encode().is_err());
     assert!(AppHello { max_zat: 0, ..a.clone() }.encode().is_err());
     let mut b = a.encode().unwrap();
     let n = b.len();
     b[n - 8..].copy_from_slice(&(MAX_MONEY_ZAT + 1).to_be_bytes());
-    assert!(AppHello::decode(&b).is_err());
+    assert!(AppHello::decode(&b, false).is_err());
 }
 
 #[test]

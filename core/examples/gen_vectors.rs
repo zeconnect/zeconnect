@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use zeconnect::crypto::{Entropy, sha256};
 use zeconnect::handshake::{AppPairing, WalletPairing};
 use zeconnect::messages::{
-    AppHello, CAP_MAX_PAYMENTS, CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_SWAPS, MAX_QUERY_TXIDS, Network, PaymentResult, RequestState, RequestStatusAnswer,
+    AppHello, CAP_MAX_PAYMENTS, CAP_MULTI_RECIPIENT, CAP_NU63, CAP_HANDOFF_RETURN, CAP_QUERIES, CAP_SWAPS, MAX_QUERY_TXIDS, Network, PaymentResult, RequestState, RequestStatusAnswer,
     ResultStatus, SwapPaymentRequest, SwapPaymentResult, TxState, TxStatus, TxStatusAnswer, WalletHello,
 };
 use zeconnect::payment::PaymentSpec;
@@ -57,11 +57,17 @@ fn case(i: u32) -> Value {
     let relays = ["https://relay.example", "https://mailbox.example.org", "https://r.example:8443"];
     let now = 1_800_000_000 + pick(0) * 1000;
     let ttl = 1 + pick(1) % 300;
-    let app_hello = AppHello { app_name: names[i as usize % 4].into(), max_zat: 1 + pick(2) * 10_000_000 };
+    // §2.2: the app asks for a return in even cases; the wallet declares
+    // bit 5 unless i % 3 == 1. Case 4 sends no return_link to a wallet
+    // without bit 5; 2 and 3 pair by code with a bit-5 wallet.
+    let return_links = ["https://splitz.example/zeconnect/return", "https://a.b-c.example/x/y.z_~"];
+    let return_link = i.is_multiple_of(2).then(|| return_links[(i as usize / 2) % 2].to_string());
+    let app_hello = AppHello { app_name: names[i as usize % 4].into(), max_zat: 1 + pick(2) * 10_000_000, return_link };
     // `queries` in three cases of four, so every request state is covered
     let caps = (pick(3) % 4) as u32 | if i % 4 != 3 { CAP_QUERIES } else { 0 };
     // `swaps` in cases 0, 1, 4, 5, …, so with and without `queries` (SWAP §2)
     let caps = caps | if i % 4 < 2 { CAP_SWAPS } else { 0 };
+    let caps = caps | if i % 3 != 1 { CAP_HANDOFF_RETURN } else { 0 };
     // a multi-recipient wallet is asked for 2 or 3 payments when max_zat
     // allows one zatoshi each; two of three such wallets declare a limit,
     // equal to the count or one above it (§6.1)
@@ -98,6 +104,8 @@ fn case(i: u32) -> Value {
     let app_draws2 = ra.take(&[64]);
     let pw = w.on_msg2(&m2.frame, now).unwrap();
     assert_eq!(pa.confirmation_code, pw.confirmation_code);
+    assert_eq!(pa.handoff_return, pw.handoff_return);
+    assert_eq!(pa.handoff_return.is_some(), app_hello.return_link.is_some() && wallet_hello.handoff_return());
     let (mut a, mut ws) = (pa.session, pw.session);
 
     // session: request, result, rekey offered by the app, accept, revoke.
@@ -204,7 +212,7 @@ fn case(i: u32) -> Value {
     json!({
         "inputs": {
             "now": now, "ttl": ttl, "relay": relay, "ohttp_relay": ohttp_relay, "keys_hash": h(&keys_hash),
-            "app_name": app_hello.app_name, "max_zat": app_hello.max_zat,
+            "app_name": app_hello.app_name, "max_zat": app_hello.max_zat, "return_link": app_hello.return_link,
             "wallet_name": wallet_hello.wallet_name, "network": net_u8, "caps": wallet_hello.caps,
             "max_payments": wallet_hello.max_payments,
             "psk": app_draws[0], "ska_seed": app_draws[1], "n_a": app_draws[2],
@@ -216,6 +224,7 @@ fn case(i: u32) -> Value {
             "id1": h(&m1.id), "frame1": h(&m1.frame),
             "id2": h(&m2.id), "frame2": h(&m2.frame),
             "code": pa.confirmation_code,
+            "handoff_return": pa.handoff_return,
         },
         "session": steps,
     })
@@ -425,6 +434,13 @@ fn main() {
     let n: u32 = std::env::args().nth(1).map(|s| s.parse().unwrap()).unwrap_or(16);
     let cases: Vec<Value> = (0..n).map(case).collect();
     if n >= 16 {
+        for (link, bit5) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert!(
+                cases.iter().any(|c| c["inputs"]["return_link"].is_string() == link
+                    && (c["inputs"]["caps"].as_u64().unwrap() & CAP_HANDOFF_RETURN as u64 != 0) == bit5),
+                "vectors must cover return_link {link} with bit 5 {bit5}"
+            );
+        }
         let nu63 = cases.iter().filter(|c| c["inputs"]["caps"].as_u64().unwrap() & CAP_NU63 as u64 != 0).count();
         assert!(nu63 > 0 && nu63 < cases.len(), "vectors must cover wallets with and without nu63");
         // every network, and regtest with an Orchard UA payee and a Sapling payee

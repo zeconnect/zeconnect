@@ -19,12 +19,14 @@ Primitives: ML-KEM-768 from kyber-py (FIPS 203), X25519 and ChaCha20-Poly1305
 from pyca/cryptography, SHA-256 / SHA3-256 / SHAKE256 / HMAC from hashlib.
 
 usage: python -I connect_ref.py <vectors.json> [<xwing-draft06.json>] [<txid-order.json>]
+       [<ua-revisions.json>] [<link-prefix.json>]
 """
 
 import base64
 import hashlib
 import hmac
 import json
+import re
 import struct
 import sys
 import urllib.parse
@@ -137,7 +139,8 @@ def offer_bytes(psk, commit, expiry, relay, ohttp_relay, keys_hash, app_name):  
 def wallet_hello(name, network, caps, max_payments):               # §6.1
     shown_text_rules(name)
     assert network in NETWORKS, "UnknownNetwork %d" % network
-    assert caps & ~(CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS) == 0, "UnknownCap"
+    assert caps & ~(CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS
+                    | CAP_HANDOFF_RETURN) == 0, "UnknownCap"
     declared = bool(caps & CAP_MAX_PAYMENTS)
     assert declared == (max_payments != 0), "MaxPaymentsField"
     if not declared:
@@ -145,14 +148,35 @@ def wallet_hello(name, network, caps, max_payments):               # §6.1
     assert caps & CAP_MULTI_RECIPIENT and 2 <= max_payments <= 0xFFFF, "MaxPaymentsRule"
     return str16(name) + bytes([network]) + u32(caps) + u16(max_payments)
 
-def app_hello(name, max_zat):
+LABEL = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)\Z")
+SEGMENT = re.compile(r"[A-Za-z0-9._~-]+\Z")
+
+def link_prefix_rules(link):                          # §2.1, §6.1 return_link
+    assert 11 <= len(link.encode()) <= 256, "return_link length"
+    assert link.startswith("https://"), "link_prefix scheme"
+    host, slash, path = link[len("https://"):].partition("/")
+    assert slash, "link_prefix path"
+    assert all(LABEL.match(l) for l in host.split(".")), "link_prefix host %r" % host
+    assert all(SEGMENT.match(g) for g in path.split("/")), "link_prefix path %r" % path
+
+def app_hello(name, max_zat, return_link=None):                    # §6.1
     shown_text_rules(name)
     assert 1 <= max_zat <= MAX_MONEY_ZAT, "Amount(max_zat)"
-    return str16(name) + u64(max_zat)
+    if return_link is None:
+        return str16(name) + u64(max_zat)
+    link_prefix_rules(return_link)
+    return str16(name) + u64(max_zat) + str16(return_link)
+
+def handoff_return(sas):                                           # §2.2
+    ret = H(b"zeconnect/v1/handoff-return", sas)
+    text = "zeconnect1r:" + base64.urlsafe_b64encode(ret).decode().rstrip("=")
+    assert len(text) == 55
+    return text
 
 # ---------------------------------------------------------------- addresses (§6.2)
 
 CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_MAX_PAYMENTS, CAP_SWAPS = 1 << 0, 1 << 1, 1 << 2, 1 << 3, 1 << 4
+CAP_HANDOFF_RETURN = 1 << 5
 BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32_CONST, BECH32M_CONST = 1, 0x2BC830A3
 
@@ -742,7 +766,10 @@ def check_case(c):
     ss2, ct2 = xwing_encaps(pk_e, b(i["eseed2"]))
     frame2 = a.seal(ct2)
     a.mix_key(ss2)
-    frame2 += a.seal(n_a + block(2912, app_hello(i["app_name"], i["max_zat"])))
+    # §6.1: A sends return_link only to a wallet that set bit 5
+    sent_link = i["return_link"] if i["caps"] & CAP_HANDOFF_RETURN else None
+    ah = app_hello(i["app_name"], i["max_zat"], sent_link)
+    frame2 += a.seal(n_a + block(2912, ah))
     assert len(frame2) == FRAME
     assert (id_hs(psk, 2).hex(), frame2.hex()) == (o["id2"], o["frame2"]), "message 2"
 
@@ -751,11 +778,12 @@ def check_case(c):
     w.mix_key(xwing_decaps(ct2, ske))
     pt2 = w.open(frame2[1136:])
     assert H(b"zeconnect/v1/sas-commit", pt2[:32]) == c_a, "CommitMismatch"
-    assert unblock(pt2[32:]) == app_hello(i["app_name"], i["max_zat"])
+    assert unblock(pt2[32:]) == ah
     root, code_key = a.split()
     assert w.split() == (root, code_key)
     sas = H(b"zeconnect/v1/sas", pk_a, pk_e, n_a, n_w)
     assert "%06d" % (struct.unpack(">I", sas[:4])[0] % 1000000) == o["code"], "code"
+    assert o["handoff_return"] == (handoff_return(sas) if sent_link else None), "handoff_return"
 
     # session
     e, ep, rekey_sk = 0, epoch(root), None
@@ -862,6 +890,18 @@ def check_case(c):
             e, ep, rekey_sk = e + 1, epoch(root), None
         prev_step = s
 
+def check_link_vectors(path):
+    """tests/vectors/link-prefix.json: each link gets its verdict."""
+    cases = json.load(open(path))["cases"]
+    for c in cases:
+        try:
+            link_prefix_rules(c["link"])
+            ok = True
+        except AssertionError:
+            ok = False
+        assert ok == c["valid"], "link_prefix %r (%s)" % (c["link"], c["why"])
+    return len(cases)
+
 def main():
     data = json.load(open(sys.argv[1]))
     if len(sys.argv) > 2:
@@ -872,6 +912,8 @@ def main():
         print("txid order vector: ok")
     if len(sys.argv) > 4:
         print("unified address vectors: %d ok" % check_ua_vectors(sys.argv[4]))
+    if len(sys.argv) > 5:
+        print("link_prefix vectors: %d ok" % check_link_vectors(sys.argv[5]))
     assert MAX_TXIDS == 90 and 16 + 2 + 90 * TX_ENTRY <= MAX_BODY < 16 + 2 + 91 * TX_ENTRY
     for n, c in enumerate(data["cases"]):
         check_case(c)

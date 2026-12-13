@@ -24,15 +24,20 @@ pub fn wh() -> WalletHello {
 }
 
 pub fn ah() -> AppHello {
-    AppHello { app_name: "a".into(), max_zat: 100_000_000 }
+    AppHello { app_name: "a".into(), max_zat: 100_000_000, return_link: None }
 }
 
 /// An app offer, its message 0 and the wallet that scanned it.
 pub fn offer(seed: u8) -> (AppPairing, zeconnect::Outgoing, WalletPairing, Seeded, Seeded) {
+    offer_with(seed, wh())
+}
+
+/// [`offer`] scanned by a wallet that sends `hello`.
+pub fn offer_with(seed: u8, hello: WalletHello) -> (AppPairing, zeconnect::Outgoing, WalletPairing, Seeded, Seeded) {
     let mut ra = Seeded([seed; 32], 0);
     let rw = Seeded([seed ^ 0xFF; 32], 0);
     let (app, m0) = AppPairing::new(&zeconnect::offer::Route { relay: "https://relay.example".into(), ohttp_relay: "https://ohttp.example".into(), keys_hash: [5; 32] }, ah(), NOW, 120, &mut ra).unwrap();
-    let w = WalletPairing::from_offer_text(&app.offer_text().unwrap(), NOW, wh()).unwrap();
+    let w = WalletPairing::from_offer_text(&app.offer_text().unwrap(), NOW, hello).unwrap();
     (app, m0, w, ra, rw)
 }
 

@@ -10,7 +10,8 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 n=${1:-64}
 (cd "$root/core" && cargo run -q --example gen_vectors -- "$n") > "$tmp/v.json"
 "$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/v.json" "$root/core/tests/vectors/xwing-draft06.json" \
-  "$root/core/tests/vectors/txid-order.json" "$root/core/tests/vectors/ua-revisions.json"
+  "$root/core/tests/vectors/txid-order.json" "$root/core/tests/vectors/ua-revisions.json" \
+  "$root/core/tests/vectors/link-prefix.json"
 "$venv/bin/python" -I "$root/diff/connect_ref.py" "$root/core/tests/vectors/connect-v1.json"
 # Oblivious HTTP (§3.1): Rust client and gateway against diff/ohttp_ref.py,
 # and the committed Python-made requests regenerate byte for byte.
@@ -189,7 +190,15 @@ step_control "max_payments of 1" "find(0x10, $has_limit); case()['inputs']['max_
 step_control "max_payments without multiRecipient" "find(0x10, $has_limit); case()['inputs']['caps'] &= ~1" MaxPaymentsRule
 step_control "max_payments cap with no field" "find(0x10, $has_limit); case()['inputs']['max_payments'] = 0" MaxPaymentsField
 step_control "max_payments field with no cap" "find(0x10, lambda s: case()['inputs']['max_payments'] == 0 and len(s['labels']) > 1); case()['inputs']['max_payments'] = 5" MaxPaymentsField
-step_control "unknown capability bit 5" "find(0x10); case()['inputs']['caps'] |= 32" UnknownCap
+step_control "unknown capability bit 6" "find(0x10); case()['inputs']['caps'] |= 64" UnknownCap
+# controls: §2.2 return and the return_link of §6.1
+handoff='lambda s: case()["outputs"]["handoff_return"]'
+step_control "altered handoff return" "find(0x10, $handoff); o = case()['outputs']; o['handoff_return'] = o['handoff_return'][:-1] + ('A' if o['handoff_return'][-1] != 'A' else 'B')" handoff_return
+step_control "handoff return with no return_link" "find(0x10, lambda s: case()['inputs']['caps'] & 32 and not case()['inputs']['return_link']); case()['outputs']['handoff_return'] = 'zeconnect1r:' + 'A' * 43" handoff_return
+step_control "return_link with an upper-case host" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://Splitz.example/r'" "link_prefix host"
+step_control "return_link with a port" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://splitz.example:443/r'" "link_prefix host"
+step_control "return_link with an empty segment" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://splitz.example/r//x'" "link_prefix path"
+step_control "return_link of 257 bytes" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://splitz.example/' + 'r' * 234" "return_link length"
 # controls: SWAP §2 swap payments
 step_control "swap request to a wallet without swaps" "find(0x16); case()['inputs']['caps'] &= ~16" SwapsUnsupported
 step_control "swap result answering a payment request" "s = find(0x17); s['request_id'] = next(x for x in case()['session'] if x['type'] == 0x10)['request_id']" ResultKind

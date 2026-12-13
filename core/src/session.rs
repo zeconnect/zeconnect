@@ -1110,7 +1110,7 @@ impl Session {
         let n = r.u16()? as usize;
         let wallet_hello = WalletHello::decode(r.take(n)?)?;
         let n = r.u16()? as usize;
-        let app_hello = AppHello::decode(r.take(n)?)?;
+        let app_hello = AppHello::decode(r.take(n)?, wallet_hello.handoff_return())?;
         let pending = read_ids(&mut r, SEEN_CAP)?;
         let mut seen = read_ids(&mut r, SEEN_CAP)?;
         if role == Role::App && version < 3 {

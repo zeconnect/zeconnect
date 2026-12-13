@@ -49,7 +49,7 @@ pub(crate) fn wh() -> WalletHello {
     WalletHello { wallet_name: "Example Wallet".into(), network: Network::Test, caps: CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES, max_payments: 0 }
 }
 pub(crate) fn ah() -> AppHello {
-    AppHello { app_name: "Example App".into(), max_zat: 100_000_000 }
+    AppHello { app_name: "Example App".into(), max_zat: 100_000_000, return_link: None }
 }
 
 pub(crate) fn pair(seed: u8) -> (Paired<WalletHello>, Paired<AppHello>) {
@@ -2363,7 +2363,7 @@ fn shown_peer_strings_are_held_to_rule_8() {
         let s = format!("A{bad}B");
         // original: encode refuses
         assert_eq!(WalletHello { wallet_name: s.clone(), ..wh() }.encode().map(|_| ()), refused, "{bad:?}");
-        assert_eq!(AppHello { app_name: s.clone(), max_zat: 1 }.encode().map(|_| ()), refused);
+        assert_eq!(AppHello { app_name: s.clone(), max_zat: 1, return_link: None }.encode().map(|_| ()), refused);
         assert_eq!(offer(&s).encode().map(|_| ()), refused);
         assert_eq!(not_built(&s).encode().map(|_| ()), refused);
         assert_eq!(swap_not_built(&s).encode().map(|_| ()), refused);
@@ -2373,8 +2373,8 @@ fn shown_peer_strings_are_held_to_rule_8() {
         // variant: the same string arriving from a peer that encodes freely
         let wb = swapped(&WalletHello { wallet_name: PLACE.into(), ..wh() }.encode().unwrap(), bad);
         assert_eq!(WalletHello::decode(&wb).map(|_| ()), refused);
-        let ab = swapped(&AppHello { app_name: PLACE.into(), max_zat: 1 }.encode().unwrap(), bad);
-        assert_eq!(AppHello::decode(&ab).map(|_| ()), refused);
+        let ab = swapped(&AppHello { app_name: PLACE.into(), max_zat: 1, return_link: None }.encode().unwrap(), bad);
+        assert_eq!(AppHello::decode(&ab, false).map(|_| ()), refused);
         let ob = swapped(&offer(PLACE).encode().unwrap(), bad);
         assert_eq!(Offer::decode(&ob).map(|_| ()), refused);
         let rb = swapped(&not_built(PLACE).encode().unwrap(), bad);
@@ -2444,4 +2444,162 @@ fn the_code_follows_each_nonce() {
         codes.insert(pa.confirmation_code);
     }
     assert!(codes.len() >= 7, "codes {codes:?}");
+}
+
+// ------------------------------------------------- §2.2 return, §6.1 return_link
+
+fn pair_with(app: AppHello, wallet: WalletHello, seed: u8) -> (Paired<WalletHello>, Paired<AppHello>) {
+    let mut ra = Seeded([seed; 32], 0);
+    let mut rw = Seeded([seed ^ 0xFF; 32], 0);
+    let (mut a, m0) = AppPairing::new(&route(), app, NOW, 120, &mut ra).unwrap();
+    let mut w = WalletPairing::from_offer_text(&a.offer_text().unwrap(), NOW, wallet).unwrap();
+    let m1 = w.on_msg0(&m0.frame, NOW, &mut rw).unwrap();
+    let (pa, m2) = a.on_msg1(&m1.frame, NOW, &mut ra).unwrap();
+    let pw = w.on_msg2(&m2.frame, NOW).unwrap();
+    (pa, pw)
+}
+
+const LINK: &str = "https://splitz.example/zeconnect/return";
+
+fn ah_link() -> AppHello {
+    AppHello { return_link: Some(LINK.into()), ..ah() }
+}
+fn wh_bit5() -> WalletHello {
+    WalletHello { caps: wh().caps | crate::messages::CAP_HANDOFF_RETURN, ..wh() }
+}
+
+#[test]
+fn link_prefix_vectors() {
+    let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/link-prefix.json")).unwrap();
+    let cases = v["cases"].as_array().unwrap();
+    assert!(cases.len() >= 28);
+    for c in cases {
+        let link = c["link"].as_str().unwrap();
+        let ok = crate::messages::check_link_prefix(link).is_ok();
+        assert_eq!(ok, c["valid"].as_bool().unwrap(), "{link:?}: {}", c["why"]);
+        // the same verdict through AppHello encode and a bit-5 decode
+        let a = AppHello { return_link: Some(link.into()), ..ah() };
+        assert_eq!(a.encode().is_ok(), ok, "encode {link:?}");
+        let mut b = ah().encode().unwrap();
+        b.extend_from_slice(&(link.len() as u16).to_be_bytes());
+        b.extend_from_slice(link.as_bytes());
+        assert_eq!(AppHello::decode(&b, true).is_ok(), ok, "decode {link:?}");
+    }
+}
+
+#[test]
+fn return_link_decodes_only_for_a_bit5_wallet() {
+    let with = ah_link().encode().unwrap();
+    let without = ah().encode().unwrap();
+    // original: a wallet without bit 5 refuses bytes after max_zat
+    assert_eq!(AppHello::decode(&with, false), Err(Error::Malformed("trailing bytes")));
+    // honest: a bit-5 wallet takes the link, and takes no link (QR pairing)
+    assert_eq!(AppHello::decode(&with, true).unwrap(), ah_link());
+    assert_eq!(AppHello::decode(&without, true).unwrap(), ah());
+    assert_eq!(AppHello::decode(&without, false).unwrap(), ah());
+    // variants: one stray byte, a link and then more, a zero-length link
+    let mut stray = without.clone();
+    stray.push(0);
+    assert!(AppHello::decode(&stray, true).is_err());
+    assert!(AppHello::decode(&stray, false).is_err());
+    let mut more = with.clone();
+    more.push(b'x');
+    assert_eq!(AppHello::decode(&more, true), Err(Error::Malformed("trailing bytes")));
+    let mut empty = without.clone();
+    empty.extend_from_slice(&[0, 0]);
+    assert_eq!(AppHello::decode(&empty, true), Err(Error::Malformed("string length")));
+    // a length prefix past the end
+    let mut short = with.clone();
+    short.pop();
+    assert_eq!(AppHello::decode(&short, true), Err(Error::Malformed("truncated")));
+}
+
+#[test]
+fn handoff_return_only_when_both_sides_take_part() {
+    // both: equal ret_text on each side, 55 characters, distinct from the code
+    let (pa, pw) = pair_with(ah_link(), wh_bit5(), 40);
+    let ret = pa.handoff_return.clone().unwrap();
+    assert_eq!(pw.handoff_return.as_deref(), Some(ret.as_str()));
+    assert_eq!(ret.len(), crate::handshake::RETURN_TEXT_LEN);
+    assert!(ret.starts_with("zeconnect1r:"));
+    assert_eq!(pw.peer_hello.return_link.as_deref(), Some(LINK));
+    assert_eq!(pa.session.app_hello().return_link.as_deref(), Some(LINK));
+    // another pairing gets another ret
+    let (pb, _) = pair_with(ah_link(), wh_bit5(), 41);
+    assert_ne!(pb.handoff_return.unwrap(), ret);
+    // A asked, W lacks bit 5: A sends no link (W would refuse it) and both fall back to the code
+    let (pa, pw) = pair_with(ah_link(), wh(), 42);
+    assert_eq!((pa.handoff_return, pw.handoff_return), (None, None));
+    assert_eq!(pw.peer_hello, ah());
+    assert_eq!(pa.session.app_hello().return_link, None);
+    assert_eq!(pa.confirmation_code, pw.confirmation_code);
+    // W has bit 5, A did not ask (QR pairing): the code, no return
+    let (pa, pw) = pair_with(ah(), wh_bit5(), 43);
+    assert_eq!((pa.handoff_return, pw.handoff_return), (None, None));
+    assert_eq!(pa.confirmation_code, pw.confirmation_code);
+}
+
+#[test]
+fn handoff_return_text_is_bound_to_sas() {
+    use crate::handshake::handoff_return_text;
+    let a = handoff_return_text(&[1; 32]);
+    let mut s = [1; 32];
+    s[31] ^= 1;
+    assert_ne!(a, handoff_return_text(&s));
+    assert_eq!(a.len(), 55);
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&a["zeconnect1r:".len()..]).unwrap();
+    assert_eq!(raw, sha256(&[b"zeconnect/v1/handoff-return", &[1u8; 32]]));
+}
+
+#[test]
+fn handoff_return_matches_only_the_exact_text() {
+    use crate::handshake::handoff_return_matches as m;
+    let (pa, _) = pair_with(ah_link(), wh_bit5(), 44);
+    let ret = pa.handoff_return.unwrap();
+    assert!(m(&ret, &ret.clone()));
+    let mut last = ret.clone();
+    let c = last.pop().unwrap();
+    assert!(!m(&ret, &last), "one character short");
+    assert!(!m(&ret, &format!("{last}{}", if c == 'A' { 'B' } else { 'A' })), "last character changed");
+    assert!(!m(&ret, &format!("{ret}A")), "one character long");
+    assert!(!m(&ret, ""));
+    assert!(!m(&ret, &ret.to_uppercase()));
+    let (other, _) = pair_with(ah_link(), wh_bit5(), 45);
+    assert!(!m(&ret, &other.handoff_return.unwrap()), "another session's return");
+}
+
+#[test]
+fn session_with_return_link_restores() {
+    let (pa, pw) = pair_with(ah_link(), wh_bit5(), 46);
+    for s in [&pa.session, &pw.session] {
+        let back = Session::from_bytes(&s.to_bytes().unwrap()).unwrap();
+        assert_eq!(back.app_hello().return_link.as_deref(), Some(LINK));
+        assert_eq!(back.to_bytes().unwrap(), s.to_bytes().unwrap());
+    }
+}
+
+#[test]
+fn handoff_return_link_is_the_link_and_fragment() {
+    use crate::handshake::{handoff_return_link as link, handoff_return_link_matches as m};
+    let (pa, _) = pair_with(ah_link(), wh_bit5(), 47);
+    let ret = pa.handoff_return.unwrap();
+    let url = link(LINK, &ret);
+    assert_eq!(url, format!("{LINK}#{ret}"));
+    // honest
+    assert!(m(LINK, &ret, &url));
+    // variants: another path, a query, a trailing slash, no '#', a changed
+    // or longer return, the bare return, empty
+    for bad in [
+        format!("https://splitz.example/zeconnect/other#{ret}"),
+        format!("{LINK}?x#{ret}"),
+        format!("{LINK}/#{ret}"),
+        format!("{LINK}{ret}"),
+        format!("{LINK}#{ret}x"),
+        format!("{LINK}#{}", &ret[..ret.len() - 1]),
+        ret.clone(),
+        String::new(),
+    ] {
+        assert!(!m(LINK, &ret, &bad), "{bad}");
+    }
 }

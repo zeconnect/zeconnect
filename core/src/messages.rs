@@ -12,7 +12,14 @@ pub const CAP_QUERIES: u32 = 1 << 2;
 pub const CAP_MAX_PAYMENTS: u32 = 1 << 3;
 /// Takes SwapPaymentRequests (SWAP §2).
 pub const CAP_SWAPS: u32 = 1 << 4;
-const CAPS_KNOWN: u32 = CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS;
+/// Takes the return of §2.2: an AppHello may carry `return_link`.
+pub const CAP_HANDOFF_RETURN: u32 = 1 << 5;
+const CAPS_KNOWN: u32 =
+    CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS | CAP_HANDOFF_RETURN;
+
+/// Bounds of `return_link` in bytes (§6.1).
+pub const RETURN_LINK_MIN: usize = 11;
+pub const RETURN_LINK_MAX: usize = 256;
 
 /// 21 000 000 ZEC in zatoshi.
 pub const MAX_MONEY_ZAT: u64 = 21_000_000 * 100_000_000;
@@ -68,6 +75,9 @@ impl WalletHello {
     pub fn swaps(&self) -> bool {
         self.caps & CAP_SWAPS != 0
     }
+    pub fn handoff_return(&self) -> bool {
+        self.caps & CAP_HANDOFF_RETURN != 0
+    }
     /// The declared limit on payments per request, or 0 for none.
     pub fn max_payments(&self) -> u16 {
         self.max_payments
@@ -117,6 +127,8 @@ impl WalletHello {
 pub struct AppHello {
     pub app_name: String,
     pub max_zat: u64,
+    /// The `link_prefix` W returns `ret_text` through (§2.2), or `None`.
+    pub return_link: Option<String>,
 }
 
 impl AppHello {
@@ -128,19 +140,61 @@ impl AppHello {
         crate::payment::check_shown_text(&self.app_name)?;
         w.str16(&self.app_name, 1, 64)?;
         w.u64(self.max_zat);
+        if let Some(link) = &self.return_link {
+            check_link_prefix(link)?;
+            w.str16(link, RETURN_LINK_MIN, RETURN_LINK_MAX)?;
+        }
         Ok(w.0)
     }
-    pub fn decode(b: &[u8]) -> Result<Self, Error> {
+    /// `handoff_return` is the receiving wallet's own bit 5: without it no
+    /// byte may follow `max_zat` (§6.1).
+    pub fn decode(b: &[u8], handoff_return: bool) -> Result<Self, Error> {
         let mut r = Reader::new(b);
         let app_name = r.str16(1, 64)?;
         crate::payment::check_shown_text(&app_name)?;
         let max_zat = r.u64()?;
+        let return_link = if handoff_return && !r.is_empty() {
+            let link = r.str16(RETURN_LINK_MIN, RETURN_LINK_MAX)?;
+            check_link_prefix(&link)?;
+            Some(link)
+        } else {
+            None
+        };
         r.finish()?;
         if max_zat == 0 || max_zat > MAX_MONEY_ZAT {
             return Err(Error::Amount("max_zat"));
         }
-        Ok(AppHello { app_name, max_zat })
+        Ok(AppHello { app_name, max_zat, return_link })
     }
+}
+
+/// `link_prefix` of §2.1: `"https://" host path`, host lower-case DNS
+/// labels without port or userinfo, path one or more `/segment`; as a
+/// `return_link` (§6.1) also the bounds `RETURN_LINK_MIN..=RETURN_LINK_MAX` bytes.
+pub fn check_link_prefix(s: &str) -> Result<(), Error> {
+    const BAD: Error = Error::Malformed("link_prefix");
+    if !(RETURN_LINK_MIN..=RETURN_LINK_MAX).contains(&s.len()) {
+        return Err(BAD);
+    }
+    let rest = s.strip_prefix("https://").ok_or(BAD)?;
+    let slash = rest.find('/').ok_or(BAD)?;
+    let (host, path) = rest.split_at(slash);
+    let label_ok = |l: &str| {
+        (1..=63).contains(&l.len())
+            && l.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    if !host.split('.').all(label_ok) {
+        return Err(BAD);
+    }
+    let seg_ok = |g: &str| {
+        !g.is_empty() && g.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_' | b'~'))
+    };
+    if !path[1..].split('/').all(seg_ok) {
+        return Err(BAD);
+    }
+    Ok(())
 }
 
 /// What became of a request (§6.3). Only `Broadcast` is a payment; only

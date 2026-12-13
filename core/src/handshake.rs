@@ -82,6 +82,43 @@ impl Transcript {
     }
 }
 
+/// The return of a pairing of §2.2: `"zeconnect1r:" || base64url(ret)`,
+/// `ret = H("zeconnect/v1/handoff-return" || sas)`.
+pub fn handoff_return_text(sas: &[u8; 32]) -> String {
+    use base64::Engine;
+    let ret = sha256(&[b"zeconnect/v1/handoff-return", sas]);
+    format!("{RETURN_TEXT_PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ret))
+}
+
+pub const RETURN_TEXT_PREFIX: &str = "zeconnect1r:";
+/// 12 prefix characters + 43 for 32 bytes in unpadded base64url.
+pub const RETURN_TEXT_LEN: usize = 55;
+const _: () = assert!(RETURN_TEXT_PREFIX.len() + (32usize * 8).div_ceil(6) == RETURN_TEXT_LEN);
+
+/// Whether `received` is the session's `ret_text` (§2.2), compared without
+/// an early exit.
+pub fn handoff_return_matches(expected: &str, received: &str) -> bool {
+    let (e, r) = (expected.as_bytes(), received.as_bytes());
+    if e.len() != r.len() {
+        return false;
+    }
+    e.iter().zip(r).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The link W opens on iOS (§2.2): `return_link || "#" || ret_text`.
+pub fn handoff_return_link(return_link: &str, ret_text: &str) -> String {
+    format!("{return_link}#{ret_text}")
+}
+
+/// Whether `url`, delivered to A through its link, is exactly
+/// `return_link || "#" || expected` (§2.2).
+pub fn handoff_return_link_matches(return_link: &str, expected: &str, url: &str) -> bool {
+    match url.strip_prefix(return_link).and_then(|r| r.strip_prefix('#')) {
+        Some(ret) => handoff_return_matches(expected, ret),
+        None => false,
+    }
+}
+
 /// Six-digit confirmation code (§4.4).
 pub fn confirmation_code(sas: &[u8; 32]) -> String {
     let v = u32::from_be_bytes(sas[..4].try_into().unwrap()) % 1_000_000;
@@ -102,6 +139,10 @@ pub struct Paired<H> {
     pub session: Session,
     pub peer_hello: H,
     pub confirmation_code: String,
+    /// `ret_text` when this is a pairing of §2.2 (A sent `return_link`):
+    /// A confirms on it in place of the code; W returns it only after the
+    /// person approves. `None` otherwise.
+    pub handoff_return: Option<String>,
 }
 
 // ---------------------------------------------------------------- app side
@@ -214,6 +255,12 @@ impl AppPairing {
         let (n_w, blk) = rest.split_at(NONCE_LEN);
         crypto::kem_check_public(pk_e)?;
         let wallet_hello = WalletHello::decode(unblock(blk)?)?;
+        // §6.1: no return_link to a wallet without bit 5; the pairing then
+        // falls back to the code of §4.4.
+        let mut app_hello = self.app_hello.clone();
+        if !wallet_hello.handoff_return() {
+            app_hello.return_link = None;
+        }
 
         let (ss2, ct2) = crypto::kem_encaps(pk_e, rng)?;
         let mut frame2 = t.seal(&ct2);
@@ -221,7 +268,7 @@ impl AppPairing {
         let mut pt2 = self.n_a.to_vec();
         match block2 {
             Some(b) => pt2.extend_from_slice(b),
-            None => pt2.extend_from_slice(&block(MSG2_BLOCK, &self.app_hello.encode()?)?),
+            None => pt2.extend_from_slice(&block(MSG2_BLOCK, &app_hello.encode()?)?),
         }
         frame2.extend_from_slice(&t.seal(&pt2));
         debug_assert_eq!(frame2.len(), FRAME_LEN);
@@ -230,9 +277,10 @@ impl AppPairing {
 
         self.sk_a = None; // consumed; KemSecret zeroizes on drop
         let id2 = handshake_id(&self.offer.psk, 2);
-        let session = Session::new(Role::App, root, code_key, wallet_hello.clone(), self.app_hello.clone());
+        let handoff_return = app_hello.return_link.as_ref().map(|_| handoff_return_text(&sas));
+        let session = Session::new(Role::App, root, code_key, wallet_hello.clone(), app_hello);
         Ok((
-            Paired { session, peer_hello: wallet_hello, confirmation_code: confirmation_code(&sas) },
+            Paired { session, peer_hello: wallet_hello, confirmation_code: confirmation_code(&sas), handoff_return },
             Outgoing { id: id2, frame: frame2 },
         ))
     }
@@ -377,11 +425,12 @@ impl WalletPairing {
         if nonce_commit(n_a) != *c_a {
             return Err(Error::CommitMismatch);
         }
-        let app_hello = AppHello::decode(unblock(blk)?)?;
+        let app_hello = AppHello::decode(unblock(blk)?, self.wallet_hello.handoff_return())?;
         let (root, code_key) = t.split();
         let sas = sas_of(pk_a, pk_e, n_a, n_w);
         self.state = WalletState::Done;
+        let handoff_return = app_hello.return_link.as_ref().map(|_| handoff_return_text(&sas));
         let session = Session::new(Role::Wallet, root, code_key, self.wallet_hello.clone(), app_hello.clone());
-        Ok(Paired { session, peer_hello: app_hello, confirmation_code: confirmation_code(&sas) })
+        Ok(Paired { session, peer_hello: app_hello, confirmation_code: confirmation_code(&sas), handoff_return })
     }
 }

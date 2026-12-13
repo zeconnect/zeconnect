@@ -1,0 +1,146 @@
+{
+ "version": 1,
+ "source": "docs/CONNECT.md §2.1 link_prefix, §6.1 return_link (11..=256)",
+ "cases": [
+  {
+   "link": "https://a/b",
+   "valid": true,
+   "why": "shortest: 11 bytes"
+  },
+  {
+   "link": "https://splitz.example/zeconnect/return",
+   "valid": true,
+   "why": "two segments"
+  },
+  {
+   "link": "https://a.b-c.example/x/y.z_~",
+   "valid": true,
+   "why": "every segment character class"
+  },
+  {
+   "link": "https://x.example/A-Z09",
+   "valid": true,
+   "why": "upper case in path"
+  },
+  {
+   "link": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example/r",
+   "valid": true,
+   "why": "63-character label"
+  },
+  {
+   "link": "https://splitz.example/rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+   "valid": true,
+   "why": "256 bytes"
+  },
+  {
+   "link": "https://splitz.example/rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+   "valid": false,
+   "why": "257 bytes"
+  },
+  {
+   "link": "https://a/",
+   "valid": false,
+   "why": "empty segment"
+  },
+  {
+   "link": "https://a",
+   "valid": false,
+   "why": "no path"
+  },
+  {
+   "link": "https:///r",
+   "valid": false,
+   "why": "empty host"
+  },
+  {
+   "link": "http://splitz.example/r",
+   "valid": false,
+   "why": "http"
+  },
+  {
+   "link": "HTTPS://splitz.example/r",
+   "valid": false,
+   "why": "upper-case scheme"
+  },
+  {
+   "link": "https://Splitz.example/r",
+   "valid": false,
+   "why": "upper-case host"
+  },
+  {
+   "link": "https://splitz.example:443/r",
+   "valid": false,
+   "why": "port"
+  },
+  {
+   "link": "https://u@splitz.example/r",
+   "valid": false,
+   "why": "userinfo"
+  },
+  {
+   "link": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example/r",
+   "valid": false,
+   "why": "64-character label"
+  },
+  {
+   "link": "https://-a.example/r",
+   "valid": false,
+   "why": "label starts with hyphen"
+  },
+  {
+   "link": "https://a-.example/r",
+   "valid": false,
+   "why": "label ends with hyphen"
+  },
+  {
+   "link": "https://a..example/r",
+   "valid": false,
+   "why": "empty label"
+  },
+  {
+   "link": "https://splitz.example./r",
+   "valid": false,
+   "why": "trailing dot"
+  },
+  {
+   "link": "https://splitz.example/r/",
+   "valid": false,
+   "why": "trailing slash"
+  },
+  {
+   "link": "https://splitz.example/r?x",
+   "valid": false,
+   "why": "query"
+  },
+  {
+   "link": "https://splitz.example/r#x",
+   "valid": false,
+   "why": "fragment"
+  },
+  {
+   "link": "https://splitz.example/r%41",
+   "valid": false,
+   "why": "percent-encoding"
+  },
+  {
+   "link": "https://splitz.example/r x",
+   "valid": false,
+   "why": "space"
+  },
+  {
+   "link": "https://splıtz.example/r",
+   "valid": false,
+   "why": "non-ASCII host"
+  },
+  {
+   "link": "https://splitz.example/é",
+   "valid": false,
+   "why": "non-ASCII path"
+  },
+  {
+   "link": "https://xn--bcher-kva.example/r",
+   "valid": true,
+   "why": "punycode label"
+  }
+ ]
+}

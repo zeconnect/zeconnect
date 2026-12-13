@@ -191,7 +191,8 @@ release.
 ```
 link = link_prefix || "#" || offer_text
 link_prefix = "https://" host path        declared by the wallet
-host = lower-case DNS name, no port, no userinfo
+host = label *( "." label )                no port, no userinfo
+label = 1*63( a-z / 0-9 / "-" ), not starting or ending with "-"
 path = 1*( "/" 1*( ALPHA / DIGIT / "-" / "." / "_" / "~" ) )
 ```
 
@@ -693,13 +694,14 @@ WalletHello: wallet_name str16 (1..=64)
 AppHello:    app_name    str16 (1..=64)
              max_zat     u64     upper bound A will ever request in one payment request,
                                  1..=2 100 000 000 000 000 (21 000 000 × 10^8)
-             return_link str16   optional: present only in a pairing of §2.2, link-prefix
-                                 form of §2.1
+             return_link str16   (11..=256) optional: present only in a pairing of §2.2,
+                                 a `link_prefix` of §2.1
 ```
 
-A MUST NOT send `return_link` to a W whose WalletHello lacks bit 5; a W
-without bit 5 refuses an AppHello with bytes after `max_zat`, a W with it
-refuses one whose bytes after `max_zat` are not exactly one `return_link`.
+A MUST NOT send `return_link` to a W whose WalletHello lacks bit 5. A W
+without bit 5 refuses an AppHello with bytes after `max_zat`; a W with it
+accepts nothing after `max_zat` (no §2.2 return) or exactly one
+`return_link` that is a `link_prefix`, and refuses anything else.
 
 **Network.** A receiver MUST refuse any other `network` value. Each network
 has its own address encodings (zcash_address 0.14.0 `src/constants.rs`,
@@ -1294,6 +1296,7 @@ In `core/tests/vectors/`:
 | `wycheproof-x25519.json`, `wycheproof-chacha20poly1305.json`, `wycheproof-hkdf-sha256.json` | edge cases of the primitives | C2SP Wycheproof |
 | `ua-revisions.json` | Unified Address revisions 0 and 2 and their outcomes under §6.1 | generated |
 | `txid-order.json` | txid byte order | `zcash_primitives` test data |
+| `link-prefix.json` | `link_prefix` and `return_link` strings and their verdicts under §2.1 and §6.1 | written from §2.1 |
 
 ## References
 

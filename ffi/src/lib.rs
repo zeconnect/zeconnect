@@ -147,11 +147,16 @@ pub struct WalletHello {
     /// Takes swap payment requests (`swaps`, SWAP §2): pays a debt owed in
     /// another asset through a swap provider of its own choosing.
     pub swaps: bool,
+    /// Takes the return of a same-device pairing without a code
+    /// (`handoffReturn`, §2.2).
+    pub handoff_return: bool,
 }
 
 impl From<WalletHello> for core::messages::WalletHello {
     fn from(h: WalletHello) -> Self {
-        use core::messages::{CAP_MAX_PAYMENTS, CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_SWAPS};
+        use core::messages::{
+            CAP_HANDOFF_RETURN, CAP_MAX_PAYMENTS, CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_SWAPS,
+        };
         let mut caps = 0;
         if h.multi_recipient {
             caps |= CAP_MULTI_RECIPIENT;
@@ -168,6 +173,9 @@ impl From<WalletHello> for core::messages::WalletHello {
         if h.swaps {
             caps |= CAP_SWAPS;
         }
+        if h.handoff_return {
+            caps |= CAP_HANDOFF_RETURN;
+        }
         Self { wallet_name: h.wallet_name, network: h.network.into(), caps, max_payments: h.max_payments }
     }
 }
@@ -182,6 +190,7 @@ impl From<&core::messages::WalletHello> for WalletHello {
             queries: h.queries(),
             max_payments: h.max_payments(),
             swaps: h.swaps(),
+            handoff_return: h.handoff_return(),
         }
     }
 }
@@ -192,17 +201,20 @@ pub struct AppHello {
     pub app_name: String,
     /// Largest total one request may ask for, in zatoshi.
     pub max_zat: u64,
+    /// The app's own link the wallet returns through in a same-device
+    /// pairing without a code (§2.2); `None` in every other pairing.
+    pub return_link: Option<String>,
 }
 
 impl From<AppHello> for core::messages::AppHello {
     fn from(h: AppHello) -> Self {
-        Self { app_name: h.app_name, max_zat: h.max_zat }
+        Self { app_name: h.app_name, max_zat: h.max_zat, return_link: h.return_link }
     }
 }
 
 impl From<&core::messages::AppHello> for AppHello {
     fn from(h: &core::messages::AppHello) -> Self {
-        Self { app_name: h.app_name.clone(), max_zat: h.max_zat }
+        Self { app_name: h.app_name.clone(), max_zat: h.max_zat, return_link: h.return_link.clone() }
     }
 }
 
@@ -686,8 +698,12 @@ pub enum Role {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AppPaired {
     pub wallet: WalletHello,
-    /// Shown on both screens; the person confirms they match.
+    /// Shown on both screens; the person confirms they match. Not shown
+    /// when `handoff` is set.
     pub confirmation_code: String,
+    /// A pairing of §2.2: show no code, confirm only through
+    /// `confirm_handoff_link` or `confirm_handoff_extra`.
+    pub handoff: bool,
     /// Message 2, to PUT.
     pub msg2: Outgoing,
 }
@@ -697,7 +713,20 @@ pub struct AppPaired {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct WalletPaired {
     pub app: AppHello,
+    /// Not shown when `handoff` is set.
     pub confirmation_code: String,
+    /// A pairing of §2.2: ask the person to approve `app.return_link`'s
+    /// app, then `approve_handoff`.
+    pub handoff: bool,
+}
+
+/// What a wallet returns to the app after the person approves (§2.2).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HandoffReturn {
+    /// iOS: open this as a Universal Link only.
+    pub link: String,
+    /// Android: the extra `zeconnect.extra.RETURN` of the explicit intent.
+    pub ret_text: String,
 }
 
 // Bytes cross only inside records, in both directions: uniffi-bindgen-dart
@@ -818,6 +847,8 @@ pub struct AppPairing {
     inner: Mutex<core::handshake::AppPairing>,
     msg0: Outgoing,
     session: Mutex<Option<Arc<Session>>>,
+    /// (return_link, ret_text) of a pairing of §2.2, once on_msg1 succeeds.
+    handoff: Mutex<Option<(String, String)>>,
 }
 
 fn paired_session(slot: &Mutex<Option<Arc<Session>>>) -> Result<Arc<Session>> {
@@ -832,7 +863,7 @@ impl AppPairing {
         let route = route.try_into()?;
         let (p, out) =
             core::handshake::AppPairing::new(&route, app.into(), now, ttl_secs, &mut OsEntropy)?;
-        Ok(Arc::new(Self { inner: Mutex::new(p), msg0: out.into(), session: Mutex::new(None) }))
+        Ok(Arc::new(Self { inner: Mutex::new(p), msg0: out.into(), session: Mutex::new(None), handoff: Mutex::new(None) }))
     }
 
     /// Message 0, to PUT before the offer is shown.
@@ -851,12 +882,34 @@ impl AppPairing {
         let mut p = lock(&self.inner)?;
         from_mailbox(&fetched, p.msg1_id())?;
         let (paired, msg2) = p.on_msg1(&fetched.frame, now, &mut OsEntropy)?;
+        let link = paired.session.app_hello().return_link.clone();
+        let handoff = link.zip(paired.handoff_return);
+        *lock(&self.handoff)? = handoff.clone();
         *lock(&self.session)? = Some(Arc::new(Session::wrap(paired.session)));
         Ok(AppPaired {
             wallet: (&paired.peer_hello).into(),
             confirmation_code: paired.confirmation_code,
+            handoff: handoff.is_some(),
             msg2: msg2.into(),
         })
+    }
+
+    /// iOS (§2.2): whether `url`, opened in the app through its link, is
+    /// this pairing's return. False means the wallet approved another
+    /// session; the app does not confirm. Refused when the pairing is not
+    /// one of §2.2.
+    pub fn confirm_handoff_link(&self, url: String) -> Result<bool> {
+        let h = lock(&self.handoff)?;
+        let (link, ret) = h.as_ref().ok_or(ConnectError::State { detail: "not a handoff pairing".into() })?;
+        Ok(core::handshake::handoff_return_link_matches(link, ret, &url))
+    }
+
+    /// Android (§2.2): whether the extra `zeconnect.extra.RETURN` is this
+    /// pairing's return.
+    pub fn confirm_handoff_extra(&self, ret_text: String) -> Result<bool> {
+        let h = lock(&self.handoff)?;
+        let (_, ret) = h.as_ref().ok_or(ConnectError::State { detail: "not a handoff pairing".into() })?;
+        Ok(core::handshake::handoff_return_matches(ret, &ret_text))
     }
 
     /// The session, once `on_msg1` has succeeded.
@@ -871,6 +924,8 @@ impl AppPairing {
 pub struct WalletPairing {
     inner: Mutex<core::handshake::WalletPairing>,
     session: Mutex<Option<Arc<Session>>>,
+    /// (return_link, ret_text) of a pairing of §2.2, once on_msg2 succeeds.
+    handoff: Mutex<Option<(String, String)>>,
 }
 
 #[uniffi::export]
@@ -879,7 +934,7 @@ impl WalletPairing {
     #[uniffi::constructor]
     pub fn from_offer_text(text: String, now: u64, wallet: WalletHello) -> Result<Arc<Self>> {
         let p = core::handshake::WalletPairing::from_offer_text(&text, now, wallet.into())?;
-        Ok(Arc::new(Self { inner: Mutex::new(p), session: Mutex::new(None) }))
+        Ok(Arc::new(Self { inner: Mutex::new(p), session: Mutex::new(None), handoff: Mutex::new(None) }))
     }
 
     pub fn offer(&self) -> Result<ScannedOffer> {
@@ -906,8 +961,22 @@ impl WalletPairing {
         let mut p = lock(&self.inner)?;
         from_mailbox(&fetched, p.msg2_id())?;
         let paired = p.on_msg2(&fetched.frame, now)?;
+        let handoff = paired.peer_hello.return_link.clone().zip(paired.handoff_return);
+        *lock(&self.handoff)? = handoff.clone();
         *lock(&self.session)? = Some(Arc::new(Session::wrap(paired.session)));
-        Ok(WalletPaired { app: (&paired.peer_hello).into(), confirmation_code: paired.confirmation_code })
+        Ok(WalletPaired {
+            app: (&paired.peer_hello).into(),
+            confirmation_code: paired.confirmation_code,
+            handoff: handoff.is_some(),
+        })
+    }
+
+    /// The return of §2.2, called only after the person approves the app.
+    /// Refused when the pairing is not one of §2.2.
+    pub fn approve_handoff(&self) -> Result<HandoffReturn> {
+        let h = lock(&self.handoff)?;
+        let (link, ret) = h.as_ref().ok_or(ConnectError::State { detail: "not a handoff pairing".into() })?;
+        Ok(HandoffReturn { link: core::handshake::handoff_return_link(link, ret), ret_text: ret.clone() })
     }
 
     /// The session, once `on_msg2` has succeeded.

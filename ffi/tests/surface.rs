@@ -30,7 +30,7 @@ fn wallet(multi: bool) -> WalletHello {
     wallet_caps(multi, true)
 }
 fn wallet_caps(multi: bool, nu63: bool) -> WalletHello {
-    WalletHello { wallet_name: "Test Wallet".into(), network: Network::Test, multi_recipient: multi, nu63, queries: true, max_payments: 0, swaps: false }
+    WalletHello { wallet_name: "Test Wallet".into(), network: Network::Test, multi_recipient: multi, nu63, queries: true, max_payments: 0, swaps: false, handoff_return: false }
 }
 fn orchard_sapling_ua(b: u8) -> String {
     let items = vec![Uitem::Data(Receiver::Orchard([b; 43])), Uitem::Data(Receiver::Sapling([b; 43]))];
@@ -41,7 +41,7 @@ fn route() -> MailboxRoute {
 }
 
 fn app() -> AppHello {
-    AppHello { app_name: "Example App".into(), max_zat: 1_000_000_000 }
+    AppHello { app_name: "Example App".into(), max_zat: 1_000_000_000, return_link: None }
 }
 
 /// Pairs over an in-memory mailbox; returns (app session, wallet session).
@@ -276,7 +276,7 @@ fn bad_inputs_refused_not_panicking() {
     assert!(matches!(AppPairing::new(route(), app(), NOW, 0), Err(ConnectError::State { .. })));
     assert!(matches!(AppPairing::new(route(), app(), NOW, 301), Err(ConnectError::State { .. })));
     assert!(AppPairing::new(route(), app(), NOW, 300).is_ok());
-    let zero = AppHello { app_name: "x".into(), max_zat: 0 };
+    let zero = AppHello { app_name: "x".into(), max_zat: 0, return_link: None };
     assert!(matches!(AppPairing::new(route(), zero, NOW, 60), Err(ConnectError::Amount { .. })));
     assert!(WalletPairing::from_offer_text("zeconnect1:garbage".into(), NOW, wallet(false)).is_err());
     let (_, w, ..) = pair(false);
@@ -683,4 +683,78 @@ fn sent_request_tells_a_sent_request_from_one_never_sent() {
     assert!(restored.sent_request(rid(&kept)).unwrap(), "answered and still known");
     assert!(matches!(w.sent_request(rid(&kept)), Err(ConnectError::WrongDirection)));
     assert!(matches!(restored.sent_request(RequestId { request_id: vec![0; 15] }), Err(ConnectError::Malformed { .. })));
+}
+
+// ------------------------------------------------------------ §2.2 handoff
+
+const RETURN: &str = "https://splitz.example/zeconnect/return";
+
+/// Pairs with the app asking for a return; returns both pairings and their results.
+fn handoff_pair(bit5: bool, link: Option<&str>) -> (std::sync::Arc<AppPairing>, AppPaired, std::sync::Arc<WalletPairing>, WalletPaired) {
+    let hello = WalletHello { handoff_return: bit5, ..wallet(true) };
+    let ah = AppHello { return_link: link.map(String::from), ..app() };
+    let a = AppPairing::new(route(), ah, NOW, 120).unwrap();
+    let w = WalletPairing::from_offer_text(a.offer().unwrap().text, NOW, hello).unwrap();
+    let m1 = w.on_msg0(got(&a.msg0()), NOW).unwrap();
+    let ap = a.on_msg1(got(&m1), NOW).unwrap();
+    let wp = w.on_msg2(got(&ap.msg2), NOW).unwrap();
+    (a, ap, w, wp)
+}
+
+#[test]
+fn handoff_confirms_on_the_wallets_return() {
+    let (a, ap, w, wp) = handoff_pair(true, Some(RETURN));
+    assert!(ap.handoff && wp.handoff && ap.wallet.handoff_return);
+    assert_eq!(wp.app.return_link.as_deref(), Some(RETURN));
+    let ret = w.approve_handoff().unwrap();
+    assert_eq!(ret.link, format!("{RETURN}#{}", ret.ret_text));
+    assert_eq!(ret.ret_text.len(), 55);
+    // honest: both the iOS link and the Android extra confirm
+    assert!(a.confirm_handoff_link(ret.link.clone()).unwrap());
+    assert!(a.confirm_handoff_extra(ret.ret_text.clone()).unwrap());
+    // variants refused: another path, a query, the bare text as a link,
+    // the link as an extra, one character changed, empty
+    for bad in [
+        format!("https://splitz.example/zeconnect/other#{}", ret.ret_text),
+        format!("{RETURN}?x#{}", ret.ret_text),
+        format!("{RETURN}/#{}", ret.ret_text),
+        format!("{RETURN}#{}x", ret.ret_text),
+        ret.ret_text.clone(),
+        String::new(),
+    ] {
+        assert!(!a.confirm_handoff_link(bad.clone()).unwrap(), "{bad}");
+    }
+    assert!(!a.confirm_handoff_extra(ret.link.clone()).unwrap());
+    let mut changed = ret.ret_text.clone();
+    let c = changed.pop().unwrap();
+    changed.push(if c == 'A' { 'B' } else { 'A' });
+    assert!(!a.confirm_handoff_extra(changed).unwrap());
+    // another session's return is refused
+    let (_, _, w2, _) = handoff_pair(true, Some(RETURN));
+    let other = w2.approve_handoff().unwrap();
+    assert!(!a.confirm_handoff_link(other.link).unwrap());
+    assert!(!a.confirm_handoff_extra(other.ret_text).unwrap());
+}
+
+#[test]
+fn handoff_falls_back_to_the_code_without_both_sides() {
+    for (bit5, link) in [(false, Some(RETURN)), (true, None), (false, None)] {
+        let (a, ap, w, wp) = handoff_pair(bit5, link);
+        assert!(!ap.handoff && !wp.handoff, "bit5 {bit5} link {link:?}");
+        assert_eq!(ap.confirmation_code, wp.confirmation_code);
+        assert_eq!(wp.app.return_link, None);
+        assert!(matches!(w.approve_handoff(), Err(ConnectError::State { .. })));
+        assert!(matches!(a.confirm_handoff_link(RETURN.into()), Err(ConnectError::State { .. })));
+        assert!(matches!(a.confirm_handoff_extra(String::new()), Err(ConnectError::State { .. })));
+    }
+}
+
+#[test]
+fn handoff_methods_refuse_before_pairing_completes() {
+    let a = AppPairing::new(route(), AppHello { return_link: Some(RETURN.into()), ..app() }, NOW, 120).unwrap();
+    assert!(matches!(a.confirm_handoff_extra(String::new()), Err(ConnectError::State { .. })));
+    let w = WalletPairing::from_offer_text(a.offer().unwrap().text, NOW, WalletHello { handoff_return: true, ..wallet(true) }).unwrap();
+    assert!(matches!(w.approve_handoff(), Err(ConnectError::State { .. })));
+    // an invalid return_link is refused when the pairing is made
+    assert!(AppPairing::new(route(), AppHello { return_link: Some("https://Splitz.example/r".into()), ..app() }, NOW, 120).is_err());
 }

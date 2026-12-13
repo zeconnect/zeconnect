@@ -17,6 +17,7 @@ fn hello() -> f::WalletHello {
         queries: true,
         max_payments: 0,
         swaps: true,
+        handoff_return: true,
     }
 }
 
@@ -44,7 +45,7 @@ fuzz_target!(|data: &[u8]| {
         }
         4 | 5 => {
             // a paired session given fetched frames and wallet-host records
-            let app = f::AppPairing::new(f::MailboxRoute { relay: "https://relay.example".into(), ohttp_relay: "https://ohttp.example".into(), keys_hash: vec![5; 32] }, f::AppHello { app_name: "a".into(), max_zat: 100_000_000 }, NOW, 120).unwrap();
+            let app = f::AppPairing::new(f::MailboxRoute { relay: "https://relay.example".into(), ohttp_relay: "https://ohttp.example".into(), keys_hash: vec![5; 32] }, f::AppHello { app_name: "a".into(), max_zat: 100_000_000, return_link: None }, NOW, 120).unwrap();
             let w = f::WalletPairing::from_offer_text(app.offer().unwrap().text, NOW, hello()).unwrap();
             let id_len = inp.u8().unwrap_or(16) as usize % 40;
             let id = inp.take(id_len).to_vec();

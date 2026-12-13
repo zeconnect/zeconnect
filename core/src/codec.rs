@@ -114,6 +114,9 @@ impl<'a> Reader<'a> {
         let b = self.take(n)?;
         String::from_utf8(b.to_vec()).map_err(|_| Error::Malformed("utf-8"))
     }
+    pub fn is_empty(&self) -> bool {
+        self.pos == self.buf.len()
+    }
     pub fn finish(self) -> Result<(), Error> {
         if self.pos == self.buf.len() {
             Ok(())

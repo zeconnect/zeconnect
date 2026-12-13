@@ -81,7 +81,7 @@ fn run(i: u32) -> Value {
         ohttp_relay: "https://ohttp.example".into(),
         keys_hash: [9; 32],
     };
-    let ah = AppHello { app_name: "Example App".into(), max_zat: 21_000_000 * 100_000_000 };
+    let ah = AppHello { app_name: "Example App".into(), max_zat: 21_000_000 * 100_000_000, return_link: None };
     let wh = WalletHello { wallet_name: "Example Wallet".into(), network: Network::Test, caps: 0, max_payments: 0 };
     let mut ra = Rec { seed: sha256(&[&seed, b"app"]), ctr: 0, draws: vec![] };
     let mut rw = Rec { seed: sha256(&[&seed, b"wallet"]), ctr: 0, draws: vec![] };

@@ -74,7 +74,7 @@ fn saving_a_session_frees_no_copy_of_its_root_key() {
     let route = Route { relay: "https://relay.example".into(), ohttp_relay: "https://o.example/g".into(), keys_hash: [5; 32] };
     let now = 1_800_000_000;
     let (mut ra, mut rw) = (Seeded([1; 32], 0), Seeded([2; 32], 0));
-    let (mut app, m0) = AppPairing::new(&route, AppHello { app_name: "A".into(), max_zat: 100_000_000 }, now, 120, &mut ra).unwrap();
+    let (mut app, m0) = AppPairing::new(&route, AppHello { app_name: "A".into(), max_zat: 100_000_000, return_link: None }, now, 120, &mut ra).unwrap();
     let wh = WalletHello { wallet_name: "W".into(), network: Network::Test, caps: CAP_MULTI_RECIPIENT, max_payments: 0 };
     let mut w = WalletPairing::from_offer_text(&app.offer_text().unwrap(), now, wh).unwrap();
     let m1 = w.on_msg0(&m0.frame, now, &mut rw).unwrap();
