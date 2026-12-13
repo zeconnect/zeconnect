@@ -43,9 +43,9 @@ pub enum ConnectError {
     UnknownQuery,
     /// More payments in one request than the wallet's `max_payments`.
     TooManyPayments { max: u16 },
-    /// A swap request to a wallet that did not declare `swaps` (§6.6).
+    /// A swap request to a wallet that did not declare `swaps` (SWAP §2).
     SwapsUnsupported,
-    /// A swap request or result field breaks §6.6.
+    /// A swap request or result field breaks SWAP §2.
     Swap { detail: String },
 }
 
@@ -144,7 +144,7 @@ pub struct WalletHello {
     /// 2..=65535 with `multi_recipient`, or 0 for no declared limit. A
     /// wallet whose signer caps one transaction declares that cap here.
     pub max_payments: u16,
-    /// Takes swap payment requests (`swaps`, §6.6): pays a debt owed in
+    /// Takes swap payment requests (`swaps`, SWAP §2): pays a debt owed in
     /// another asset through a swap provider of its own choosing.
     pub swaps: bool,
 }
@@ -532,7 +532,7 @@ fn status_from_core(s: core::messages::ResultStatus) -> ResultStatus {
     }
 }
 
-/// A debt paid by a swap (§6.6): exactly `zat` sent to the provider's
+/// A debt paid by a swap (SWAP §2): exactly `zat` sent to the provider's
 /// deposit, paying `recipient` in `asset` on `chain`. `label` is who is
 /// paid, or empty.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -557,7 +557,7 @@ impl From<SwapPaymentSpec> for core::messages::SwapPaymentRequest {
     }
 }
 
-/// A wallet's answer to one swap payment request (§6.6). `status` and
+/// A wallet's answer to one swap payment request (SWAP §2). `status` and
 /// `txid` (the deposit's) as in [`PaymentResult`]. For `Broadcast` and
 /// `BuiltUnsent`, `provider` and `deposit_address` are not empty; for
 /// `Declined` and `NotBuilt`, every swap field is empty.
@@ -611,7 +611,7 @@ pub enum Event {
     PaymentRequest { request_id: Vec<u8>, uri: String, payments: Vec<CheckedPayment> },
     /// App side: the outcome of a request this session sent.
     PaymentResult { result: PaymentResult },
-    /// Wallet side: a swap payment request that passed every §6.6 rule.
+    /// Wallet side: a swap payment request that passed every SWAP §2 rule.
     /// Answer with `send_swap_result`.
     SwapPaymentRequest { request_id: Vec<u8>, payment: SwapPaymentSpec },
     /// App side: the outcome of a swap payment request this session sent.
@@ -980,7 +980,7 @@ impl Session {
         Ok(lock(&self.inner)?.send_result(&r)?.into())
     }
 
-    /// App: sends a swap payment request (§6.6). Only to a wallet that
+    /// App: sends a swap payment request (SWAP §2). Only to a wallet that
     /// declared `swaps`.
     pub fn request_swap_payment(&self, payment: SwapPaymentSpec) -> Result<RequestSent> {
         let req: core::messages::SwapPaymentRequest = payment.into();

@@ -191,7 +191,7 @@ pub enum Event {
     PaymentRequest { request_id: [u8; 16], uri: String, payments: Vec<CheckedPayment> },
     /// App side: the outcome of a request this session sent.
     PaymentResult(PaymentResult),
-    /// Wallet side: a swap payment request that passed every §6.6 rule.
+    /// Wallet side: a swap payment request that passed every SWAP §2 rule.
     SwapPaymentRequest(SwapPaymentRequest),
     /// App side: the outcome of a swap payment request this session sent.
     SwapPaymentResult(SwapPaymentResult),
@@ -240,7 +240,7 @@ pub struct Session {
     revoked: bool,
     /// App: requests sent without a result. Wallet: requests received without a result.
     pub(crate) pending: Vec<[u8; 16]>,
-    /// The ids in `pending` that are swap payment requests (§6.6), whose
+    /// The ids in `pending` that are swap payment requests (SWAP §2), whose
     /// result is a SwapPaymentResult rather than a PaymentResult.
     swap_pending: Vec<[u8; 16]>,
     /// Wallet: request ids received. App: request ids sent. Newest last, at
@@ -566,7 +566,7 @@ impl Session {
         Ok((request_id, out))
     }
 
-    /// App: checks and seals a swap payment request (§6.6) to a wallet
+    /// App: checks and seals a swap payment request (SWAP §2) to a wallet
     /// that declared `swaps`. `request_id` in `req` is replaced by a fresh
     /// random one, which is returned.
     pub fn request_swap_payment(&mut self, req: &SwapPaymentRequest, rng: &mut dyn Entropy)

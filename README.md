@@ -24,13 +24,15 @@ holds spending keys.
   and where up to 90 transactions stand in the wallet's history (mined,
   waiting, expired, absent, unread) with what each brought to its account.
 
-Specification: [docs/CONNECT.md](docs/CONNECT.md).
+Specification: [docs/CONNECT.md](docs/CONNECT.md); the optional swap
+extension: [docs/SWAP.md](docs/SWAP.md).
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `docs/CONNECT.md` | protocol specification, v1 draft |
+| `docs/SWAP.md` | swap payment extension (types 0x16, 0x17), draft |
 | `model/` | ProVerif model of pairing, handshake with its confirmation code, request/result, a status query/answer and rekey (`model/run.sh`) |
 | `core/` | Rust implementation (crate `zeconnect`) |
 | `ffi/` | task-level uniffi binding (crate `zeconnect_ffi`) and `tools/build-native.sh` |

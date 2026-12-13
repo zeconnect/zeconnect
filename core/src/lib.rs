@@ -35,9 +35,9 @@ pub enum Error {
     UnknownQuery,
     /// More payments in one request than the wallet declared it takes (§6.1 `max_payments`).
     TooManyPayments { max: u16 },
-    /// A swap request to a wallet that did not declare `swaps`, or received by one (§6.6 rule 1).
+    /// A swap request to a wallet that did not declare `swaps`, or received by one (SWAP §2 rule 1).
     SwapsUnsupported,
-    /// A swap request or result field breaks §6.6.
+    /// A swap request or result field breaks SWAP §2.
     Swap(&'static str),
 }
 

@@ -473,7 +473,7 @@ def parse_payment_result(body):
     result_rules(status, txid, reason)
     return request_id, status, txid, reason
 
-# ---------------------------------------------------------------- swaps (§6.6)
+# ---------------------------------------------------------------- swaps (SWAP §2)
 
 def printable_ascii(text, lo, hi, what):
     raw = text.encode("utf-8")
@@ -765,7 +765,7 @@ def check_case(c):
     holder = None                   # the accepter, until the offerer's first frame of e+1
     open_queries = {}
     sent, received = set(), set()   # request ids: sealed by A; delivered to W
-    swap_sent = set()               # the ids in `sent` that are swap requests (§6.6)
+    swap_sent = set()               # the ids in `sent` that are swap requests (SWAP §2)
     for s in c["session"]:
         ty = s["type"]
         if holder is not None and s["from"] != holder:

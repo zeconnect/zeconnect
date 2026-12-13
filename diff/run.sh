@@ -190,7 +190,7 @@ step_control "max_payments without multiRecipient" "find(0x10, $has_limit); case
 step_control "max_payments cap with no field" "find(0x10, $has_limit); case()['inputs']['max_payments'] = 0" MaxPaymentsField
 step_control "max_payments field with no cap" "find(0x10, lambda s: case()['inputs']['max_payments'] == 0 and len(s['labels']) > 1); case()['inputs']['max_payments'] = 5" MaxPaymentsField
 step_control "unknown capability bit 5" "find(0x10); case()['inputs']['caps'] |= 32" UnknownCap
-# controls: §6.6 swap payments
+# controls: SWAP §2 swap payments
 step_control "swap request to a wallet without swaps" "find(0x16); case()['inputs']['caps'] &= ~16" SwapsUnsupported
 step_control "swap result answering a payment request" "s = find(0x17); s['request_id'] = next(x for x in case()['session'] if x['type'] == 0x10)['request_id']" ResultKind
 step_control "payment result answering a swap request" "s = find(0x17); s['type'] = 0x11" ResultKind

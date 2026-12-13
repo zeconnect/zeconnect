@@ -122,7 +122,7 @@ class TestApp {
     return sent.requestId;
   }
 
-  /// Sends a swap payment request (§6.6); returns its request id.
+  /// Sends a swap payment request (SWAP §2); returns its request id.
   Future<Uint8List> requestSwap(SwapPaymentSpec payment) async {
     final sent = session!.requestSwapPayment(payment);
     await mailbox.put(sent.outgoing.id, sent.outgoing.frame);

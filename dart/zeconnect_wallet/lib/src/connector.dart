@@ -94,7 +94,7 @@ final class BuiltUnsent extends Answer {
   final String reason;
 }
 
-/// Where a swap's deposit went (§6.6), sent with a [Broadcast] or
+/// Where a swap's deposit went (SWAP §2), sent with a [Broadcast] or
 /// [BuiltUnsent] answer to a swap payment request. Printable ASCII; the
 /// core refuses anything else.
 final class SwapDeposit {
@@ -269,7 +269,7 @@ class WalletConnector extends ChangeNotifier {
   List<IncomingRequest> get requests => List.unmodifiable(_requests);
 
   /// Swap payment requests waiting for the person's decision, oldest first
-  /// (§6.6). Only arrive when [wallet] declares `swaps`.
+  /// (SWAP §2). Only arrive when [wallet] declares `swaps`.
   List<IncomingSwapRequest> get swapRequests => List.unmodifiable(_swapRequests);
 
   /// Frames sealed and not yet stored at the mailbox.
@@ -603,7 +603,7 @@ class WalletConnector extends ChangeNotifier {
         return _send(StoredFrame(_relay!, out.id, out.frame));
       });
 
-  /// Answers swap payment request [requestId] once (§6.6). [deposit] is
+  /// Answers swap payment request [requestId] once (SWAP §2). [deposit] is
   /// required with [Broadcast] and [BuiltUnsent], where a deposit was
   /// built, and refused with [Declined] and [NotBuilt].
   Future<Outcome<void>> answerSwap(Uint8List requestId, Answer answer, {SwapDeposit? deposit}) =>

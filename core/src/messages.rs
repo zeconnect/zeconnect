@@ -10,7 +10,7 @@ pub const CAP_QUERIES: u32 = 1 << 2;
 /// A `max_payments` field follows `caps` (§6.1). Set only with
 /// `CAP_MULTI_RECIPIENT`.
 pub const CAP_MAX_PAYMENTS: u32 = 1 << 3;
-/// Takes SwapPaymentRequests (§6.6).
+/// Takes SwapPaymentRequests (SWAP §2).
 pub const CAP_SWAPS: u32 = 1 << 4;
 const CAPS_KNOWN: u32 = CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS;
 
@@ -523,15 +523,15 @@ impl TxStatusAnswer {
 
 // ------------------------------------------------------------- swaps
 
-/// §6.6 rule 3: `asset` and `chain` are 1..=32 bytes, `recipient` 1..=128.
+/// SWAP §2 rule 3: `asset` and `chain` are 1..=32 bytes, `recipient` 1..=128.
 pub const MAX_SWAP_NAME_LEN: usize = 32;
 pub const MAX_SWAP_RECIPIENT_LEN: usize = 128;
-/// §6.6 result: `provider` 0..=64 bytes; `deposit_address`, `deposit_memo`
+/// SWAP §2 result: `provider` 0..=64 bytes; `deposit_address`, `deposit_memo`
 /// and `reference` 0..=128.
 pub const MAX_SWAP_PROVIDER_LEN: usize = 64;
 pub const MAX_SWAP_FIELD_LEN: usize = 128;
 
-/// Printable ASCII, `0x21..=0x7E`, of `min..=max` bytes (§6.6 rule 3).
+/// Printable ASCII, `0x21..=0x7E`, of `min..=max` bytes (SWAP §2 rule 3).
 fn check_ascii(s: &str, min: usize, max: usize, what: &'static str) -> Result<(), Error> {
     if s.len() < min || s.len() > max || !s.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
         return Err(Error::Swap(what));
@@ -540,7 +540,7 @@ fn check_ascii(s: &str, min: usize, max: usize, what: &'static str) -> Result<()
 }
 
 /// SwapPaymentRequest (type 0x16, A → W): send exactly `zat` through a
-/// swap that pays `recipient` in `asset` on `chain` (§6.6).
+/// swap that pays `recipient` in `asset` on `chain` (SWAP §2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwapPaymentRequest {
     pub request_id: [u8; 16],
@@ -553,7 +553,7 @@ pub struct SwapPaymentRequest {
 }
 
 impl SwapPaymentRequest {
-    /// §6.6 rules 2-4. `max_zat` is the AppHello's.
+    /// SWAP §2 rules 2-4. `max_zat` is the AppHello's.
     pub fn check(&self, max_zat: u64) -> Result<(), Error> {
         if self.zat == 0 || self.zat > max_zat || self.zat > MAX_MONEY_ZAT {
             return Err(Error::Amount("swap zat"));
@@ -593,7 +593,7 @@ impl SwapPaymentRequest {
 }
 
 /// SwapPaymentResult (type 0x17, W → A): what became of a swap payment
-/// request (§6.6). `status` and `txid` are held to §6.3.
+/// request (SWAP §2). `status` and `txid` are held to §6.3.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwapPaymentResult {
     pub request_id: [u8; 16],

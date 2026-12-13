@@ -60,7 +60,7 @@ fn case(i: u32) -> Value {
     let app_hello = AppHello { app_name: names[i as usize % 4].into(), max_zat: 1 + pick(2) * 10_000_000 };
     // `queries` in three cases of four, so every request state is covered
     let caps = (pick(3) % 4) as u32 | if i % 4 != 3 { CAP_QUERIES } else { 0 };
-    // `swaps` in cases 0, 1, 4, 5, …, so with and without `queries` (§6.6)
+    // `swaps` in cases 0, 1, 4, 5, …, so with and without `queries` (SWAP §2)
     let caps = caps | if i % 4 < 2 { CAP_SWAPS } else { 0 };
     // a multi-recipient wallet is asked for 2 or 3 payments when max_zat
     // allows one zatoshi each; two of three such wallets declare a limit,
@@ -221,7 +221,7 @@ fn case(i: u32) -> Value {
     })
 }
 
-/// One SwapPaymentRequest and its result (§6.6). Every result status
+/// One SwapPaymentRequest and its result (SWAP §2). Every result status
 /// appears across cases, with and without a memo and a reference.
 #[allow(clippy::too_many_arguments)]
 fn swap_steps(
@@ -501,7 +501,7 @@ fn main() {
         assert!(limits.iter().any(|l| l.0 as usize > l.1), "a request under the declared limit");
         assert!(limits.contains(&(3, 3)), "3 payments at a declared limit of 3");
         assert!(steps().any(|s| s["type"] == 0x30 && s["delivered"] == false), "a re-sent rekey offer");
-        // §6.6: wallets with and without `swaps`; every result status, a
+        // SWAP §2: wallets with and without `swaps`; every result status, a
         // built-unsent deposit with and without its txid; memo, reference
         // and label each empty and at their longest
         let swaps = cases.iter().filter(|c| c["inputs"]["caps"].as_u64().unwrap() & CAP_SWAPS as u64 != 0).count();

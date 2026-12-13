@@ -1104,7 +1104,7 @@ void main() {
     expect(app.session!.info().epoch, w2.epoch);
   });
 
-  // ----------------------------------------------------------- swaps (§6.6)
+  // ----------------------------------------------------------- swaps (SWAP §2)
 
   const usdc = SwapPaymentSpec(
       zat: 718453,

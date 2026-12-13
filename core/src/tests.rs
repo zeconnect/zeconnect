@@ -1964,7 +1964,7 @@ fn version_3_app_state_keeps_its_record_as_written() {
     assert_ne!(from3, from2, "a version 3 record was rebuilt from pending like version 2");
 }
 
-// ------------------------------------------------------------- swaps (§6.6)
+// ------------------------------------------------------------- swaps (SWAP §2)
 
 use crate::messages::{CAP_SWAPS, SwapPaymentRequest, SwapPaymentResult};
 use crate::session::{T_SWAP_PAYMENT_REQUEST, T_SWAP_PAYMENT_RESULT};

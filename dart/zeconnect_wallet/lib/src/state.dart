@@ -110,7 +110,7 @@ class IncomingRequest {
       );
 }
 
-/// A swap payment request (§6.6) that passed every rule in the core,
+/// A swap payment request (SWAP §2) that passed every rule in the core,
 /// waiting for the person's decision.
 class IncomingSwapRequest {
   IncomingSwapRequest(this.requestId, this.payment);

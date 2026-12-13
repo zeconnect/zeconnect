@@ -626,7 +626,7 @@ WalletHello: wallet_name str16 (1..=64)
              caps        u32     bit 0 multiRecipient, bit 1 nu63 (pays Orchard receivers into Ironwood per ZIP 326; §6.2 rule 7),
                                  bit 2 queries (answers §6.4 and §6.5),
                                  bit 3 maxPayments (a max_payments field follows),
-                                 bit 4 swaps (takes §6.6 swap payment requests)
+                                 bit 4 swaps (takes [SWAP] swap payment requests)
                                  other bits MUST be zero
              max_payments u16    present exactly when bit 3 is set: the most payments
                                  W takes in one request (§6.2 rule 10), 2..=65535
@@ -742,7 +742,7 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    the same characters, with no length rule beyond the URI's. So is every
    other peer string a party shows: the offer's `app_name` (§2), the
    `wallet_name` and `app_name` of the hellos (§6.1) and the `reason` of a
-   payment or swap result (§6.3, §6.6); an offer or message carrying one
+   payment or swap result (§6.3, [SWAP] §2); an offer or message carrying one
    that breaks them MUST be refused. Percent-decoding is RFC 3986's: `+` is a literal
    plus sign. A request with a label that breaks this MUST be refused whole. A
    label is the app's claim, not authenticated against the address; a
@@ -989,80 +989,9 @@ count of 0 or above 90, a duplicate or all-zero txid, and an unknown state.
 
 ### 6.6 Swap payment (A → W type 0x16, W → A type 0x17)
 
-A debt owed in another asset on another chain is paid by a swap: ZEC goes
-to a provider's deposit address and the provider delivers the asset to the
-recipient. The wallet chooses the provider, takes the quote, pays the
-deposit and holds the refund; A names only what is sent and what the
-recipient is paid in. A sends no Zcash address, so §6.2 rule 1 is
-unaffected: the deposit address is the wallet's provider's, never A's.
-
-```
-SwapPaymentRequest (0x16): request_id [16]  random
-                           zat        u64    ZEC the deposit sends, exactly
-                           asset      str16  1..=32   what the recipient is paid in, e.g. USDC
-                           chain      str16  1..=32   where it is delivered, e.g. base
-                           recipient  str16  1..=128  the recipient's address on that chain
-                           label      str16  0..=96   who is paid; empty for none
-SwapPaymentResult (0x17):  request_id      [16]
-                           status          u8     as §6.3: 0 broadcast, 1 declined, 2 not built, 3 built, not sent
-                           txid            [32]   as §6.3, explorer byte order
-                           provider        str16  0..=64   status 0, 3: the provider's name, not empty
-                           deposit_address str16  0..=128  status 0, 3: where the deposit went, not empty
-                           deposit_memo    str16  0..=128  the memo the deposit carried; empty for none
-                           reference       str16  0..=128  the provider's id for the swap; empty when the
-                                                           deposit address is its id
-                           reason          str16  0..=200  empty when status 0
-```
-
-Rules for the sender, re-checked by the receiver before it shows anything:
-
-1. **Gated.** A sends 0x16 only to a wallet whose WalletHello set `swaps`;
-   a wallet that did not set it MUST refuse one.
-2. **Amount.** `zat` is 1..=`max_zat` (§6.1 AppHello). It is what leaves
-   for the deposit, not counting the fee, and is the figure A records.
-3. **Asset and chain together.** `asset` and `chain` are 1..=32 bytes of
-   printable ASCII (`0x21..=0x7E`), and `recipient` 1..=128 bytes of the
-   same. The wallet matches its provider's assets on both halves together,
-   ASCII letters compared without case and every other byte exactly, and
-   MUST refuse the request (status 2) unless exactly one asset matches: one
-   symbol exists on many chains, and a match on the symbol alone delivers
-   to a network the recipient cannot reach. Chains are named as NEAR
-   Intents 1Click names them (`GET /v0/tokens`, field `blockchain`).
-4. **Label.** A non-empty `label` is held to §6.2 rule 8: 1..=96 bytes and
-   the same characters. It is A's claim; the wallet shows it beside the
-   recipient, never in its place.
-5. **Exact input.** A wallet that accepts the request takes a quote that
-   sends exactly `zat` and delivers `asset` on `chain` to `recipient`,
-   with any refund to an address of its own account. It pays the deposit
-   in one transaction whose outputs are the deposit (exactly `zat`, with
-   the memo the provider requires), change to its own account and the fee,
-   and nothing else. A wallet that cannot — no provider carries the asset,
-   the recipient is not an address on that chain, the provider quotes
-   another amount — MUST refuse the whole request (status 2) and pays nothing
-   in its place.
-6. **Shown before approval.** The wallet's approval screen shows the
-   recipient, asset, chain, label, `zat`, the provider, what the provider
-   quotes the recipient receives, the deposit address, and that the
-   deposit and the payout are each visible on their own chain.
-7. **Request ids** are shared with §6.2: one id space, one duplicate rule,
-   one pending limit. A swap request has a request code (§6.2.1) as a
-   payment request does, and a RequestStatusQuery (§6.4) asks about it as
-   about any other; its txid is the deposit's.
-
-**Result.** The §6.3 status table, the in-doubt rule (a wallet in doubt
-reports 3) and the txid rules hold unchanged. A MUST refuse a SwapPaymentResult
-for a request that was not a SwapPaymentRequest, and a PaymentResult for one
-that was. For status 0 and 3, `provider` and `deposit_address` are not empty:
-a built deposit has a quote behind it, and A needs both to follow the swap.
-For status 1 and 2, `provider`, `deposit_address`, `deposit_memo` and
-`reference` are empty. `provider`, `deposit_address`, `deposit_memo` and
-`reference` are printable ASCII (`0x21..=0x7E`) when not empty.
-
-A follows the swap with the provider, by `deposit_address` and
-`deposit_memo`, or by asking the recipient: a swap payment is confirmed by
-the recipient, never by the ZEC leg alone.
-The wallet's result says the deposit was sent, not that the recipient was
-paid.
+Types 0x16 and 0x17, and the WalletHello capability `swaps` that gates
+them, are specified by the optional extension [SWAP]. A wallet that does
+not implement it leaves `swaps` unset and MUST refuse type 0x16 (§7).
 
 ## 7. Type registry
 
@@ -1074,8 +1003,8 @@ paid.
 | 0x13 | RequestStatusAnswer | W → A |
 | 0x14 | TxStatusQuery | A → W, only if W set `queries` |
 | 0x15 | TxStatusAnswer | W → A |
-| 0x16 | SwapPaymentRequest | A → W, only if W set `swaps` |
-| 0x17 | SwapPaymentResult | W → A |
+| 0x16 | SwapPaymentRequest | A → W, only if W set `swaps` ([SWAP]) |
+| 0x17 | SwapPaymentResult | W → A ([SWAP]) |
 | 0x20 | Revoke | either |
 | 0x30 | RekeyOffer | either |
 | 0x31 | RekeyAccept | either |
@@ -1138,11 +1067,8 @@ The limits of what §1–§7 protect:
   offer. Until then nothing the accepter sends in the new epoch reaches the
   offerer, and frames of it older than R at the directory are lost.
 - The request code (§6.2.1) is 20 bits, compared by a person.
-- A swap's deposit is a transparent output, and its payout is public on
-  its chain (§6.6). The wallet's provider learns the amount, the recipient
-  and when; with a public quote, anyone can match the deposit to the
-  payout. The deposit address, `provider` and `reference` in a
-  SwapPaymentResult are the wallet's word.
+- A wallet that sets `swaps` pays transparent deposits to a third-party
+  provider; [SWAP] §3 states what that discloses.
 - A TxStatusAnswer carries no memos. A payee app that needs a memo to tie a
   transaction to what it pays for cannot read one over this session.
 - A TxStatusQuery MAY name any txid (§6.5): a paired app learns, 90 txids
@@ -1248,6 +1174,7 @@ In `core/tests/vectors/`:
 - [FIPS 203] Module-Lattice-Based Key-Encapsulation Mechanism Standard.
 - [X-Wing] draft-connolly-cfrg-xwing-kem-06, X-Wing: general-purpose
   hybrid post-quantum KEM.
+- [SWAP] zeconnect Swap Payments, `docs/SWAP.md`.
 - [ZIP 244] Transaction Identifier Non-Malleability.
 - [ZIP 316] Unified Addresses and Unified Viewing Keys.
 - [ZIP 320] Defining an Address Type to which funds can only be sent from

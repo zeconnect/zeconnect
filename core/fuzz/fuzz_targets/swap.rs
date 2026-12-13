@@ -1,4 +1,4 @@
-//! SwapPaymentRequest and SwapPaymentResult body decode (§6.6). The first
+//! SwapPaymentRequest and SwapPaymentResult body decode (SWAP §2). The first
 //! byte selects the message; for a request the next 8 bytes are the
 //! receiver's max_zat. Checked: nothing panics; a decoded body re-encodes
 //! to its bytes.

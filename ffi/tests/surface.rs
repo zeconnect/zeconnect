@@ -578,7 +578,7 @@ fn swap_spec() -> SwapPaymentSpec {
     }
 }
 
-/// §6.6 across the FFI: gated on `swaps`, the request arrives whole, the
+/// SWAP §2 across the FFI: gated on `swaps`, the request arrives whole, the
 /// result comes back, and its kind and fields are checked at the boundary.
 #[test]
 fn swap_payment_crosses_the_boundary() {
