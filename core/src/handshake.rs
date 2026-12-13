@@ -240,6 +240,8 @@ impl AppPairing {
 
 // ------------------------------------------------------------- wallet side
 
+// One per pairing in progress, so the size of AwaitMsg2 costs nothing.
+#[allow(clippy::large_enum_variant)]
 enum WalletState {
     AwaitMsg0,
     AwaitMsg2 { t: Transcript, sk_e: KemSecret, pk_a: Vec<u8>, pk_e: Vec<u8>, c_a: [u8; 32], n_w: [u8; NONCE_LEN] },

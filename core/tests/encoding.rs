@@ -373,7 +373,7 @@ fn tx_status_count_bound_fits_one_frame() {
     let b = full.encode().unwrap();
     assert_eq!(b.len(), 16 + 2 + 45 * 90);
     assert!(b.len() <= MAX_BODY);
-    assert!(16 + 2 + 45 * 91 > MAX_BODY, "91 entries would not fit");
+    const { assert!(16 + 2 + 45 * 91 > MAX_BODY, "91 entries would not fit") };
     assert_eq!(TxStatusAnswer::decode(&b).unwrap(), full);
     let over = TxStatusAnswer { entries: txids(91).into_iter().map(|t| entry(t, TxState::Absent, 0, 0)).collect(), ..full.clone() };
     assert_eq!(over.encode().err(), Some(Error::Malformed("txid count")));

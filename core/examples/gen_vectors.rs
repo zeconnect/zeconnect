@@ -39,7 +39,7 @@ impl Rec {
     }
     /// Takes the draws made since the last call, checking their sizes.
     fn take(&mut self, sizes: &[usize]) -> Vec<String> {
-        let d: Vec<Vec<u8>> = self.draws.drain(..).collect();
+        let d: Vec<Vec<u8>> = std::mem::take(&mut self.draws);
         assert_eq!(d.iter().map(Vec::len).collect::<Vec<_>>(), sizes, "draw order changed");
         d.iter().map(hex::encode).collect()
     }
@@ -143,7 +143,7 @@ fn case(i: u32) -> Value {
         0 => (ResultStatus::Broadcast, txid, ""),
         1 => (ResultStatus::Declined, [0; 32], reasons[pick(6) as usize % 4]),
         2 => (ResultStatus::NotBuilt, [0; 32], reasons[pick(6) as usize % 4]),
-        _ => (ResultStatus::BuiltUnsent, if (i / 4) % 2 == 0 { txid } else { [0; 32] }, reasons[pick(6) as usize % 4]),
+        _ => (ResultStatus::BuiltUnsent, if (i / 4).is_multiple_of(2) { txid } else { [0; 32] }, reasons[pick(6) as usize % 4]),
     };
     let res = PaymentResult { request_id: rid, status, txid, reason: reason.into() };
     let r = ws.send_result(&res).unwrap();
@@ -266,10 +266,10 @@ fn swap_steps(
         request_id: rid,
         status,
         txid,
-        provider: if i % 3 == 0 { "near-intents".into() } else { "p".repeat(64) },
+        provider: if i.is_multiple_of(3) { "near-intents".into() } else { "p".repeat(64) },
         deposit_address: "t1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe".into(),
-        deposit_memo: if i % 2 == 0 { String::new() } else { "m".repeat(128) },
-        reference: if (i / 4) % 2 == 0 { String::new() } else { "0x".to_string() + &h(&txid) },
+        deposit_memo: if i.is_multiple_of(2) { String::new() } else { "m".repeat(128) },
+        reference: if (i / 4).is_multiple_of(2) { String::new() } else { "0x".to_string() + &h(&txid) },
         reason: String::new(),
     };
     let none = |status, reason: &str| SwapPaymentResult {
@@ -288,7 +288,7 @@ fn swap_steps(
         2 => none(ResultStatus::NotBuilt, "no provider carries USDC on base"),
         _ => SwapPaymentResult {
             reason: "broadcast timed out".into(),
-            ..built(ResultStatus::BuiltUnsent, if (i / 4) % 2 == 0 { txid } else { [0; 32] })
+            ..built(ResultStatus::BuiltUnsent, if (i / 4).is_multiple_of(2) { txid } else { [0; 32] })
         },
     };
     let r = ws.send_swap_result(&res).unwrap();

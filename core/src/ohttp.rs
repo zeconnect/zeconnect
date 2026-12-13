@@ -771,7 +771,7 @@ mod tests {
     /// which is stretched with extra (1, 1) algorithm pairs to fill it.
     fn keys_body(len: usize, entries: &[(u8, u16, usize)]) -> Vec<u8> {
         let base: usize = entries.iter().map(|&(id, kem, n)| cfg(id, kem, n, &[(1, 1)]).len()).sum::<usize>() + 4;
-        assert!(len >= base && (len - base) % 4 == 0, "len {len} base {base}");
+        assert!(len >= base && (len - base).is_multiple_of(4), "len {len} base {base}");
         let extra = (len - base) / 4;
         let mut out = Vec::new();
         for (i, &(id, kem, n)) in entries.iter().enumerate() {

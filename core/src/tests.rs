@@ -2278,7 +2278,7 @@ fn duplicate_rule_covers_the_last_seen_cap_ids() {
         b.extend_from_slice(uri.as_bytes());
         b
     };
-    let mut send = |a: &mut Session, w: &mut Session, id: u32| {
+    let send = |a: &mut Session, w: &mut Session, id: u32| {
         let f = a.seal(T_PAYMENT_REQUEST, &body(id)).unwrap();
         let got = w.receive(&f.id, &f.frame, &mut rng());
         if got.is_ok() {

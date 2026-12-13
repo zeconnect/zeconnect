@@ -219,6 +219,9 @@ impl Admission {
     }
 }
 
+/// Per address: bytes left and the instant they were counted at.
+type Ledger = HashMap<IpAddr, (i128, Instant)>;
+
 /// Upload budgets per client address (`--upload-rate`).
 #[derive(Debug)]
 struct Budgets {
@@ -226,7 +229,7 @@ struct Budgets {
     burst: u64,
     /// Per address: bytes left (negative while connections wait for bytes
     /// already charged) as of the instant beside it; and the last sweep.
-    state: Mutex<(HashMap<IpAddr, (i128, Instant)>, Instant)>,
+    state: Mutex<(Ledger, Instant)>,
 }
 
 impl Budgets {

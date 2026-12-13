@@ -434,10 +434,10 @@ impl Session {
         if !self.wallet_hello.queries() {
             return Err(Error::QueriesUnsupported);
         }
-        if let Query::Request(rid) = &q {
-            if !self.sent_here(rid) {
-                return Err(Error::UnknownRequest);
-            }
+        if let Query::Request(rid) = &q
+            && !self.sent_here(rid)
+        {
+            return Err(Error::UnknownRequest);
         }
         let mut query_id = [0u8; 16];
         rng.fill(&mut query_id);
@@ -849,7 +849,7 @@ impl Session {
             return Err(Error::Revoked);
         }
         let out = match (&self.sent_accept, self.prev.as_mut()) {
-            (Some(_), Some(prev)) if prev.send.is_some() => seal_in(prev, T_REVOKE, &[])?,
+            (Some(_), Some(prev)) => seal_in(prev, T_REVOKE, &[])?,
             _ => self.seal(T_REVOKE, &[])?,
         };
         self.wipe();
@@ -1165,10 +1165,11 @@ impl Session {
         if sent_accept.is_some() && prev.is_none() {
             return Err(Error::Malformed("sent accept without a previous epoch"));
         }
-        if version < 6 && sent_accept.is_none() {
-            if let Some(p) = &mut prev {
-                p.send = None; // only copies of a sent accept use it
-            }
+        if version < 6
+            && sent_accept.is_none()
+            && let Some(p) = &mut prev
+        {
+            p.send = None; // only copies of a sent accept use it
         }
         if prev.as_ref().is_some_and(|p| p.send.is_some() != sent_accept.is_some()) {
             return Err(Error::Malformed("previous send chain and sent accept disagree"));

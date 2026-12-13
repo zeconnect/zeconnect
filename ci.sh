@@ -126,6 +126,9 @@ for c in core ffi mailbox tls-front; do
   lane "test-$c" bash -c "cd $c && cargo test --locked"
 done
 lane "test-core-dev-relay" bash -c "cd core && cargo test --locked --features dev-relay"
+for c in core ffi mailbox tls-front; do
+  lane "clippy-$c" bash -c "cd $c && cargo clippy --all-targets --locked -- -D warnings"
+done
 # The wallet package's tests load ffi/target/debug/libzeconnect_ffi.dylib
 # (test/support.dart): macOS only. Its Dart binding (lib/src/ffi) is generated,
 # not tracked: build-native.sh package writes it and the host library.

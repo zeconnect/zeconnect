@@ -62,6 +62,7 @@ and, with small amounts, on mainnet.
 (cd core && cargo test)
 (cd ffi && cargo test)
 (cd mailbox && cargo test)
+for d in core ffi mailbox tls-front; do (cd $d && cargo clippy --all-targets -- -D warnings); done
 diff/run.sh 64        # Rust and Python agree on generated and published vectors
 model/run.sh          # needs proverif on PATH
 for d in core ffi mailbox; do (cd $d && cargo deny --config ../deny.toml check && cargo audit); done

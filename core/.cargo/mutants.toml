@@ -18,8 +18,4 @@ exclude_re = [
     "src/session.rs:175:(38|63): replace \\| with \\^ in request_code",
     # cfg!(feature = \"dev-relay\") is already false in a build without it.
     "src/offer.rs:81:17: replace match guard cfg!\\(feature = \"dev-relay\"\\) with false in check_relay",
-    # with a previous epoch, its send chain is present exactly when a sent
-    # accept is (advance_epoch sets both, open_raw clears both, wipe drops both;
-    # from_bytes refuses a state where they disagree).
-    "src/session.rs:852:38: replace match guard prev.send.is_some\\(\\) with true in Session::revoke",
 ]
