@@ -366,9 +366,15 @@ requests and answers against it.
 
 ## 4. Handshake
 
-The handshake is the KEM form of Noise `NKpsk0` (PQNoise, CCS 2022,
-pattern `pqNK` with a psk in the first message): A's per-pairing KEM key is
-the responder static key, known to W through `commit`.
+Messages 1 and 2 follow the PQNoise pattern `pqNK` [PQNoise], the KEM form
+of Noise `NK`: W is the initiator, and A's per-pairing KEM key is the
+responder static key, known to W through `commit`. Three things differ from
+the published pattern. The psk is mixed into the chaining key at
+initialisation (`MixKey(psk)`, with the offer that carries it already in
+`h`), not by Noise's `psk0` modifier [Noise]. Message 0, which delivers
+`pkA` under a key from the psk, comes first. `ct2` is sealed (`c2a`, §4.3).
+The confirmation code (§4.4) is added. `model/connect.pv` models the
+handshake as specified here.
 
 State: chaining key `ck`, transcript hash `h`, current key `k`, nonce
 counter `n`.
@@ -1118,6 +1124,69 @@ The limits of what §1–§7 protect:
   A change to any layout is a new version, refused by the old one, rather
   than a negotiation an attacker could steer.
 
+### Related work
+
+Each design is described at the revision named in References.
+
+- **ZIP 321 URIs** [ZIP 321] name one or more payments for a single
+  transaction and return nothing to the app that made them (Motivation).
+  zeconnect carries a ZIP 321 URI as its request (§6.2) and adds the
+  return path.
+- **Wallet-to-Wallet Messaging** [W2W] deposits encrypted Envelopes in
+  mailboxes derived from a wallet's Orchard receiver. A party holding only
+  a wallet's Unified Address can start a Conversation and fetch the
+  replies, so it can carry a ZIP 321 request from an app. It differs from
+  zeconnect in what it sets out to do. Its key agreement is Orchard's
+  Pallas Diffie-Hellman, not post-quantum. It states "There is no forward
+  secrecy", and any holder of the wallet's incoming viewing key can read,
+  fetch and send in every Conversation started with its addresses. Its
+  Envelopes do not authenticate their sender, and its payloads (Ack, Text,
+  ZIP 321 request, PCZT) include no payment result. Its server list is
+  not yet specified. zeconnect binds a session to one offer, derives every
+  key from a hybrid KEM exchange that no viewing key reaches, rekeys
+  (§5.3), and returns results and status (§6.3-§6.5).
+- **An injected browser provider** [WINDOW-ZCASH], proposed as an issue,
+  defines `window.zcash` for browser extensions and desktop bridge agents.
+  It specifies no transport to a wallet on another device.
+- **WalletConnect v2** [WC] derives a session key by X25519, HKDF-SHA256
+  and ChaCha20-Poly1305, and keeps one key for the session's life with no
+  rekey; it specifies no post-quantum key agreement. Messages pass a relay
+  run by WalletConnect that requires a project ID; the relay sees each
+  client's identity key and address, the topic, a tag naming the RPC
+  method, and the message size, which is not padded. Account ids follow
+  CAIP-10 [CAIP-10], at most 128 characters, so a Unified Address with
+  Orchard, Sapling and transparent receivers (213 characters) is not an
+  account id. A Zcash profile over it [NOIR] requires a balance method and
+  signs messages with a transparent secp256k1 key.
+- **Nostr Wallet Connect** [NIP-47] puts the client's secret key in the
+  connection URI and encrypts with NIP-44 between static keys; NIP-44
+  lists no forward secrecy and no post-quantum security among its
+  limitations [NIP-44]. Relays see public keys, event kinds and timing.
+- **Solana Mobile Wallet Adapter** [MWA] associates through a QR code or
+  intent and agrees an ephemeral P-256 key; the wallet is not
+  authenticated cryptographically, and a session lasts as long as its
+  connection. It is not post-quantum and not store-and-forward.
+- **Async Payjoin** [BIP 77] is the structure §3 and §3.1 follow: a
+  store-and-forward directory reached through an Oblivious HTTP relay,
+  with the gateway's key configuration from RFC 9540 and fixed-size
+  encrypted messages. zeconnect derives a new id for every frame from
+  session secrets rather than one per session from a public key, uses an
+  X-Wing HPKE suite, adds deletion and a retention period for a long-lived
+  session, and carries a session rather than one two-message exchange.
+- **QRL Connect** [QRL-CONNECT] pairs an app and a wallet by QR code over
+  a relay using ML-KEM-768 alone, with a secret from the QR code as the
+  HKDF salt. zeconnect uses the X-Wing hybrid (Rationale, first item) and
+  a store-and-forward directory instead of a live relay.
+- **Committed confirmation codes** follow ZRTP [RFC 6189] §4.4.1.1 and §7:
+  one side commits before it sees the other's contribution, so a short
+  code leaves an active attacker one guess.
+
+zeconnect adds, together: post-quantum (hybrid) confidentiality from the
+first message; a session between an app that holds no Zcash key and a
+wallet; results and status returned over that session; one shielded
+transaction paying several recipients (§6.2); and a directory that sees
+neither client addresses (§3.1) nor message types or sizes (§3, §5.2).
+
 ## Reference Implementation
 
 In this repository:
@@ -1172,6 +1241,25 @@ In `core/tests/vectors/`:
 - [RFC 9458] Oblivious HTTP.
 - [RFC 9540] Discovery of Oblivious Services via Service Binding Records.
 - [FIPS 203] Module-Lattice-Based Key-Encapsulation Mechanism Standard.
+- [RFC 6189] ZRTP: Media Path Key Agreement for Unicast Secure RTP.
+- [PQNoise] Angel, Dowling, Hülsing, Schwabe, Weber, "Post Quantum Noise",
+  ACM CCS 2022.
+- [Noise] The Noise Protocol Framework, revision 34.
+- [BIP 77] Async Payjoin, bitcoin/bips `bip-0077.md` at c1adae92e056.
+- [W2W] Wallet-to-Wallet Messaging, draft ZIP, zcash/zips pull request
+  #1435 at 312dace.
+- [WINDOW-ZCASH] Standardized In-Browser Web3 Provider (window.zcash),
+  zcash/zips issue #1483.
+- [WC] WalletConnect v2 specifications, WalletConnect/walletconnect-specs
+  at ecbbf6e11468.
+- [CAIP-10] Account ID Specification, ChainAgnostic/CAIPs.
+- [NOIR] Zcash wallet adapter, NoirWallet/zcash-wallet-adapter at d4bb371.
+- [NIP-47] Nostr Wallet Connect; [NIP-44] Encrypted Payloads (Versioned);
+  nostr-protocol/nips.
+- [MWA] Mobile Wallet Adapter specification 2.0.0,
+  solana-mobile/mobile-wallet-adapter.
+- [QRL-CONNECT] QRL Connect, DigitalGuards/myqrlwallet-connect at
+  868189d9bd33.
 - [X-Wing] draft-connolly-cfrg-xwing-kem-06, X-Wing: general-purpose
   hybrid post-quantum KEM.
 - [SWAP] zeconnect Swap Payments, `docs/SWAP.md`.
