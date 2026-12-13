@@ -68,7 +68,7 @@ def u16(v): return struct.pack(">H", v)
 def u32(v): return struct.pack(">I", v)
 def u64(v): return struct.pack(">Q", v)
 
-# X-Wing, draft-06 §5
+# X-Wing, draft-11 §5 (draft-06 §5 is the same algorithm)
 XWING_LABEL = bytes.fromhex("5c2e2f2f5e5c")
 
 def x25519(sk, pk):

@@ -437,7 +437,7 @@ impl ResponseKey {
 }
 
 /// The directory's gateway key. The 32-byte seed is the X-Wing private key
-/// (draft-connolly-cfrg-xwing-kem-06 §5.2); the public key is derived from it.
+/// (draft-connolly-cfrg-xwing-kem-11 §5.2); the public key is derived from it.
 /// `HpkePrivateKey` wipes itself when dropped.
 pub struct Gateway {
     key_id: u8,
