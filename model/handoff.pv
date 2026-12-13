@@ -1,0 +1,128 @@
+(* zeconnect v1 — same-device pairing without a compared code (§2.2).
+   A hands W the offer over the operating system (§2.1): only W receives
+   it (private channel toW), but any app can hand W an offer of its own
+   (W also reads offers from the public channel c). A names its return
+   link host in the AppHello (§6.1), inside message 2. The person approves
+   on W, which shows that host; W then opens the return link carrying
+   ret = H("zeconnect/v1/handoff-return", sas). Any app can open A's
+   return link, so A reads ret from the public channel. A confirms the
+   pairing only when ret equals the value of its own session.
+   The handshake is §4 as in connect.pv, without the rekey and the status
+   query; X-Wing is one IND-CCA KEM. *)
+
+free c: channel.
+free toW: channel [private].
+
+type skey.
+
+fun pk(skey): bitstring.
+fun kemct(bitstring, bitstring): bitstring.
+fun kemss(bitstring, bitstring): bitstring.
+fun decaps(skey, bitstring): bitstring
+  reduc forall sk: skey, r: bitstring; decaps(sk, kemct(pk(sk), r)) = kemss(pk(sk), r).
+
+fun H(bitstring): bitstring.
+fun kdf1(bitstring, bitstring): bitstring.
+fun kdf2(bitstring, bitstring): bitstring.
+fun aenc(bitstring, bitstring, bitstring): bitstring.
+fun adec(bitstring, bitstring, bitstring): bitstring
+  reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+
+const l_commit, l_hs, l_msg0, l_split, l_epoch, l_msg, l_id0, l_sas, l_sas_commit, l_ret, t_req: bitstring.
+(* the real app's return host; the attacker may name it too *)
+const hostA: bitstring.
+
+free secret_req: bitstring [private].
+
+event AOfferSent(bitstring).
+event AAccepted(bitstring, bitstring).       (* offer, root *)
+event AConfirmed(bitstring, bitstring).      (* offer, root: ret matched *)
+event ASentReq(bitstring, bitstring).
+event WApproved(bitstring, bitstring, bitstring).   (* offer, root, host shown *)
+event WGotReq(bitstring, bitstring).
+
+(* A confirms only a session the person approved on W, once *)
+query o: bitstring, r: bitstring; inj-event(AConfirmed(o, r)) ==> inj-event(WApproved(o, r, hostA)).
+(* what A sends after confirming stays secret *)
+query attacker(secret_req).
+(* a request W acts on under a session A confirmed came from A *)
+query r: bitstring, m: bitstring, o: bitstring;
+  event(WGotReq(r, m)) && event(AConfirmed(o, r)) ==> event(ASentReq(r, m)).
+(* the residual (§8): W can approve a session that shows A's host while
+   holding it with another app. Expected false. *)
+query o: bitstring, r: bitstring; event(WApproved(o, r, hostA)) ==> event(AAccepted(o, r)).
+(* positive control: expected false (A can confirm) *)
+query o: bitstring, r: bitstring; event(AConfirmed(o, r)).
+
+let App(req: bitstring) =
+  new psk: bitstring;
+  new skA: skey;
+  let offer = (psk, H((l_commit, pk(skA)))) in
+  event AOfferSent(offer);
+  out(toW, offer);
+  new nA: bitstring;
+  out(c, aenc(kdf1(l_msg0, psk), kdf1(l_id0, psk), (pk(skA), H((l_sas_commit, nA)))));
+  in(c, (ct1: bitstring, c1: bitstring));
+  let h0 = H((H(l_hs), offer, pk(skA))) in
+  let ck0 = kdf1(H(l_hs), psk) in
+  let h1 = H((h0, ct1)) in
+  let ss1 = decaps(skA, ct1) in
+  let ck1 = kdf1(ck0, ss1) in
+  let k1 = kdf2(ck0, ss1) in
+  let (pkE: bitstring, nW: bitstring) = adec(k1, h1, c1) in
+  let h2 = H((h1, c1)) in
+  new r2: bitstring;
+  let ct2 = kemct(pkE, r2) in
+  let ss2 = kemss(pkE, r2) in
+  let c2a = aenc(k1, h2, ct2) in
+  let h3 = H((h2, c2a)) in
+  let ck2 = kdf1(ck1, ss2) in
+  let k2 = kdf2(ck1, ss2) in
+  let c2b = aenc(k2, h3, (nA, hostA)) in
+  let root = kdf1(ck2, l_split) in
+  event AAccepted(offer, root);
+  out(c, (c2a, c2b));
+  in(c, ret: bitstring);
+  if ret = H((l_ret, H((l_sas, pk(skA), pkE, nA, nW))))(*RET_A*) then
+  event AConfirmed(offer, root);
+  event ASentReq(root, req);
+  out(c, aenc(kdf2(kdf1(root, l_epoch), l_msg), t_req, req)).
+
+let Wallet(offer: bitstring) =
+  let (psk: bitstring, commit: bitstring) = offer in
+  in(c, f0: bitstring);
+  let (pkA: bitstring, cA: bitstring) = adec(kdf1(l_msg0, psk), kdf1(l_id0, psk), f0) in
+  if H((l_commit, pkA)) = commit then
+  let h0 = H((H(l_hs), offer, pkA)) in
+  let ck0 = kdf1(H(l_hs), psk) in
+  new r1: bitstring;
+  let ct1 = kemct(pkA, r1) in
+  let ss1 = kemss(pkA, r1) in
+  let h1 = H((h0, ct1)) in
+  let ck1 = kdf1(ck0, ss1) in
+  let k1 = kdf2(ck0, ss1) in
+  new skE: skey;
+  new nW: bitstring;
+  let c1 = aenc(k1, h1, (pk(skE), nW)) in
+  let h2 = H((h1, c1)) in
+  out(c, (ct1, c1));
+  in(c, (c2a: bitstring, c2b: bitstring));
+  let ct2 = adec(k1, h2, c2a) in
+  let h3 = H((h2, c2a)) in
+  let ss2 = decaps(skE, ct2) in
+  let ck2 = kdf1(ck1, ss2) in
+  let k2 = kdf2(ck1, ss2) in
+  let (nA: bitstring, host: bitstring) = adec(k2, h3, c2b) in
+  if H((l_sas_commit, nA)) = cA then
+  let root = kdf1(ck2, l_split) in
+  event WApproved(offer, root, host);
+  let ret = H((l_ret, H((l_sas, pkA, pk(skE), nA, nW))))(*RET_W*) in
+  out(c, ret);
+  in(c, creq: bitstring);
+  let req = adec(kdf2(kdf1(root, l_epoch), l_msg), t_req, creq) in
+  event WGotReq(root, req).
+
+process
+  ( !App(secret_req) )
+  | ( !in(toW, o: bitstring); Wallet(o) )
+  | ( !in(c, o: bitstring); Wallet(o) )

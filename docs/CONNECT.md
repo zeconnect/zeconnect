@@ -225,6 +225,55 @@ For example `https://wallet.example/zeconnect/pair#zeconnect1:AQ…`.
 A custom URL scheme is not a handoff: any app can register one, and iOS
 and Android do not say which app receives it.
 
+### 2.2 Same-device pairing without a compared code
+
+A pairing started by §2.1 MAY replace the comparison of §4.4 with an
+approval on W and a return to A that the operating system delivers only
+to A. Both sides take part only when W set `handoffReturn` in its
+WalletHello (§6.1) and A then sent `return_link` in its AppHello.
+`model/handoff.pv` models this section.
+
+```
+ret      = H("zeconnect/v1/handoff-return" || sas)        sas of §4.4
+ret_text = "zeconnect1r:" || base64url(ret)                no padding, 55 characters
+```
+
+**A.** A claims `return_link` as W claims its link prefix in §2.1 (iOS:
+`applinks:<host>` and an apple-app-site-association listing A's app id).
+A sends `return_link` only in a pairing it started by §2.1, and then shows
+no confirmation code. A accepts `ret_text` only through that link, as the
+fragment `return_link || "#" || ret_text`, and confirms the pairing when
+`ret` equals the value of its own session; any other value A refuses and
+says that the wallet approved a different app. A MUST NOT send a frame of
+the session, nor act on one it opens, before it confirms. The offer's
+`expiry` bounds the wait.
+
+**W.** After message 2, W shows `app_name` and the return target below and
+asks the person to approve; nothing is stored and no request is accepted
+before the approval, as for the code of §4.4. On approval W returns
+`ret_text`:
+
+- iOS: W opens `return_link || "#" || ret_text` only as a Universal Link
+  (`universalLinksOnly`) and shows `return_link`'s host as the app. When
+  iOS opens no app, W discards the pairing.
+- Android: W shows the label and package of the app that started it, from
+  `Activity.getLaunchedFromPackage()`, which is non-null only when A
+  started W with `ActivityOptions.setShareIdentityEnabled(true)`. A sets
+  it. W returns `ret_text` in the extra `zeconnect.extra.RETURN` of an
+  explicit intent with action `zeconnect.action.RETURN` to that package.
+  When the launching package is null, W does not use this section and
+  shows the code of §4.4.
+
+W MUST refuse every offer of §2.1 that arrives while another is awaiting
+approval, and the one awaiting approval with it, and says that two apps
+tried to connect at once.
+
+What this section does not give W: an app that hands W its own offer and
+names A's `return_link` is approved under A's name. Its return then goes
+to A, which refuses it, so A and the person learn of it; W holds the
+pairing until the person removes it, and each payment request is still
+approved on W (§8).
+
 ## 3. Mailbox
 
 A mailbox directory stores opaque frames under 16-byte ids.
@@ -469,7 +518,8 @@ learns `nA`. No side can choose its contribution after reading the
 other's.
 
 The session starts in epoch 0 from `root` (§5.1). Each side keeps `code`
-for the life of the session; a rekey does not change it. Both sides MUST show
+for the life of the session; a rekey does not change it. Except in a pairing
+of §2.2, both sides MUST show
 a 6-digit confirmation code `u32(sas[0:4]) mod 1000000`, zero-padded, and ask
 the person to confirm that the two match. A MUST NOT send a frame of the
 session, nor act on one it opens, until the person confirms on A; W MUST NOT
@@ -635,14 +685,21 @@ WalletHello: wallet_name str16 (1..=64)
              caps        u32     bit 0 multiRecipient, bit 1 nu63 (pays Orchard receivers into Ironwood per ZIP 326; §6.2 rule 7),
                                  bit 2 queries (answers §6.4 and §6.5),
                                  bit 3 maxPayments (a max_payments field follows),
-                                 bit 4 swaps (takes [SWAP] swap payment requests)
+                                 bit 4 swaps (takes [SWAP] swap payment requests),
+                                 bit 5 handoffReturn (takes the return of §2.2)
                                  other bits MUST be zero
              max_payments u16    present exactly when bit 3 is set: the most payments
                                  W takes in one request (§6.2 rule 10), 2..=65535
 AppHello:    app_name    str16 (1..=64)
              max_zat     u64     upper bound A will ever request in one payment request,
                                  1..=2 100 000 000 000 000 (21 000 000 × 10^8)
+             return_link str16   optional: present only in a pairing of §2.2, link-prefix
+                                 form of §2.1
 ```
+
+A MUST NOT send `return_link` to a W whose WalletHello lacks bit 5; a W
+without bit 5 refuses an AppHello with bytes after `max_zat`, a W with it
+refuses one whose bytes after `max_zat` are not exactly one `return_link`.
 
 **Network.** A receiver MUST refuse any other `network` value. Each network
 has its own address encodings (zcash_address 0.14.0 `src/constants.rs`,
@@ -1065,6 +1122,15 @@ The limits of what §1–§7 protect:
   package's signing certificate before starting the intent.
 - An app that sends W the intent of §2.1 learns W's WalletHello once W
   starts the handshake, before the person confirms.
+- A pairing of §2.2 compares no code. A confirms only a session W approved
+  (`model/handoff.pv`): its offer reaches only W, and `ret` is bound to
+  the session's `sas`. W has no such assurance: an app that hands W an
+  offer of its own while naming A's `return_link` is approved under A's
+  name, and W learns nothing of A's refusal. W's refusal of concurrent
+  offers (§2.2) covers the case where that app races A; one that sends
+  its offer when A has sent none shows the person an approval nobody
+  asked for. On Android W names the app that started it, from the
+  operating system.
 - X-Wing is an Independent Submission draft; its security proof is a
   preprint (ePrint 2024/039).
 - A status answer (§6.4, §6.5) is the wallet's word about its own history,

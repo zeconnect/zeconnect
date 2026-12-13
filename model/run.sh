@@ -108,6 +108,28 @@ expect "$R" "attacker_p1(secret_req[])" false
 expect "$R" "attacker_p1(secret_res[])" false
 expect "$R" "attacker_p1(secret_ans[])" false
 
+# handoff.pv (§2.2) and two controls:
+#   offer channel public        A confirms a session W never approved
+#   return value without sas    likewise: ret must be bound to the session
+cp handoff.pv "$tmp/handoff.pv"
+sed 's/^free toW: channel \[private\]\./free toW: channel./' handoff.pv > "$tmp/handoff_offer_public.pv"
+sed -e 's/H((l_ret, H((l_sas, pk(skA), pkE, nA, nW))))(\*RET_A\*)/H(l_ret)/' \
+  -e 's/H((l_ret, H((l_sas, pkA, pk(skE), nA, nW))))(\*RET_W\*)/H(l_ret)/' handoff.pv > "$tmp/handoff_ret_unbound.pv"
+[ "$(grep -c 'H(l_ret)' "$tmp/handoff_ret_unbound.pv")" = 2 ] || { echo "control handoff_ret_unbound.pv: edit did not apply"; fail=1; }
+cmp -s handoff.pv "$tmp/handoff_offer_public.pv" && { echo "control handoff_offer_public.pv: edit did not apply"; fail=1; }
+for f in "$tmp/handoff.pv" "$tmp/handoff_offer_public.pv" "$tmp/handoff_ret_unbound.pv"; do
+  "$PV" "$f" > "$f.out" 2>&1 || { echo "proverif failed on $f"; tail -5 "$f.out"; fail=1; }
+done
+D="$tmp/handoff.pv"
+expect "$D" "inj-event(AConfirmed(o_2,r)) ==> inj-event(WApproved(o_2,r,hostA))" true
+expect "$D" "not attacker(secret_req[])" true
+expect "$D" "event(WGotReq(r,m)) && event(AConfirmed(o_2,r)) ==> event(ASentReq(r,m))" true
+expect "$D" "event(WApproved(o_2,r,hostA)) ==> event(AAccepted(o_2,r))" false
+expect "$D" "not event(AConfirmed(o_2,r))" false
+[ "$(grep -c '^RESULT' "$D.out")" = 5 ] || { echo "FAIL handoff.pv: query count changed"; fail=1; }
+expect "$tmp/handoff_offer_public.pv" "inj-event(AConfirmed(o_2,r)) ==> inj-event(WApproved(o_2,r,hostA))" false
+expect "$tmp/handoff_ret_unbound.pv" "inj-event(AConfirmed(o_2,r)) ==> inj-event(WApproved(o_2,r,hostA))" false
+
 # ohttp.pv (§3.1) and three controls:
 #   offer channel public        keys_hash no longer pins the gateway: secrecy fails
 #   keys_hash not checked       the client seals to any key: secrecy fails
