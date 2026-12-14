@@ -55,7 +55,7 @@ fn serve() -> Http {
 fn pair(net: &Http) -> (Session, Session) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let mut rng = OsEntropy;
-    let ah = AppHello { app_name: "Example App".into(), max_zat: 50_000_000 };
+    let ah = AppHello { app_name: "Example App".into(), max_zat: 50_000_000, return_link: None };
     let route = Route { keys_hash: net.0.hash, ..route() };
     let (mut app, m0) = AppPairing::new(&route, ah, now, 120, &mut rng).unwrap();
     net.put(&m0.id, &m0.frame);
@@ -125,7 +125,7 @@ fn pair_pay_rekey_revoke_over_http() {
     let mut rng = OsEntropy;
 
     // app shows the offer; wallet "scans" the text
-    let ah = AppHello { app_name: "Example App".into(), max_zat: 50_000_000 };
+    let ah = AppHello { app_name: "Example App".into(), max_zat: 50_000_000, return_link: None };
     let route = Route { keys_hash: net.0.hash, ..route() };
     let (mut app, m0) = AppPairing::new(&route, ah, now, 120, &mut rng).unwrap();
     net.put(&m0.id, &m0.frame);
