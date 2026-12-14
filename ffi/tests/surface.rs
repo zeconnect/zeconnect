@@ -687,7 +687,7 @@ fn sent_request_tells_a_sent_request_from_one_never_sent() {
 
 // ------------------------------------------------------------ §2.2 handoff
 
-const RETURN: &str = "https://splitz.example/zeconnect/return";
+const RETURN: &str = "https://my-app.example/zeconnect/return";
 
 /// Pairs with the app asking for a return; returns both pairings and their results.
 fn handoff_pair(bit5: bool, link: Option<&str>) -> (std::sync::Arc<AppPairing>, AppPaired, std::sync::Arc<WalletPairing>, WalletPaired) {
@@ -715,7 +715,7 @@ fn handoff_confirms_on_the_wallets_return() {
     // variants refused: another path, a query, the bare text as a link,
     // the link as an extra, one character changed, empty
     for bad in [
-        format!("https://splitz.example/zeconnect/other#{}", ret.ret_text),
+        format!("https://my-app.example/zeconnect/other#{}", ret.ret_text),
         format!("{RETURN}?x#{}", ret.ret_text),
         format!("{RETURN}/#{}", ret.ret_text),
         format!("{RETURN}#{}x", ret.ret_text),
@@ -756,5 +756,5 @@ fn handoff_methods_refuse_before_pairing_completes() {
     let w = WalletPairing::from_offer_text(a.offer().unwrap().text, NOW, WalletHello { handoff_return: true, ..wallet(true) }).unwrap();
     assert!(matches!(w.approve_handoff(), Err(ConnectError::State { .. })));
     // an invalid return_link is refused when the pairing is made
-    assert!(AppPairing::new(route(), AppHello { return_link: Some("https://Splitz.example/r".into()), ..app() }, NOW, 120).is_err());
+    assert!(AppPairing::new(route(), AppHello { return_link: Some("https://My-app.example/r".into()), ..app() }, NOW, 120).is_err());
 }

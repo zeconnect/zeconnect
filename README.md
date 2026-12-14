@@ -54,9 +54,9 @@ Every push runs `ci.sh` on GitHub:
 - fuzzing of every parser reachable from untrusted bytes (17 targets)
 - `cargo deny`, `cargo audit` and `cargo vet`
 
-Mutation testing runs weekly. End to end, a development build of the Vizor
-wallet has paired with Splitz over zeconnect and paid its requests on regtest
-and, with small amounts, on mainnet.
+Mutation testing runs weekly. End to end, a development wallet and an app,
+each built on this repository, have paired over zeconnect and paid
+requests on regtest and, with small amounts, on mainnet.
 
 ## Lanes
 

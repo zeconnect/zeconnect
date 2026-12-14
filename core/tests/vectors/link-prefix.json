@@ -8,7 +8,7 @@
    "why": "shortest: 11 bytes"
   },
   {
-   "link": "https://splitz.example/zeconnect/return",
+   "link": "https://my-app.example/zeconnect/return",
    "valid": true,
    "why": "two segments"
   },
@@ -28,12 +28,12 @@
    "why": "63-character label"
   },
   {
-   "link": "https://splitz.example/rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+   "link": "https://my-app.example/rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
    "valid": true,
    "why": "256 bytes"
   },
   {
-   "link": "https://splitz.example/rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+   "link": "https://my-app.example/rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
    "valid": false,
    "why": "257 bytes"
   },
@@ -53,27 +53,27 @@
    "why": "empty host"
   },
   {
-   "link": "http://splitz.example/r",
+   "link": "http://my-app.example/r",
    "valid": false,
    "why": "http"
   },
   {
-   "link": "HTTPS://splitz.example/r",
+   "link": "HTTPS://my-app.example/r",
    "valid": false,
    "why": "upper-case scheme"
   },
   {
-   "link": "https://Splitz.example/r",
+   "link": "https://My-app.example/r",
    "valid": false,
    "why": "upper-case host"
   },
   {
-   "link": "https://splitz.example:443/r",
+   "link": "https://my-app.example:443/r",
    "valid": false,
    "why": "port"
   },
   {
-   "link": "https://u@splitz.example/r",
+   "link": "https://u@my-app.example/r",
    "valid": false,
    "why": "userinfo"
   },
@@ -98,32 +98,32 @@
    "why": "empty label"
   },
   {
-   "link": "https://splitz.example./r",
+   "link": "https://my-app.example./r",
    "valid": false,
    "why": "trailing dot"
   },
   {
-   "link": "https://splitz.example/r/",
+   "link": "https://my-app.example/r/",
    "valid": false,
    "why": "trailing slash"
   },
   {
-   "link": "https://splitz.example/r?x",
+   "link": "https://my-app.example/r?x",
    "valid": false,
    "why": "query"
   },
   {
-   "link": "https://splitz.example/r#x",
+   "link": "https://my-app.example/r#x",
    "valid": false,
    "why": "fragment"
   },
   {
-   "link": "https://splitz.example/r%41",
+   "link": "https://my-app.example/r%41",
    "valid": false,
    "why": "percent-encoding"
   },
   {
-   "link": "https://splitz.example/r x",
+   "link": "https://my-app.example/r x",
    "valid": false,
    "why": "space"
   },
@@ -133,7 +133,7 @@
    "why": "non-ASCII host"
   },
   {
-   "link": "https://splitz.example/é",
+   "link": "https://my-app.example/é",
    "valid": false,
    "why": "non-ASCII path"
   },

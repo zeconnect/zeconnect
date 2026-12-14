@@ -60,7 +60,7 @@ fn case(i: u32) -> Value {
     // §2.2: the app asks for a return in even cases; the wallet declares
     // bit 5 unless i % 3 == 1. Case 4 sends no return_link to a wallet
     // without bit 5; 2 and 3 pair by code with a bit-5 wallet.
-    let return_links = ["https://splitz.example/zeconnect/return", "https://a.b-c.example/x/y.z_~"];
+    let return_links = ["https://my-app.example/zeconnect/return", "https://a.b-c.example/x/y.z_~"];
     let return_link = i.is_multiple_of(2).then(|| return_links[(i as usize / 2) % 2].to_string());
     let app_hello = AppHello { app_name: names[i as usize % 4].into(), max_zat: 1 + pick(2) * 10_000_000, return_link };
     // `queries` in three cases of four, so every request state is covered

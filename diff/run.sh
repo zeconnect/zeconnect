@@ -78,9 +78,9 @@ def refused(f, reason):
 refused(lambda: r.request_rules("zcash:%s?amount=0" % a, 1, r.CAP_MULTI_RECIPIENT | r.CAP_NU63, 0, 10**8), "AmountZero")
 refused(lambda: r.request_rules("zcash:?address=%s&amount=0.00000001&address.1=%s&amount.1=0.0" % (a, a), 1, r.CAP_MULTI_RECIPIENT | r.CAP_NU63, 0, 10**8), "AmountZero")
 r.request_rules("zcash:%s?amount=0.00000001" % a, 1, r.CAP_MULTI_RECIPIENT | r.CAP_NU63, 0, 10**8)
-refused(lambda: r.app_hello("Splitz", 0), "Amount(max_zat)")
-refused(lambda: r.app_hello("Splitz", r.MAX_MONEY_ZAT + 1), "Amount(max_zat)")
-r.app_hello("Splitz", 1); r.app_hello("Splitz", r.MAX_MONEY_ZAT)
+refused(lambda: r.app_hello("Test App", 0), "Amount(max_zat)")
+refused(lambda: r.app_hello("Test App", r.MAX_MONEY_ZAT + 1), "Amount(max_zat)")
+r.app_hello("Test App", 1); r.app_hello("Test App", r.MAX_MONEY_ZAT)
 print("control: zero amount and max_zat out of range refused; bounds pass")
 for bad in ["A\u202eB", "A\u2028B", "A\nB"]:
     refused(lambda: r.wallet_hello(bad, 0, 0, 0), "LabelControl")
@@ -195,10 +195,10 @@ step_control "unknown capability bit 6" "find(0x10); case()['inputs']['caps'] |=
 handoff='lambda s: case()["outputs"]["handoff_return"]'
 step_control "altered handoff return" "find(0x10, $handoff); o = case()['outputs']; o['handoff_return'] = o['handoff_return'][:-1] + ('A' if o['handoff_return'][-1] != 'A' else 'B')" handoff_return
 step_control "handoff return with no return_link" "find(0x10, lambda s: case()['inputs']['caps'] & 32 and not case()['inputs']['return_link']); case()['outputs']['handoff_return'] = 'zeconnect1r:' + 'A' * 43" handoff_return
-step_control "return_link with an upper-case host" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://Splitz.example/r'" "link_prefix host"
-step_control "return_link with a port" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://splitz.example:443/r'" "link_prefix host"
-step_control "return_link with an empty segment" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://splitz.example/r//x'" "link_prefix path"
-step_control "return_link of 257 bytes" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://splitz.example/' + 'r' * 234" "return_link length"
+step_control "return_link with an upper-case host" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://My-app.example/r'" "link_prefix host"
+step_control "return_link with a port" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://my-app.example:443/r'" "link_prefix host"
+step_control "return_link with an empty segment" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://my-app.example/r//x'" "link_prefix path"
+step_control "return_link of 257 bytes" "find(0x10, $handoff); case()['inputs']['return_link'] = 'https://my-app.example/' + 'r' * 234" "return_link length"
 # controls: SWAP §2 swap payments
 step_control "swap request to a wallet without swaps" "find(0x16); case()['inputs']['caps'] &= ~16" SwapsUnsupported
 step_control "swap result answering a payment request" "s = find(0x17); s['request_id'] = next(x for x in case()['session'] if x['type'] == 0x10)['request_id']" ResultKind

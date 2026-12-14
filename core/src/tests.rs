@@ -2459,7 +2459,7 @@ fn pair_with(app: AppHello, wallet: WalletHello, seed: u8) -> (Paired<WalletHell
     (pa, pw)
 }
 
-const LINK: &str = "https://splitz.example/zeconnect/return";
+const LINK: &str = "https://my-app.example/zeconnect/return";
 
 fn ah_link() -> AppHello {
     AppHello { return_link: Some(LINK.into()), ..ah() }
@@ -2591,7 +2591,7 @@ fn handoff_return_link_is_the_link_and_fragment() {
     // variants: another path, a query, a trailing slash, no '#', a changed
     // or longer return, the bare return, empty
     for bad in [
-        format!("https://splitz.example/zeconnect/other#{ret}"),
+        format!("https://my-app.example/zeconnect/other#{ret}"),
         format!("{LINK}?x#{ret}"),
         format!("{LINK}/#{ret}"),
         format!("{LINK}{ret}"),
