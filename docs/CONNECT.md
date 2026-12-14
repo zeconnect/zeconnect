@@ -141,12 +141,13 @@ the one wallet A names and to no other app.
 
 **Which wallets.** A ships a registry of the wallets it offers this to.
 Each entry holds the wallet's display name, its Android application id,
-and its iOS link prefix (below). A MUST NOT learn a package or a host from
+its iOS link prefix (below), and whether the wallet takes the pairing of
+§2.2. A MUST NOT learn a package or a host from
 the network, from an offer, from a peer, or by querying the device for
 apps that declare the action below: any installed app can declare it, and
 whoever receives the offer can complete pairing (§2). A wallet publishes
-its application id and link prefix; A adds them to the registry in a
-release.
+its application id, its link prefix and whether it takes §2.2; A adds them
+to the registry in a release.
 
 **Android: explicit intent.**
 
@@ -172,7 +173,8 @@ release.
   `android:exported="true"`, so any installed app can send W this action:
   W treats the extra as untrusted input. W reads the extra only as a
   `String` and checks it with the offer-text rule above before the core
-  reads it. When the extra is missing, is not a `String`, or fails the
+  reads it, except that the extra may instead be exactly `wake_text`
+  (§2.2). When the extra is missing, is not a `String`, or fails the
   check, W does not pair and shows its connect screen with a refusal.
 - The activity starts in A's task. A W that keeps one running instance
   forwards the offer to it in its own task (for example a non-UI activity
@@ -205,7 +207,7 @@ For example `https://wallet.example/zeconnect/pair#zeconnect1:AQ…`.
   is allowed in a fragment without percent-encoding (RFC 3986 §3.5:
   `fragment = *( pchar / "/" / "?" )`; `pchar` includes `unreserved` and
   `":"`); A MUST NOT percent-encode it, and W MUST refuse a fragment that is
-  not exactly an offer text.
+  not exactly an offer text or `wake_text` (§2.2).
 - W claims the host: its entitlement lists `applinks:<host>`, and
   `https://<host>/.well-known/apple-app-site-association` (served over
   https, no redirects) lists W's app id with a component matching `path`.
@@ -220,7 +222,8 @@ For example `https://wallet.example/zeconnect/pair#zeconnect1:AQ…`.
   not installed and where to get it, and MUST NOT run script that reads
   the fragment or sends it anywhere.
 - W accepts a link only when it starts with exactly its own `link_prefix`
-  followed by `#`, and checks the rest with the offer-text rule above.
+  followed by `#`, and checks the rest with the offer-text rule above or
+  takes it as a wake when it is exactly `wake_text` (§2.2).
   Everything after that is as for Android.
 
 A custom URL scheme is not a handoff: any app can register one, and iOS
@@ -230,44 +233,90 @@ and Android do not say which app receives it.
 
 A pairing started by §2.1 MAY replace the comparison of §4.4 with an
 approval on W and a return to A that the operating system delivers only
-to A. Both sides take part only when W set `handoffReturn` in its
+to A. A takes part only with a wallet whose registry entry (§2.1) says it
+takes this section; W takes part only when it set `handoffReturn` in its
 WalletHello (§6.1) and A then sent `return_link` in its AppHello.
 `model/handoff.pv` models this section.
 
 ```
-ret      = H("zeconnect/v1/handoff-return" || sas)        sas of §4.4
-ret_text = "zeconnect1r:" || base64url(ret)                no padding, 55 characters
+ret       = H("zeconnect/v1/handoff-return" || sas)        sas of §4.4
+ret_text  = "zeconnect1r:" || base64url(ret)                no padding, 55 characters
+wake_text = "zeconnect1w"                                   11 characters
 ```
+
+**Turns.** Each side reads and writes the mailbox for the handshake only
+while it is in the foreground, and hands the turn to the other side with
+a wake: the link or intent that reaches the other side, carrying
+`wake_text`. The exchange is:
+
+1. A PUTs message 0, which carries `return_link` (§4.1), and once the
+   directory has answered 201 hands W the offer (§2.1).
+2. W GETs message 0 and PUTs message 1, and once the directory has
+   answered 201 wakes A.
+3. A GETs message 1 and PUTs message 2, and once the directory has
+   answered 201 wakes W.
+4. W GETs message 2, asks the person to approve (below), and on approval
+   returns `ret_text` to A.
+5. A confirms the pairing on `ret_text`, with no mailbox operation.
+
+A side opens a wake only after the PUT before it is stored, so the frame
+is readable when the other side looks. After opening a wake, a side
+performs no mailbox operation for the pairing until it is in the
+foreground again; a DELETE of a handshake frame (§3) waits until then.
+
+A wake carries no value and is not authenticated: any app can open either
+side's link or send either intent. A wake only makes its receiver GET the
+handshake id it expects next for its one pairing of this section in
+progress. A wake with no such pairing changes nothing; one that finds the
+id empty (404) changes nothing, and the receiver keeps looking while it
+is in the foreground. A side in the foreground with a pairing in progress
+MAY poll without a wake. When a wake cannot be delivered (iOS opens no
+app; the explicit intent resolves to nothing) the side that opened it
+discards the pairing. The offer's `expiry` bounds the whole exchange.
+
+Wakes travel as follows:
+
+- To W: the form of §2.1 to the same wallet, with `wake_text` in place of
+  the offer text: iOS `link_prefix || "#" || wake_text` as a Universal
+  Link only; Android the explicit intent of §2.1 with `wake_text` in the
+  extra `zeconnect.extra.OFFER`.
+- To A: the form of the return below, with `wake_text` in place of
+  `ret_text`. W opens it before it has read the AppHello, so on iOS it
+  takes `return_link` from message 0.
 
 **A.** A claims `return_link` as W claims its link prefix in §2.1 (iOS:
 `applinks:<host>` and an apple-app-site-association listing A's app id).
-A sends `return_link` only in a pairing it started by §2.1, and then shows
-no confirmation code. A accepts `ret_text` only through that link, as the
-fragment `return_link || "#" || ret_text`, and confirms the pairing when
-`ret` equals the value of its own session; any other value A refuses and
-says that the wallet approved a different app. A MUST NOT send a frame of
-the session, nor act on one it opens, before it confirms. The offer's
-`expiry` bounds the wait.
+A sends `return_link`, in message 0 and the AppHello, only in a pairing
+it started by §2.1 with a wallet whose registry entry takes this section,
+and then shows no confirmation code. A accepts `ret_text` only through
+that link, as the fragment `return_link || "#" || ret_text`, and confirms
+the pairing when `ret` equals the value of its own session; any other
+value A refuses and says that the wallet approved a different app. A wake
+is never a return. A MUST NOT send a frame of the session, nor act on one
+it opens, before it confirms.
 
 **W.** After message 2, W shows `app_name` and the return target below and
 asks the person to approve; nothing is stored and no request is accepted
-before the approval, as for the code of §4.4. On approval W returns
+before the approval, as for the code of §4.4. W refuses an AppHello whose
+`return_link` differs from the one in message 0. On approval W returns
 `ret_text`:
 
 - iOS: W opens `return_link || "#" || ret_text` only as a Universal Link
   (`universalLinksOnly`) and shows `return_link`'s host as the app. When
   iOS opens no app, W discards the pairing.
 - Android: W shows the label and package of the app that started it, from
-  `Activity.getLaunchedFromPackage()`, which is non-null only when A
-  started W with `ActivityOptions.setShareIdentityEnabled(true)`. A sets
-  it. W returns `ret_text` in the extra `zeconnect.extra.RETURN` of an
-  explicit intent with action `zeconnect.action.RETURN` to that package.
-  When the launching package is null, W does not use this section and
-  shows the code of §4.4.
+  `Activity.getLaunchedFromPackage()` on the intent that carried the offer,
+  which is non-null only when A started W with
+  `ActivityOptions.setShareIdentityEnabled(true)`. A sets it. W returns
+  `ret_text` in the extra `zeconnect.extra.RETURN` of an explicit intent
+  with action `zeconnect.action.RETURN` to that package. When the
+  launching package is null, W does not use this section, sends no wake,
+  and shows the code of §4.4.
 
-W MUST refuse every offer of §2.1 that arrives while another is awaiting
-approval, and the one awaiting approval with it, and says that two apps
-tried to connect at once.
+W MUST refuse every offer of §2.1 that arrives while another pairing of
+this section is in progress, from the arrival of its offer until the
+approval or the end of the pairing, and the one in progress with it, and
+says that two apps tried to connect at once. A wake is not an offer.
 
 What this section does not give W: an app that hands W its own offer and
 names A's `return_link` is approved under A's name. Its return then goes
@@ -455,16 +504,19 @@ MixKey(psk)
 k0 = HKDF(salt = "zeconnect/v1/msg0", ikm = psk, info = "", 32)
 nA = 32 random bytes                       A's code nonce, kept until message 2
 cA = H("zeconnect/v1/sas-commit" || nA)
-frame0 = AEAD(k0, 0, id_hs(0), pkA || cA || zeros(4080 - 1216 - 32))
+frame0 = AEAD(k0, 0, id_hs(0), pkA || cA || block(4080 - 1216 - 32, link))
+link   = return_link of a pairing of §2.2 (the AppHello's, §6.1), else empty
 ```
 
 W decrypts, takes the first 1216 bytes as `pkA'` and the next 32 as `cA`,
 keeps `cA` for message 2, and MUST abort unless the other 2832 bytes are
-zero,
+a `block` (§4.2) whose body is empty or a `link_prefix` of §2.1,
 `H("zeconnect/v1/commit" || pkA') == commit` and `pkA'` decodes as an
 X-Wing public key (the ML-KEM part passes the FIPS 203 §7.2 modulus check).
-Message 0 only carries the key; it is not mixed into the transcript beyond
-`pkA`.
+Message 0 only carries the key and `link`; it is not mixed into the
+transcript beyond `pkA`. An empty `link` encodes as 2832 zero bytes. W
+keeps `link` for the wake of §2.2 and ignores it when it does not take
+part in §2.2.
 
 ### 4.2 Message 1, W → A, at `id_hs(1)`
 
@@ -701,7 +753,8 @@ AppHello:    app_name    str16 (1..=64)
 A MUST NOT send `return_link` to a W whose WalletHello lacks bit 5. A W
 without bit 5 refuses an AppHello with bytes after `max_zat`; a W with it
 accepts nothing after `max_zat` (no §2.2 return) or exactly one
-`return_link` that is a `link_prefix`, and refuses anything else.
+`return_link` that is a `link_prefix` and equals message 0's `link`
+(§4.1), and refuses anything else.
 
 **Network.** A receiver MUST refuse any other `network` value. Each network
 has its own address encodings (zcash_address 0.14.0 `src/constants.rs`,
@@ -1133,6 +1186,13 @@ The limits of what §1–§7 protect:
   its offer when A has sent none shows the person an approval nobody
   asked for. On Android W names the app that started it, from the
   operating system.
+- The wakes of §2.2 are not authenticated. An app that opens either
+  side's link or intent makes it read the mailbox early or for nothing,
+  and can bring it to the foreground; it learns nothing and changes no
+  state, since every step is carried by a handshake frame. The link W
+  wakes is the one A named in message 0, under the offer's key, so an
+  app that does not hold the offer cannot redirect it
+  (`model/handoff.pv`).
 - X-Wing is an Independent Submission draft; its security proof is a
   preprint (ePrint 2024/039).
 - A status answer (§6.4, §6.5) is the wallet's word about its own history,

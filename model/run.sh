@@ -108,16 +108,22 @@ expect "$R" "attacker_p1(secret_req[])" false
 expect "$R" "attacker_p1(secret_res[])" false
 expect "$R" "attacker_p1(secret_ans[])" false
 
-# handoff.pv (§2.2) and two controls:
+# handoff.pv (§2.2) and four controls:
 #   offer channel public        A confirms a session W never approved
 #   return value without sas    likewise: ret must be bound to the session
+#   return not checked          A takes a wake, or any return, as approval
+#   wake link from outside m0   W wakes a link another app named
 cp handoff.pv "$tmp/handoff.pv"
 sed 's/^free toW: channel \[private\]\./free toW: channel./' handoff.pv > "$tmp/handoff_offer_public.pv"
 sed -e 's/H((l_ret, H((l_sas, pk(skA), pkE, nA, nW))))(\*RET_A\*)/H(l_ret)/' \
   -e 's/H((l_ret, H((l_sas, pkA, pk(skE), nA, nW))))(\*RET_W\*)/H(l_ret)/' handoff.pv > "$tmp/handoff_ret_unbound.pv"
 [ "$(grep -c 'H(l_ret)' "$tmp/handoff_ret_unbound.pv")" = 2 ] || { echo "control handoff_ret_unbound.pv: edit did not apply"; fail=1; }
-cmp -s handoff.pv "$tmp/handoff_offer_public.pv" && { echo "control handoff_offer_public.pv: edit did not apply"; fail=1; }
-for f in "$tmp/handoff.pv" "$tmp/handoff_offer_public.pv" "$tmp/handoff_ret_unbound.pv"; do
+sed 's/^  if ret = H((l_ret, H((l_sas, pk(skA), pkE, nA, nW))))(\*RET_A\*) then$/  if true then/' handoff.pv > "$tmp/handoff_no_ret_check.pv"
+sed 's/^  let wl: bitstring = link0(\*WAKE_LINK\*) in$/  in(c, wl: bitstring);/' handoff.pv > "$tmp/handoff_wake_public.pv"
+for f in "$tmp/handoff_offer_public.pv" "$tmp/handoff_no_ret_check.pv" "$tmp/handoff_wake_public.pv"; do
+  cmp -s handoff.pv "$f" && { echo "control $(basename "$f"): edit did not apply"; fail=1; }
+done
+for f in "$tmp/handoff.pv" "$tmp/handoff_offer_public.pv" "$tmp/handoff_ret_unbound.pv" "$tmp/handoff_no_ret_check.pv" "$tmp/handoff_wake_public.pv"; do
   "$PV" "$f" > "$f.out" 2>&1 || { echo "proverif failed on $f"; tail -5 "$f.out"; fail=1; }
 done
 D="$tmp/handoff.pv"
@@ -126,9 +132,17 @@ expect "$D" "not attacker(secret_req[])" true
 expect "$D" "event(WGotReq(r,m)) && event(AConfirmed(o_2,r)) ==> event(ASentReq(r,m))" true
 expect "$D" "event(WApproved(o_2,r,hostA)) ==> event(AAccepted(o_2,r))" false
 expect "$D" "not event(AConfirmed(o_2,r))" false
-[ "$(grep -c '^RESULT' "$D.out")" = 5 ] || { echo "FAIL handoff.pv: query count changed"; fail=1; }
+expect "$D" "event(WWakeA(o_2,h)) && event(AOfferSent(o_2)) ==> h = hostA" true
+expect "$D" "event(AWoken(o_2)) ==> event(WWakeA(o_2,hostA))" false
+expect "$D" "not event(WWoken(o_2))" false
+[ "$(grep -c '^RESULT' "$D.out")" = 8 ] || { echo "FAIL handoff.pv: query count changed"; fail=1; }
 expect "$tmp/handoff_offer_public.pv" "inj-event(AConfirmed(o_2,r)) ==> inj-event(WApproved(o_2,r,hostA))" false
 expect "$tmp/handoff_ret_unbound.pv" "inj-event(AConfirmed(o_2,r)) ==> inj-event(WApproved(o_2,r,hostA))" false
+expect "$tmp/handoff_no_ret_check.pv" "inj-event(AConfirmed(o_2,r)) ==> inj-event(WApproved(o_2,r,hostA))" false
+expect "$tmp/handoff_wake_public.pv" "event(WWakeA(o_2,h)) && event(AOfferSent(o_2)) ==> h = hostA" false
+# the wake link needs no check of its own for the approval: W still shows the
+# AppHello's host, so A's confirmation keeps its guarantee
+expect "$tmp/handoff_wake_public.pv" "inj-event(AConfirmed(o_2,r)) ==> inj-event(WApproved(o_2,r,hostA))" true
 
 # ohttp.pv (§3.1) and three controls:
 #   offer channel public        keys_hash no longer pins the gateway: secrecy fails

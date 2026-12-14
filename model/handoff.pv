@@ -8,7 +8,14 @@
    return link, so A reads ret from the public channel. A confirms the
    pairing only when ret equals the value of its own session.
    The handshake is §4 as in connect.pv, without the rekey and the status
-   query; X-Wing is one IND-CCA KEM. *)
+   query; X-Wing is one IND-CCA KEM.
+   Each side does its mailbox I/O only in the foreground, and the turn
+   passes by wake links: A names its return link in message 0 too; W, once
+   message 1 is stored, opens that link (wake to A); A, once message 2 is
+   stored, opens W's link (wake to W). A wake carries the constant `wake`
+   and nothing else, and any app can open either link, so both wakes travel
+   on the public channel c. W refuses an AppHello whose return link differs
+   from message 0's. *)
 
 free c: channel.
 free toW: channel [private].
@@ -31,6 +38,8 @@ fun adec(bitstring, bitstring, bitstring): bitstring
 const l_commit, l_hs, l_msg0, l_split, l_epoch, l_msg, l_id0, l_sas, l_sas_commit, l_ret, t_req: bitstring.
 (* the real app's return host; the attacker may name it too *)
 const hostA: bitstring.
+(* the text of a wake link (§2.2) *)
+const wake: bitstring.
 
 free secret_req: bitstring [private].
 
@@ -40,6 +49,9 @@ event AConfirmed(bitstring, bitstring).      (* offer, root: ret matched *)
 event ASentReq(bitstring, bitstring).
 event WApproved(bitstring, bitstring, bitstring).   (* offer, root, host shown *)
 event WGotReq(bitstring, bitstring).
+event WWakeA(bitstring, bitstring).                 (* offer, link W opens to wake A *)
+event AWoken(bitstring).                            (* offer *)
+event WWoken(bitstring).                            (* offer *)
 
 (* A confirms only a session the person approved on W, once *)
 query o: bitstring, r: bitstring; inj-event(AConfirmed(o, r)) ==> inj-event(WApproved(o, r, hostA)).
@@ -53,15 +65,24 @@ query r: bitstring, m: bitstring, o: bitstring;
 query o: bitstring, r: bitstring; event(WApproved(o, r, hostA)) ==> event(AAccepted(o, r)).
 (* positive control: expected false (A can confirm) *)
 query o: bitstring, r: bitstring; event(AConfirmed(o, r)).
+(* the link W wakes for A's offer is the one A named: no app redirects it *)
+query o: bitstring, h: bitstring; event(WWakeA(o, h)) && event(AOfferSent(o)) ==> h = hostA.
+(* a wake is unauthenticated: expected false (any app can wake A) *)
+query o: bitstring; event(AWoken(o)) ==> event(WWakeA(o, hostA)).
+(* positive control: expected false (W is woken and reads message 2) *)
+query o: bitstring; event(WWoken(o)).
 
 let App(req: bitstring) =
   new psk: bitstring;
   new skA: skey;
   let offer = (psk, H((l_commit, pk(skA)))) in
   event AOfferSent(offer);
-  out(toW, offer);
+  (* the handoff does not wait for W to take the offer *)
+  (out(toW, offer)) | (
   new nA: bitstring;
-  out(c, aenc(kdf1(l_msg0, psk), kdf1(l_id0, psk), (pk(skA), H((l_sas_commit, nA)))));
+  out(c, aenc(kdf1(l_msg0, psk), kdf1(l_id0, psk), (pk(skA), H((l_sas_commit, nA)), hostA)));
+  in(c, =wake);
+  event AWoken(offer);
   in(c, (ct1: bitstring, c1: bitstring));
   let h0 = H((H(l_hs), offer, pk(skA))) in
   let ck0 = kdf1(H(l_hs), psk) in
@@ -82,16 +103,18 @@ let App(req: bitstring) =
   let root = kdf1(ck2, l_split) in
   event AAccepted(offer, root);
   out(c, (c2a, c2b));
+  out(c, wake);
   in(c, ret: bitstring);
   if ret = H((l_ret, H((l_sas, pk(skA), pkE, nA, nW))))(*RET_A*) then
   event AConfirmed(offer, root);
   event ASentReq(root, req);
-  out(c, aenc(kdf2(kdf1(root, l_epoch), l_msg), t_req, req)).
+  out(c, aenc(kdf2(kdf1(root, l_epoch), l_msg), t_req, req))).
 
 let Wallet(offer: bitstring) =
   let (psk: bitstring, commit: bitstring) = offer in
   in(c, f0: bitstring);
-  let (pkA: bitstring, cA: bitstring) = adec(kdf1(l_msg0, psk), kdf1(l_id0, psk), f0) in
+  let (pkA: bitstring, cA: bitstring, link0: bitstring) = adec(kdf1(l_msg0, psk), kdf1(l_id0, psk), f0) in
+  let wl: bitstring = link0(*WAKE_LINK*) in
   if H((l_commit, pkA)) = commit then
   let h0 = H((H(l_hs), offer, pkA)) in
   let ck0 = kdf1(H(l_hs), psk) in
@@ -106,6 +129,10 @@ let Wallet(offer: bitstring) =
   let c1 = aenc(k1, h1, (pk(skE), nW)) in
   let h2 = H((h1, c1)) in
   out(c, (ct1, c1));
+  event WWakeA(offer, wl);
+  out(c, (wake, wl));
+  in(c, =wake);
+  event WWoken(offer);
   in(c, (c2a: bitstring, c2b: bitstring));
   let ct2 = adec(k1, h2, c2a) in
   let h3 = H((h2, c2a)) in
@@ -114,6 +141,7 @@ let Wallet(offer: bitstring) =
   let k2 = kdf2(ck1, ss2) in
   let (nA: bitstring, host: bitstring) = adec(k2, h3, c2b) in
   if H((l_sas_commit, nA)) = cA then
+  if host = wl then
   let root = kdf1(ck2, l_split) in
   event WApproved(offer, root, host);
   let ret = H((l_ret, H((l_sas, pkA, pk(skE), nA, nW))))(*RET_W*) in
