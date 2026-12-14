@@ -84,8 +84,12 @@ class TestApp {
   AppPairing? pairing;
   Session? session;
 
-  /// The confirmation code this side shows (§4.4).
+  /// The confirmation code this side shows (§4.4); not shown when
+  /// [handoff] is set.
   String? code;
+
+  /// Set when the pairing is one of §2.2: the wallet's return confirms it.
+  bool handoff = false;
 
   /// What the wallet declared at pairing (§6.1).
   WalletHello? wallet;
@@ -110,10 +114,19 @@ class TestApp {
     final paired = p.onMsg1(Fetched(id: id, frame: f), now());
     session = p.session();
     code = paired.confirmationCode;
+    handoff = paired.handoff;
     wallet = paired.wallet;
     await mailbox.put(paired.msg2.id, paired.msg2.frame);
     return true;
   }
+
+  /// Whether [url], opened as this app's return link, confirms the pairing
+  /// (§2.2, iOS).
+  bool confirmReturnLink(String url) => pairing!.confirmHandoffLink(url);
+
+  /// Whether [retText], from the extra `zeconnect.extra.RETURN`, confirms
+  /// the pairing (§2.2, Android).
+  bool confirmReturnText(String retText) => pairing!.confirmHandoffExtra(retText);
 
   /// Sends a payment request; returns its request id.
   Future<Uint8List> request(List<PaymentSpec> payments) async {

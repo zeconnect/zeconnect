@@ -27,6 +27,14 @@ class HandoffRefused implements Exception {
   String toString() => 'HandoffRefused: $reason';
 }
 
+/// Two offers were handed over while the first was unconfirmed: both are
+/// dropped (§2.2). Tell the person that two apps tried to connect at once.
+class ConcurrentOffers implements Exception {
+  const ConcurrentOffers();
+  @override
+  String toString() => 'ConcurrentOffers: two apps tried to connect at once';
+}
+
 final _base64Url = RegExp(r'^[A-Za-z0-9_-]+$');
 final _linkPrefix =
     RegExp(r'^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(/[A-Za-z0-9._~-]+)+$');

@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'ffi/zeconnect_ffi.dart';
+import 'handoff.dart' show ConcurrentOffers;
 import 'mailbox.dart';
 import 'state.dart';
 
@@ -222,7 +223,19 @@ class WalletConnector extends ChangeNotifier {
   AppHello? app;
 
   /// Shown during [WalletPhase.confirming]; the app shows the same code.
+  /// Not shown when [handoff] is set: the app shows none.
   String? confirmationCode;
+
+  /// Set during [WalletPhase.confirming] when the pairing is one of §2.2:
+  /// the wallet shows the app's name and the return target
+  /// ([AppHello.returnLink]'s host on iOS, the launching package's label
+  /// on Android) instead of a code, and [confirm] returns the
+  /// [HandoffReturn] to deliver.
+  bool handoff = false;
+
+  /// Whether the pairing being made came by §2.1 (an intent or a Universal
+  /// Link), for the refusal of concurrent offers (§2.2).
+  bool _handedOver = false;
 
   /// The last refusal or mailbox failure, for display.
   Object? lastError;
@@ -426,11 +439,31 @@ class WalletConnector extends ChangeNotifier {
   /// expired or malformed offer. On success [offerAppName] is set and the
   /// handshake starts; [poll] carries it on until [phase] is
   /// [WalletPhase.confirming]. The value is the offer's app name.
-  Future<Outcome<String>> pairFromOfferText(String text) => _act(() async {
+  ///
+  /// [handedOver]: the offer came by §2.1, from `offerFromIntentExtra` or
+  /// `offerFromLink`. A second such offer while one is still unconfirmed
+  /// is refused with [ConcurrentOffers], and the unconfirmed one is
+  /// dropped with it (§2.2).
+  ///
+  /// [canReturn]: the wallet can return to the app that handed the offer
+  /// over (§2.2): on iOS always, on Android only when
+  /// `getLaunchedFromPackage()` is non-null. Only then does this pairing
+  /// declare `handoffReturn`, and only when [wallet] declares it; otherwise
+  /// the codes of §4.4 are compared. Requires [handedOver].
+  Future<Outcome<String>> pairFromOfferText(String text, {bool handedOver = false, bool canReturn = false}) =>
+      _act(() async {
+        if (canReturn && !handedOver) {
+          throw ArgumentError('canReturn applies only to an offer handed over (§2.1)');
+        }
+        if (handedOver && _handedOver && (phase == WalletPhase.handshaking || phase == WalletPhase.confirming)) {
+          await _dropForConcurrentOffer();
+          throw const ConcurrentOffers();
+        }
         if (phase != WalletPhase.idle) {
           throw StateError('a pairing or session is already active');
         }
-        final p = WalletPairing.fromOfferText(text.trim(), _clock(), wallet);
+        final hello = wallet.copyWith(handoffReturn: wallet.handoffReturn && canReturn);
+        final p = WalletPairing.fromOfferText(text.trim(), _clock(), hello);
         final scanned = p.offer();
         _pairing = p;
         _scanned = scanned;
@@ -443,11 +476,31 @@ class WalletConnector extends ChangeNotifier {
         confirmationCode = null;
         ended = null;
         lastError = null;
+        handoff = false;
+        _handedOver = handedOver;
         phase = WalletPhase.handshaking;
         _notify();
         await _stepHandshake();
         return Done(scanned.appName);
       });
+
+  /// Ends the unconfirmed pairing for a second offer handed over (§2.2).
+  /// After message 2 the app holds a session, so Revoke is sent as for
+  /// [reject]; a mailbox failure leaves it in the outbox.
+  Future<void> _dropForConcurrentOffer() async {
+    if (phase == WalletPhase.handshaking) {
+      _endPairing();
+      return;
+    }
+    final relay = _scanned!.route.relay;
+    final out = _unconfirmed!.revoke();
+    _endPairing();
+    try {
+      await _send(StoredFrame(relay, out.id, out.frame));
+    } on MailboxException catch (e) {
+      lastError = e;
+    }
+  }
 
   void _endPairing() {
     _pairing?.close();
@@ -460,6 +513,8 @@ class WalletConnector extends ChangeNotifier {
     offerAppName = null;
     app = null;
     confirmationCode = null;
+    handoff = false;
+    _handedOver = false;
     phase = WalletPhase.idle;
   }
 
@@ -514,15 +569,25 @@ class WalletConnector extends ChangeNotifier {
     }
     await _dropHandshakeFrame(mb, sc.msg2Id);
     _unconfirmed = p.session();
-    p.close();
-    _pairing = null;
+    // A pairing of §2.2 stays open: its return is taken from it only once
+    // the person approves, in [confirm].
+    if (!paired.handoff) {
+      p.close();
+      _pairing = null;
+    }
     app = paired.app;
     confirmationCode = paired.confirmationCode;
+    handoff = paired.handoff;
     phase = WalletPhase.confirming;
   }
 
-  /// The person saw the same code on both screens. Persists the session.
-  Future<Outcome<void>> confirm() => _act(() async {
+  /// The person saw the same code on both screens, or approved the app
+  /// (§2.2). Persists the session. When [handoff] is set the value is the
+  /// return to deliver: on iOS open [HandoffReturn.link] only as a
+  /// Universal Link, on Android send [HandoffReturn.retText] in the extra
+  /// `zeconnect.extra.RETURN` of an explicit intent to the launching
+  /// package. When iOS opens no app, call [revoke]. Otherwise null.
+  Future<Outcome<HandoffReturn?>> confirm() => _act(() async {
         if (phase != WalletPhase.confirming) throw StateError('nothing to confirm');
         _session = _unconfirmed;
         _relay = _scanned!.route.relay;
@@ -533,12 +598,18 @@ class WalletConnector extends ChangeNotifier {
           _relay = null;
           rethrow;
         }
+        final p = _pairing;
+        final ret = handoff ? p!.approveHandoff() : null;
+        p?.close();
+        _pairing = null;
         _unconfirmed = null;
         _scanned = null;
         offerAppName = null;
         confirmationCode = null;
+        handoff = false;
+        _handedOver = false;
         phase = WalletPhase.paired;
-        return const Done(null);
+        return Done(ret);
       });
 
   /// The codes differ, or the person cancelled. During the handshake this

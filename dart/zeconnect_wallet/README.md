@@ -256,6 +256,38 @@ example:
 The page at the path, reached when your wallet is not installed, should
 say so and must run no script that reads the fragment.
 
+### Approving without a code
+
+When the offer was handed over and you can return to the app that sent it,
+the app can skip the code (CONNECT §2.2). Declare `handoffReturn: true` in
+your WalletHello and say how the offer arrived:
+
+```dart
+// iOS: canReturn is always true for a Universal Link.
+// Android: true only when Activity.getLaunchedFromPackage() is non-null.
+await connector.pairFromOfferText(text, handedOver: true, canReturn: launcher != null);
+```
+
+Once `phase` is `confirming`, `connector.handoff` says which screen to show.
+When it is set, show `connector.app!.appName` and the return target (iOS:
+the host of `connector.app!.returnLink`; Android: the launching package's
+label) with Approve and Reject, and no code. `confirm()` persists the
+session and returns the `HandoffReturn`:
+
+```dart
+final o = await connector.confirm();
+if (o case Done(value: final ret?)) {
+  // iOS: open ret.link only as a Universal Link (universalLinksOnly);
+  //      if iOS opens no app, call connector.revoke().
+  // Android: explicit intent, action 'zeconnect.action.RETURN', package =
+  //      the launching package, extra 'zeconnect.extra.RETURN' = ret.retText.
+}
+```
+
+A second handed-over offer that arrives before the first is confirmed is
+refused with `ConcurrentOffers`, and the first is dropped with it: tell the
+person that two apps tried to connect at once.
+
 ## 7. Approve requests
 
 `connector.requests` is the queue for your approval screen, oldest first.

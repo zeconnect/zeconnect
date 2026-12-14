@@ -29,6 +29,7 @@ export 'src/ffi/zeconnect_ffi.dart'
         ConnectErrorExceptionUnknownRequest,
         ConnectErrorExceptionWrongDirection,
         ConnectErrorExceptionWrongNetwork,
+        HandoffReturn,
         Network,
         RequestState,
         SwapPaymentSpec,

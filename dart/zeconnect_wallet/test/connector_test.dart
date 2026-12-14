@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zeconnect_wallet/src/ffi/zeconnect_ffi.dart';
 import 'package:zeconnect_wallet/src/mailbox.dart';
 import 'package:zeconnect_wallet/src/state.dart';
-import 'package:zeconnect_wallet/testing.dart' show TestMailbox;
+import 'package:zeconnect_wallet/testing.dart' show TestApp, TestMailbox;
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
 import 'support.dart';
@@ -51,6 +51,7 @@ void main() {
     bool queries = true,
     int maxPayments = 0,
     bool swaps = false,
+    bool handoffReturn = false,
     RequestStatusHandler? requestStatus,
     TxStatusHandler? txStatus,
   }) =>
@@ -63,7 +64,7 @@ void main() {
             queries: queries,
             maxPayments: maxPayments,
             swaps: swaps,
-            handoffReturn: false),
+            handoffReturn: handoffReturn),
         store: store,
         mailboxFactory: client?.wrap,
         clock: () => now,
@@ -1273,5 +1274,160 @@ void main() {
     final r = await nextRequest(w);
     expect(r.payments.single.amountZat, 7);
     expect(w.requests.length, 1);
+  });
+
+  group('same-device pairing without a code (§2.2)', () {
+    const returnLink = 'https://my-app.example/zeconnect/return';
+    const appHello = AppHello(appName: 'Test App', maxZat: 2100000000000000, returnLink: returnLink);
+
+    /// Reads [app]'s offer into [w] and completes the handshake.
+    Future<void> handshake(WalletConnector w, TestApp app,
+        {bool handedOver = true, bool canReturn = true}) async {
+      final text = await app.offer();
+      expect(await w.pairFromOfferText(text, handedOver: handedOver, canReturn: canReturn), isA<Done<String>>());
+      expect(await app.acceptMsg1(), isTrue);
+      expect(await w.poll(), isA<Done<void>>());
+      expect(w.phase, WalletPhase.confirming);
+    }
+
+    Future<WalletConnector> opened({bool handoffReturn = true, WalletStore? store}) async {
+      final w = connector(store ?? MemoryWalletStore(), handoffReturn: handoffReturn);
+      expect(await w.open(), isA<Done<void>>());
+      return w;
+    }
+
+    test('approval returns the link and text the app confirms, and the session works', () async {
+      final w = await opened();
+      final app = TestApp(server.route, () => now, hello: appHello);
+      await handshake(w, app);
+      expect(w.handoff, isTrue);
+      expect(app.handoff, isTrue);
+      expect(w.app!.returnLink, returnLink);
+      final o = await w.confirm();
+      final ret = (o as Done<HandoffReturn?>).value!;
+      expect(w.phase, WalletPhase.paired);
+      expect(w.handoff, isFalse);
+      expect(ret.link, '$returnLink#${ret.retText}');
+      expect(ret.retText, startsWith('zeconnect1r:'));
+      expect(ret.retText.length, 55);
+      expect(app.confirmReturnLink(ret.link), isTrue);
+      expect(app.confirmReturnText(ret.retText), isTrue);
+      final id = await app.request([PaymentSpec(address: orchardUa2, amountZat: 5, label: null)]);
+      final r = await nextRequest(w);
+      expect(r.requestId, id);
+      app.close();
+    });
+
+    test('a return from another pairing is refused by the app', () async {
+      final w1 = await opened();
+      final a1 = TestApp(server.route, () => now, hello: appHello);
+      await handshake(w1, a1);
+      final r1 = ((await w1.confirm()) as Done<HandoffReturn?>).value!;
+      final w2 = await opened();
+      final a2 = TestApp(server.route, () => now, hello: appHello);
+      await handshake(w2, a2);
+      final r2 = ((await w2.confirm()) as Done<HandoffReturn?>).value!;
+      expect(r1.retText, isNot(r2.retText));
+      expect(a1.confirmReturnLink(r2.link), isFalse);
+      expect(a1.confirmReturnText(r2.retText), isFalse);
+      expect(a1.confirmReturnLink(r1.link), isTrue);
+      a1.close();
+      a2.close();
+    });
+
+    test('codes are compared when the wallet cannot return, the offer was scanned, or the wallet does not declare it',
+        () async {
+      for (final (handedOver, canReturn, declares) in [(true, false, true), (false, false, true), (true, true, false)]) {
+        final w = await opened(handoffReturn: declares);
+        final app = TestApp(server.route, () => now, hello: appHello);
+        await handshake(w, app, handedOver: handedOver, canReturn: canReturn);
+        expect(w.handoff, isFalse, reason: '$handedOver $canReturn $declares');
+        expect(app.handoff, isFalse, reason: 'the app shows its code');
+        expect(w.confirmationCode, app.code);
+        expect(((await w.confirm()) as Done<HandoffReturn?>).value, isNull);
+        expect(w.phase, WalletPhase.paired);
+        app.close();
+      }
+    });
+
+    test('canReturn without an offer handed over is refused', () async {
+      final w = await opened();
+      final app = TestApp(server.route, () => now, hello: appHello);
+      final o = await w.pairFromOfferText(await app.offer(), canReturn: true);
+      expect((o as Refused).cause, isA<ArgumentError>());
+      expect(w.phase, WalletPhase.idle);
+      app.close();
+    });
+
+    test('a second offer handed over drops both, during the handshake and at approval', () async {
+      for (final atApproval in [false, true]) {
+        final w = await opened();
+        final first = TestApp(server.route, () => now, hello: appHello);
+        if (atApproval) {
+          await handshake(w, first);
+        } else {
+          expect(await w.pairFromOfferText(await first.offer(), handedOver: true, canReturn: true), isA<Done<String>>());
+          expect(w.phase, WalletPhase.handshaking);
+        }
+        final second = TestApp(server.route, () => now, hello: appHello);
+        final o = await w.pairFromOfferText(await second.offer(), handedOver: true, canReturn: true);
+        expect((o as Refused).cause, isA<ConcurrentOffers>());
+        expect(w.phase, WalletPhase.idle);
+        expect(w.handoff, isFalse);
+        expect(w.app, isNull);
+        expect(await w.confirm(), isA<Refused<HandoffReturn?>>(), reason: 'nothing left to approve');
+        if (atApproval) {
+          expect(await first.nextEvent(), isA<EventRevoked>(), reason: 'the first app forgets its session');
+        }
+        // A third offer, alone, pairs.
+        final third = TestApp(server.route, () => now, hello: appHello);
+        await handshake(w, third);
+        expect(((await w.confirm()) as Done<HandoffReturn?>).value, isNotNull);
+        for (final a in [first, second, third]) {
+          a.close();
+        }
+      }
+    });
+
+    test('a scanned offer, or one handed over during a scanned pairing, leaves the first pairing as it was', () async {
+      for (final (firstHanded, secondHanded) in [(true, false), (false, true)]) {
+        final w = await opened();
+        final first = TestApp(server.route, () => now, hello: appHello);
+        await handshake(w, first, handedOver: firstHanded, canReturn: firstHanded);
+        final second = TestApp(server.route, () => now, hello: appHello);
+        final o = await w.pairFromOfferText(await second.offer(), handedOver: secondHanded, canReturn: secondHanded);
+        expect((o as Refused).cause, isA<StateError>());
+        expect(w.phase, WalletPhase.confirming);
+        expect(w.handoff, firstHanded);
+        expect(await w.confirm(), isA<Done<HandoffReturn?>>());
+        first.close();
+        second.close();
+      }
+    });
+
+    test('a store that fails at approval returns nothing; approving again returns the same', () async {
+      final st = CrashingStore();
+      final w = await opened(store: st);
+      final app = TestApp(server.route, () => now, hello: appHello);
+      await handshake(w, app);
+      st.crashWhen = (s) => s.session != null;
+      expect(await w.confirm(), isA<Refused<HandoffReturn?>>());
+      expect(w.phase, WalletPhase.confirming);
+      expect(w.handoff, isTrue);
+      final ret = ((await w.confirm()) as Done<HandoffReturn?>).value!;
+      expect(app.confirmReturnText(ret.retText), isTrue);
+      app.close();
+    });
+
+    test('reject at approval sends Revoke and returns nothing', () async {
+      final w = await opened();
+      final app = TestApp(server.route, () => now, hello: appHello);
+      await handshake(w, app);
+      expect(await w.reject(), isA<Done<void>>());
+      expect(w.phase, WalletPhase.idle);
+      expect(w.handoff, isFalse);
+      expect(await app.nextEvent(), isA<EventRevoked>());
+      app.close();
+    });
   });
 }
