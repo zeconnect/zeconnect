@@ -750,6 +750,26 @@ void main() {
     expect(app.acceptMsg1, throwsA(isA<ConnectErrorExceptionExpired>()));
   });
 
+  test('a handshake ends at the offer\'s expiry when that comes before the timeout', () async {
+    for (final ttl in [1, 60, 299]) {
+      final w = connector(MemoryWalletStore());
+      await w.open();
+      final app = AppDriver(server.route, () => now);
+      final made = now;
+      await w.pairFromOfferText(await app.offer(ttl: ttl));
+      now = made + ttl;
+      expect(await w.poll(), isA<Done<void>>());
+      expect(w.phase, WalletPhase.handshaking, reason: 'ttl $ttl: the expiry second itself is in time');
+      now += 1;
+      final o = await w.poll();
+      expect((o as Refused).cause, isA<ConnectErrorExceptionExpired>(), reason: 'ttl $ttl');
+      expect(w.phase, WalletPhase.idle);
+      // honest: the idle connector takes the next offer
+      expect(await w.pairFromOfferText(await app.offer()), isA<Done<String>>());
+      expect(w.phase, WalletPhase.handshaking);
+    }
+  });
+
   test('a mailbox failure is cleared by the next poll that reaches it; other errors stay', () async {
     final client = SwitchableClient();
     final (w, app, _) = await paired(client: client);
@@ -1387,6 +1407,45 @@ void main() {
           a.close();
         }
       }
+    });
+
+    test('a handed-over offer whose app gave up stops holding the wallet at its expiry', () async {
+      for (final viaPoll in [false, true]) {
+        final w = await opened();
+        final gone = TestApp(server.route, () => now, hello: appHello);
+        final made = now;
+        // The app never reads message 1: it was in the background, or dropped the pairing.
+        expect(await w.pairFromOfferText(await gone.offer(ttl: 60), handedOver: true, canReturn: true),
+            isA<Done<String>>());
+        expect(await w.poll(), isA<Done<void>>());
+        expect(w.phase, WalletPhase.handshaking);
+        now = made + 61;
+        if (viaPoll) {
+          expect((await w.poll() as Refused).cause, isA<ConnectErrorExceptionExpired>());
+          expect(w.phase, WalletPhase.idle);
+        }
+        // The next offer pairs, with or without a poll in between.
+        final next = TestApp(server.route, () => now, hello: appHello);
+        await handshake(w, next);
+        expect(((await w.confirm()) as Done<HandoffReturn?>).value, isNotNull, reason: 'poll: $viaPoll');
+        gone.close();
+        next.close();
+      }
+    });
+
+    test('before its expiry a handed-over offer still refuses a second one', () async {
+      final w = await opened();
+      final first = TestApp(server.route, () => now, hello: appHello);
+      final made = now;
+      expect(await w.pairFromOfferText(await first.offer(ttl: 60), handedOver: true, canReturn: true),
+          isA<Done<String>>());
+      now = made + 60;
+      final second = TestApp(server.route, () => now, hello: appHello);
+      final o = await w.pairFromOfferText(await second.offer(), handedOver: true, canReturn: true);
+      expect((o as Refused).cause, isA<ConcurrentOffers>());
+      expect(w.phase, WalletPhase.idle);
+      first.close();
+      second.close();
     });
 
     test('a scanned offer, or one handed over during a scanned pairing, leaves the first pairing as it was', () async {

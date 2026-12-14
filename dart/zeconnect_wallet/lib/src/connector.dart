@@ -5,6 +5,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -200,9 +201,9 @@ class WalletConnector extends ChangeNotifier {
   final WalletStore store;
   final Duration pollEvery;
 
-  /// How long after reading an offer the wallet waits for message 2. The
-  /// offer's own expiry is checked by the core when it is read; §2 bounds it
-  /// at 300 s.
+  /// How long after reading an offer the wallet waits for message 2, at
+  /// most: the handshake also ends at the offer's own expiry (§2), which is
+  /// at most 300 s after the offer was made.
   final Duration handshakeTimeout;
 
   /// How long after reading a handed-over offer the person has to approve
@@ -477,6 +478,9 @@ class WalletConnector extends ChangeNotifier {
         if (canReturn && !handedOver) {
           throw ArgumentError('canReturn applies only to an offer handed over (§2.1)');
         }
+        // A handshake past its deadline is over, whether or not a poll
+        // has noticed yet.
+        if (phase == WalletPhase.handshaking && _clock() > _deadline) _endPairing();
         if (handedOver && _handedOver && (phase == WalletPhase.handshaking || phase == WalletPhase.confirming)) {
           await _dropForConcurrentOffer();
           throw const ConcurrentOffers();
@@ -492,7 +496,10 @@ class WalletConnector extends ChangeNotifier {
         _routes[scanned.route.relay] = scanned.route;
         _msg1 = null;
         _msg1Sent = false;
-        _deadline = _clock() + handshakeTimeout.inSeconds;
+        // The core refuses every frame after the offer's expiry (§2), so
+        // the handshake ends there too, and a handed-over offer the app
+        // has dropped no longer holds this wallet.
+        _deadline = min(_clock() + handshakeTimeout.inSeconds, scanned.expiry);
         offerAppName = scanned.appName;
         app = null;
         confirmationCode = null;
