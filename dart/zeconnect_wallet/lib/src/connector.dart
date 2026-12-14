@@ -175,6 +175,7 @@ class WalletConnector extends ChangeNotifier {
     int Function()? clock,
     this.pollEvery = const Duration(seconds: 2),
     this.handshakeTimeout = const Duration(seconds: 300),
+    this.approveTimeout = const Duration(seconds: 60),
     this.requestStatus,
     this.txStatus,
     @visibleForTesting Mailbox Function(MailboxRoute route, http.Client client)? mailboxFactory,
@@ -203,6 +204,12 @@ class WalletConnector extends ChangeNotifier {
   /// offer's own expiry is checked by the core when it is read; §2 bounds it
   /// at 300 s.
   final Duration handshakeTimeout;
+
+  /// How long after reading a handed-over offer the person has to approve
+  /// a pairing of §2.2 ([handoff]); [approveBy] is the deadline. The app's
+  /// offer expires no later, so a later approval would reach an app that
+  /// has dropped the pairing.
+  final Duration approveTimeout;
 
   final http.Client _http;
   final Mailbox Function(MailboxRoute route, http.Client client) _newMailbox;
@@ -236,6 +243,21 @@ class WalletConnector extends ChangeNotifier {
   /// Whether the pairing being made came by §2.1 (an intent or a Universal
   /// Link), for the refusal of concurrent offers (§2.2).
   bool _handedOver = false;
+
+  int _approveBy = 0;
+
+  /// Unix seconds by which a pairing of §2.2 must be approved ([confirm]);
+  /// null unless [handoff] is set. Show the time left on the Approve
+  /// button ([approveSecondsLeft]); past it [confirm] is refused and [poll]
+  /// drops the pairing.
+  int? get approveBy => handoff ? _approveBy : null;
+
+  /// Seconds left until [approveBy], never below 0; null unless [handoff].
+  int? get approveSecondsLeft {
+    if (!handoff) return null;
+    final left = _approveBy - _clock();
+    return left < 0 ? 0 : left;
+  }
 
   /// The last refusal or mailbox failure, for display.
   Object? lastError;
@@ -478,11 +500,25 @@ class WalletConnector extends ChangeNotifier {
         lastError = null;
         handoff = false;
         _handedOver = handedOver;
+        _approveBy = _clock() + approveTimeout.inSeconds;
         phase = WalletPhase.handshaking;
         _notify();
         await _stepHandshake();
         return Done(scanned.appName);
       });
+
+  /// Drops the pairing awaiting confirmation with Revoke, as [reject] does;
+  /// a mailbox failure leaves the Revoke in the outbox.
+  Future<void> _dropUnapproved() async {
+    final relay = _scanned!.route.relay;
+    final out = _unconfirmed!.revoke();
+    _endPairing();
+    try {
+      await _send(StoredFrame(relay, out.id, out.frame));
+    } on MailboxException catch (e) {
+      lastError = e;
+    }
+  }
 
   /// Ends the unconfirmed pairing for a second offer handed over (§2.2).
   /// After message 2 the app holds a session, so Revoke is sent as for
@@ -492,14 +528,7 @@ class WalletConnector extends ChangeNotifier {
       _endPairing();
       return;
     }
-    final relay = _scanned!.route.relay;
-    final out = _unconfirmed!.revoke();
-    _endPairing();
-    try {
-      await _send(StoredFrame(relay, out.id, out.frame));
-    } on MailboxException catch (e) {
-      lastError = e;
-    }
+    await _dropUnapproved();
   }
 
   void _endPairing() {
@@ -589,6 +618,10 @@ class WalletConnector extends ChangeNotifier {
   /// package. When iOS opens no app, call [revoke]. Otherwise null.
   Future<Outcome<HandoffReturn?>> confirm() => _act(() async {
         if (phase != WalletPhase.confirming) throw StateError('nothing to confirm');
+        if (handoff && _clock() > _approveBy) {
+          await _dropUnapproved();
+          throw const ConnectErrorExceptionExpired();
+        }
         _session = _unconfirmed;
         _relay = _scanned!.route.relay;
         try {
@@ -766,8 +799,12 @@ class WalletConnector extends ChangeNotifier {
             await _stepHandshake();
           case WalletPhase.paired:
             await _pollSession();
-          case WalletPhase.idle:
           case WalletPhase.confirming:
+            if (handoff && _clock() > _approveBy) {
+              await _dropUnapproved();
+              throw const ConnectErrorExceptionExpired();
+            }
+          case WalletPhase.idle:
             break;
         }
         if (_deletes.isNotEmpty) failed ??= _deleteFailure;

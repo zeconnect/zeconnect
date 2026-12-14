@@ -271,8 +271,13 @@ await connector.pairFromOfferText(text, handedOver: true, canReturn: launcher !=
 Once `phase` is `confirming`, `connector.handoff` says which screen to show.
 When it is set, show `connector.app!.appName` and the return target (iOS:
 the host of `connector.app!.returnLink`; Android: the launching package's
-label) with Approve and Reject, and no code. `confirm()` persists the
-session and returns the `HandoffReturn`:
+label) with Approve and Reject, and no code. Show the time left on the
+Approve button: `connector.approveSecondsLeft` counts down from
+`approveTimeout` (60 s by default) after the offer was read, and past
+`connector.approveBy` `confirm()` is refused with
+`ConnectErrorExceptionExpired` and `poll()` drops the pairing, telling
+the app. `confirm()` persists the session and returns the
+`HandoffReturn`:
 
 ```dart
 final o = await connector.confirm();

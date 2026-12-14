@@ -1419,6 +1419,50 @@ void main() {
       app.close();
     });
 
+    test('approval has 60 s from reading the offer; later it is refused and the app told', () async {
+      for (final viaPoll in [false, true]) {
+        final w = await opened();
+        final app = TestApp(server.route, () => now, hello: appHello);
+        final read = now;
+        await handshake(w, app);
+        expect(w.approveBy, read + 60);
+        now += 20;
+        expect(w.approveSecondsLeft, 60 - 20);
+        now = read + 61;
+        expect(w.approveSecondsLeft, 0);
+        final o = viaPoll ? await w.poll() : await w.confirm();
+        expect((o as Refused).cause, isA<ConnectErrorExceptionExpired>(), reason: 'poll: $viaPoll');
+        expect(w.phase, WalletPhase.idle);
+        expect(w.handoff, isFalse);
+        expect(w.approveBy, isNull);
+        expect(await app.nextEvent(), isA<EventRevoked>());
+        expect(await w.confirm(), isA<Refused<HandoffReturn?>>(), reason: 'nothing left to approve');
+        app.close();
+      }
+    });
+
+    test('at the last second approval is taken; code pairings have no such deadline', () async {
+      final w = await opened();
+      final app = TestApp(server.route, () => now, hello: appHello);
+      final read = now;
+      await handshake(w, app);
+      now = read + 60;
+      expect(await w.poll(), isA<Done<void>>());
+      expect(((await w.confirm()) as Done<HandoffReturn?>).value, isNotNull);
+      app.close();
+
+      final w2 = await opened();
+      final app2 = TestApp(server.route, () => now, hello: appHello);
+      await handshake(w2, app2, canReturn: false);
+      expect(w2.approveBy, isNull);
+      expect(w2.approveSecondsLeft, isNull);
+      now += 200;
+      expect(await w2.poll(), isA<Done<void>>());
+      expect(w2.phase, WalletPhase.confirming);
+      expect(((await w2.confirm()) as Done<HandoffReturn?>).value, isNull);
+      app2.close();
+    });
+
     test('reject at approval sends Revoke and returns nothing', () async {
       final w = await opened();
       final app = TestApp(server.route, () => now, hello: appHello);
