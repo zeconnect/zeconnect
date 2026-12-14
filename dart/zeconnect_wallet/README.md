@@ -165,6 +165,8 @@ final connector = WalletConnector(
     nu63: true,           // you pay Orchard receivers into Ironwood (ZIP 326)
     queries: true,        // you answer status queries (section 8)
     maxPayments: 0,       // most payees you sign in one transaction; 0 = no limit
+    swaps: false,         // you run USDC swaps for the app (docs/SWAP.md)
+    handoffReturn: false, // you return to the app by its link (section 2.2)
   ),
   store: SecureWalletStore('zeconnect.app1'),
   requestStatus: myRequestStatus, // required when queries is true
@@ -477,7 +479,7 @@ void main() {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final app = TestApp(mailbox.route, () => now); // relay on 18801
     final w = WalletConnector(
-      wallet: const WalletHello(walletName: 'W', network: Network.test, multiRecipient: true, nu63: true, queries: false, maxPayments: 0, swaps: false),
+      wallet: const WalletHello(walletName: 'W', network: Network.test, multiRecipient: true, nu63: true, queries: false, maxPayments: 0, swaps: false, handoffReturn: false),
       store: MemoryWalletStore(),
     );
     await w.open();

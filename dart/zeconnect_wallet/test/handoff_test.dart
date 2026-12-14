@@ -18,12 +18,13 @@ const hello = WalletHello(
     nu63: true,
     queries: false,
     maxPayments: 0,
-    swaps: false);
+    swaps: false,
+    handoffReturn: false);
 const prefix = 'https://wallet.example/zeconnect/pair';
 
 String offerText(String relay, String appName) {
   final route = MailboxRoute(relay: relay, ohttpRelay: relay, keysHash: Uint8List(32));
-  final p = AppPairing.create(route, AppHello(appName: appName, maxZat: 1), now, 300);
+  final p = AppPairing.create(route, AppHello(appName: appName, maxZat: 1, returnLink: null), now, 300);
   final text = p.offer().text;
   p.close();
   return text;

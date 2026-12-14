@@ -62,7 +62,8 @@ void main() {
             nu63: true,
             queries: queries,
             maxPayments: maxPayments,
-            swaps: swaps),
+            swaps: swaps,
+            handoffReturn: false),
         store: store,
         mailboxFactory: client?.wrap,
         clock: () => now,
@@ -134,7 +135,7 @@ void main() {
     final routes = <MailboxRoute>[];
     final w = WalletConnector(
       wallet: const WalletHello(
-          walletName: 'Kit Wallet', network: Network.test, multiRecipient: true, nu63: true, queries: false, maxPayments: 0, swaps: false),
+          walletName: 'Kit Wallet', network: Network.test, multiRecipient: true, nu63: true, queries: false, maxPayments: 0, swaps: false, handoffReturn: false),
       store: MemoryWalletStore(),
       mailboxFactory: (route, client) {
         routes.add(route);
@@ -956,7 +957,8 @@ void main() {
                   nu63: true,
                   queries: true,
                   maxPayments: 0,
-                  swaps: false),
+                  swaps: false,
+                  handoffReturn: false),
               store: MemoryWalletStore(),
             ),
         throwsArgumentError);

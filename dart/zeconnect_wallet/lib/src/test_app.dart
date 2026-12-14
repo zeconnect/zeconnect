@@ -71,7 +71,7 @@ Future<TestMailbox> startTestMailbox(String bin, int port) async {
 /// offer a wallet scans, completes the handshake, sends requests and
 /// queries, and reads the wallet's answers.
 class TestApp {
-  TestApp(this.route, this.now, {this.hello = const AppHello(appName: 'Test App', maxZat: 2100000000000000)})
+  TestApp(this.route, this.now, {this.hello = const AppHello(appName: 'Test App', maxZat: 2100000000000000, returnLink: null)})
       : mailbox = Mailbox(route);
 
   /// The mailbox route the offer names (`http://` needs a dev-relay build).

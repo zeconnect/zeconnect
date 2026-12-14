@@ -167,7 +167,7 @@ class _SwitchedMailbox extends Mailbox {
   }
 }
 
-const testApp = AppHello(appName: 'Test App', maxZat: 2100000000000000);
+const testApp = AppHello(appName: 'Test App', maxZat: 2100000000000000, returnLink: null);
 
 /// The app side, from the package's [TestApp], with the rewrites only
 /// these tests need.
