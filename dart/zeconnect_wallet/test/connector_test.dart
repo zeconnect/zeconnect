@@ -1302,8 +1302,8 @@ void main() {
 
     /// Reads [app]'s offer into [w] and completes the handshake.
     Future<void> handshake(WalletConnector w, TestApp app,
-        {bool handedOver = true, bool canReturn = true}) async {
-      final text = await app.offer();
+        {bool handedOver = true, bool canReturn = true, int ttl = 300}) async {
+      final text = await app.offer(ttl: ttl);
       expect(await w.pairFromOfferText(text, handedOver: handedOver, canReturn: canReturn), isA<Done<String>>());
       // §2.2 turns: message 1 stored, the wallet wakes the app and waits for the turn back
       final turns = handedOver && canReturn && w.wallet.handoffReturn && app.hello.returnLink != null;
@@ -1547,16 +1547,16 @@ void main() {
       app.close();
     });
 
-    test('approval has 60 s from reading the offer; later it is refused and the app told', () async {
+    test('approval has 120 s from reading the offer; later it is refused and the app told', () async {
       for (final viaPoll in [false, true]) {
         final w = await opened();
         final app = TestApp(server.route, () => now, hello: appHello);
         final read = now;
         await handshake(w, app);
-        expect(w.approveBy, read + 60);
+        expect(w.approveBy, read + 120);
         now += 20;
-        expect(w.approveSecondsLeft, 60 - 20);
-        now = read + 61;
+        expect(w.approveSecondsLeft, 120 - 20);
+        now = read + 121;
         expect(w.approveSecondsLeft, 0);
         final o = viaPoll ? await w.poll() : await w.confirm();
         expect((o as Refused).cause, isA<ConnectErrorExceptionExpired>(), reason: 'poll: $viaPoll');
@@ -1569,12 +1569,30 @@ void main() {
       }
     });
 
+    test('approval never runs past the offer: a shorter offer ends it sooner', () async {
+      for (final (ttl, want) in [(30, 30), (119, 119), (120, 120), (121, 120), (300, 120)]) {
+        final w = await opened();
+        final app = TestApp(server.route, () => now, hello: appHello);
+        final made = now;
+        await handshake(w, app, ttl: ttl);
+        expect(w.approveBy, made + want, reason: 'ttl $ttl');
+        if (want < 120) {
+          now = made + want + 1;
+          final o = await w.confirm();
+          expect((o as Refused).cause, isA<ConnectErrorExceptionExpired>(), reason: 'ttl $ttl');
+          expect(await app.nextEvent(), isA<EventRevoked>(), reason: 'ttl $ttl');
+          now = made;
+        }
+        app.close();
+      }
+    });
+
     test('at the last second approval is taken; code pairings have no such deadline', () async {
       final w = await opened();
       final app = TestApp(server.route, () => now, hello: appHello);
       final read = now;
       await handshake(w, app);
-      now = read + 60;
+      now = read + 120;
       expect(await w.poll(), isA<Done<void>>());
       expect(((await w.confirm()) as Done<HandoffReturn?>).value, isNotNull);
       app.close();

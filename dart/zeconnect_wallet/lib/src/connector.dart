@@ -189,7 +189,7 @@ class WalletConnector extends ChangeNotifier {
     int Function()? clock,
     this.pollEvery = const Duration(seconds: 2),
     this.handshakeTimeout = const Duration(seconds: 300),
-    this.approveTimeout = const Duration(seconds: 60),
+    this.approveTimeout = const Duration(seconds: 120),
     this.requestStatus,
     this.txStatus,
     @visibleForTesting Mailbox Function(MailboxRoute route, http.Client client)? mailboxFactory,
@@ -220,9 +220,8 @@ class WalletConnector extends ChangeNotifier {
   final Duration handshakeTimeout;
 
   /// How long after reading a handed-over offer the person has to approve
-  /// a pairing of §2.2 ([handoff]); [approveBy] is the deadline. The app's
-  /// offer expires no later, so a later approval would reach an app that
-  /// has dropped the pairing.
+  /// a pairing of §2.2 ([handoff]), and never past the offer's expiry, by
+  /// which the app has dropped the pairing; [approveBy] is the deadline.
   final Duration approveTimeout;
 
   final http.Client _http;
@@ -530,7 +529,7 @@ class WalletConnector extends ChangeNotifier {
         lastError = null;
         handoff = false;
         _handedOver = handedOver;
-        _approveBy = _clock() + approveTimeout.inSeconds;
+        _approveBy = min(_clock() + approveTimeout.inSeconds, scanned.expiry);
         phase = WalletPhase.handshaking;
         _notify();
         await _stepHandshake();

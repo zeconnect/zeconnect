@@ -301,7 +301,8 @@ When it is set, show `connector.app!.appName` and the return target (iOS:
 the host of `connector.app!.returnLink`; Android: the launching package's
 label) with Approve and Reject, and no code. Show the time left on the
 Approve button: `connector.approveSecondsLeft` counts down from
-`approveTimeout` (60 s by default) after the offer was read, and past
+`approveTimeout` (120 s by default) after the offer was read, never past
+the offer's expiry, and past
 `connector.approveBy` `confirm()` is refused with
 `ConnectErrorExceptionExpired` and `poll()` drops the pairing, telling
 the app. `confirm()` persists the session and returns the
