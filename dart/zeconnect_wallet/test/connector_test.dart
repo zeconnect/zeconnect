@@ -1305,8 +1305,23 @@ void main() {
         {bool handedOver = true, bool canReturn = true}) async {
       final text = await app.offer();
       expect(await w.pairFromOfferText(text, handedOver: handedOver, canReturn: canReturn), isA<Done<String>>());
+      // §2.2 turns: message 1 stored, the wallet wakes the app and waits for the turn back
+      final turns = handedOver && canReturn && w.wallet.handoffReturn && app.hello.returnLink != null;
+      if (turns) {
+        expect(w.takeWake()?.link, '${app.hello.returnLink}#zeconnect1w');
+        expect(w.takeWake(), isNull, reason: 'taken once');
+      } else {
+        expect(w.wake, isNull);
+      }
       expect(await app.acceptMsg1(), isTrue);
-      expect(await w.poll(), isA<Done<void>>());
+      if (turns) {
+        // parked: a poll reads nothing until the wallet is in front again
+        expect(await w.poll(), isA<Done<void>>());
+        expect(w.phase, WalletPhase.handshaking);
+        expect(await w.onForeground(), isA<Done<void>>());
+      } else {
+        expect(await w.poll(), isA<Done<void>>());
+      }
       expect(w.phase, WalletPhase.confirming);
     }
 
@@ -1366,6 +1381,60 @@ void main() {
         expect(w.confirmationCode, app.code);
         expect(((await w.confirm()) as Done<HandoffReturn?>).value, isNull);
         expect(w.phase, WalletPhase.paired);
+        app.close();
+      }
+    });
+
+    test('turns: the wallet wakes the app only after message 1 is stored, and reads message 2 only in front', () async {
+      final w = await opened();
+      final app = TestApp(server.route, () => now, hello: appHello);
+      expect(await w.pairFromOfferText(await app.offer(), handedOver: true, canReturn: true), isA<Done<String>>());
+      final wake = w.wake!;
+      expect((wake.link, wake.text), ('$returnLink#zeconnect1w', 'zeconnect1w'));
+      // message 1 is at the mailbox before the wake is handed out
+      expect(await app.acceptMsg1(), isTrue);
+      // parked: polls and the clock passing do not read message 2
+      for (var i = 0; i < 3; i++) {
+        expect(await w.poll(), isA<Done<void>>());
+      }
+      expect(w.phase, WalletPhase.handshaking);
+      expect(w.takeWake(), same(wake));
+      expect(w.phase, WalletPhase.handshaking);
+      // in front again: message 2 is read and approval asked
+      expect(await w.onForeground(), isA<Done<void>>());
+      expect((w.phase, w.handoff), (WalletPhase.confirming, true));
+      expect(((await w.confirm()) as Done<HandoffReturn?>).value, isNotNull);
+      app.close();
+    });
+
+    test('no wake without a return: a wallet that cannot return, or an offer with no link, pairs by code', () async {
+      for (final (canReturn, hello) in [(false, appHello), (true, const AppHello(appName: 'Test App', maxZat: 1, returnLink: null))]) {
+        final w = await opened();
+        final app = TestApp(server.route, () => now, hello: hello);
+        expect(await w.pairFromOfferText(await app.offer(), handedOver: true, canReturn: canReturn), isA<Done<String>>());
+        expect(w.wake, isNull, reason: 'canReturn $canReturn');
+        expect(await app.acceptMsg1(), isTrue);
+        expect(await w.poll(), isA<Done<void>>());
+        expect((w.phase, w.handoff), (WalletPhase.confirming, false), reason: 'canReturn $canReturn');
+        expect(w.confirmationCode, app.code);
+        app.close();
+      }
+    });
+
+    test('a parked pairing ends on reject and on expiry, and drops its wake', () async {
+      for (final byReject in [true, false]) {
+        final w = await opened();
+        final app = TestApp(server.route, () => now, hello: appHello);
+        final made = now;
+        expect(await w.pairFromOfferText(await app.offer(ttl: 60), handedOver: true, canReturn: true), isA<Done<String>>());
+        expect(w.wake, isNotNull);
+        if (byReject) {
+          expect(await w.reject(), isA<Done<void>>());
+        } else {
+          now = made + 61;
+          expect((await w.onForeground() as Refused).cause, isA<ConnectErrorExceptionExpired>());
+        }
+        expect((w.phase, w.wake), (WalletPhase.idle, null), reason: 'reject $byReject');
         app.close();
       }
     });

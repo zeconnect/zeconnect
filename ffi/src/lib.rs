@@ -791,6 +791,13 @@ impl From<core::offer::Route> for MailboxRoute {
     }
 }
 
+/// The link that wakes the app in a pairing of §2.2, `None` when there is
+/// none to open (`WalletPairing::wake_link`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WakeLink {
+    pub link: Option<String>,
+}
+
 /// What a scanned offer says, and the ids the wallet uses.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ScannedOffer {
@@ -963,8 +970,8 @@ impl WalletPairing {
     /// as a Universal Link only; Android sends the RETURN intent with
     /// `wake_text` to the launching package instead. `None` when this is not
     /// a pairing of §2.2 or before `on_msg0`: the wallet then wakes nobody.
-    pub fn wake_link(&self) -> Result<Option<String>> {
-        Ok(lock(&self.inner)?.wake_link())
+    pub fn wake_link(&self) -> Result<WakeLink> {
+        Ok(WakeLink { link: lock(&self.inner)?.wake_link() })
     }
 
     /// Accepts message 2. A frame that fails leaves the pairing waiting;
@@ -1247,18 +1254,14 @@ pub fn wake_text() -> String {
 }
 
 /// The link that wakes the side claiming `link` (§2.2): `link#zeconnect1w`.
-/// The app opens it with the wallet's `link_prefix` once message 2 is stored.
+/// The app opens it with the wallet's `link_prefix` once message 2 is
+/// stored, and takes a link delivered through its own return link as a wake
+/// only when it equals `handoff_wake_link(return_link)` exactly. A wake is
+/// never a return and is not authenticated: it only says to read the
+/// mailbox for the pairing in progress.
 #[uniffi::export]
 pub fn handoff_wake_link(link: String) -> String {
     core::handshake::handoff_wake_link(&link)
-}
-
-/// Whether `url`, delivered through `link`, is exactly a wake (§2.2). A
-/// wake is never a return and is not authenticated: it only says to read
-/// the mailbox for the pairing in progress.
-#[uniffi::export]
-pub fn is_handoff_wake(link: String, url: String) -> bool {
-    core::handshake::handoff_wake_matches(&link, &url)
 }
 
 /// A plain single-payee `zcash:` URI for a wallet that is not paired.

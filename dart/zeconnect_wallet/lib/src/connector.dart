@@ -10,8 +10,8 @@ import 'dart:math' show min;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-import 'ffi/zeconnect_ffi.dart';
-import 'handoff.dart' show ConcurrentOffers;
+import 'ffi/zeconnect_ffi.dart' hide wakeText;
+import 'handoff.dart' show ConcurrentOffers, wakeText;
 import 'mailbox.dart';
 import 'state.dart';
 
@@ -168,6 +168,19 @@ typedef TxStatusHandler = Future<List<TxReport>> Function(List<Uint8List> txids)
 
 enum SessionEnd { byApp, byWallet }
 
+/// The wake to deliver to the app once message 1 is stored, in a pairing of
+/// §2.2 ([WalletConnector.wake]). On iOS open [link] only as a Universal
+/// Link; on Android send [text] in the extra `zeconnect.extra.RETURN` of an
+/// explicit intent with action `zeconnect.action.RETURN` to the launching
+/// package. When it cannot be delivered, call [WalletConnector.reject].
+final class HandoffWake {
+  const HandoffWake(this.link);
+
+  /// The app's return link from message 0, `#`, and [text].
+  final String link;
+  String get text => wakeText;
+}
+
 class WalletConnector extends ChangeNotifier {
   WalletConnector({
     required this.wallet,
@@ -265,6 +278,13 @@ class WalletConnector extends ChangeNotifier {
 
   /// How the last session ended, if it did.
   SessionEnd? ended;
+
+  /// Set once message 1 of a pairing of §2.2 is stored: the app now takes
+  /// its turn. Deliver it with [takeWake]; until then and after it, the
+  /// handshake reads the mailbox again only on [onForeground].
+  HandoffWake? wake;
+  bool _wakeIssued = false;
+  bool _parked = false;
 
   WalletPairing? _pairing;
   ScannedOffer? _scanned;
@@ -496,6 +516,9 @@ class WalletConnector extends ChangeNotifier {
         _routes[scanned.route.relay] = scanned.route;
         _msg1 = null;
         _msg1Sent = false;
+        wake = null;
+        _wakeIssued = false;
+        _parked = false;
         // The core refuses every frame after the offer's expiry (§2), so
         // the handshake ends there too, and a handed-over offer the app
         // has dropped no longer holds this wallet.
@@ -551,6 +574,9 @@ class WalletConnector extends ChangeNotifier {
     confirmationCode = null;
     handoff = false;
     _handedOver = false;
+    wake = null;
+    _wakeIssued = false;
+    _parked = false;
     phase = WalletPhase.idle;
   }
 
@@ -592,6 +618,18 @@ class WalletConnector extends ChangeNotifier {
       await mb.put(_msg1!.id, _msg1!.frame);
       _msg1Sent = true;
     }
+    // §2.2: once message 1 is stored the app takes its turn. The wallet
+    // wakes it and reads nothing more until it is in front again.
+    if (!_wakeIssued) {
+      final link = p.wakeLink().link;
+      if (link != null) {
+        _wakeIssued = true;
+        wake = HandoffWake(link);
+        _parked = true;
+        return;
+      }
+    }
+    if (_parked) return;
     final f2 = await mb.get(sc.msg2Id);
     if (f2 == null) return;
     final WalletPaired paired;
@@ -615,6 +653,24 @@ class WalletConnector extends ChangeNotifier {
     confirmationCode = paired.confirmationCode;
     handoff = paired.handoff;
     phase = WalletPhase.confirming;
+  }
+
+  /// The wake to open now, cleared once taken (§2.2). After opening it the
+  /// wallet is no longer in front; it reads the mailbox again on
+  /// [onForeground].
+  HandoffWake? takeWake() {
+    final w = wake;
+    wake = null;
+    return w;
+  }
+
+  /// The wallet is in front again: from a wake ([isWakeExtra],
+  /// [isWakeLink]) or because the person switched to it. A pairing of §2.2
+  /// waiting for message 2 reads it now; anything else polls as [poll]
+  /// does. A wake carries nothing, so this is all it does.
+  Future<Outcome<void>> onForeground() {
+    _parked = false;
+    return poll();
   }
 
   /// The person saw the same code on both screens, or approved the app

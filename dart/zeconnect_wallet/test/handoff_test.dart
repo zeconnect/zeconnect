@@ -5,7 +5,8 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zeconnect_wallet/src/ffi/zeconnect_ffi.dart';
+import 'package:zeconnect_wallet/src/ffi/zeconnect_ffi.dart' hide wakeText;
+import 'package:zeconnect_wallet/src/ffi/zeconnect_ffi.dart' as ffi show wakeText, handoffWakeLink;
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
 import 'support.dart';
@@ -200,6 +201,36 @@ void main() {
         checkLinkPrefix(ok);
         expect(offerFromLink('$ok#$good', ok), good);
       }
+    });
+  });
+
+  group('wakes (§2.2)', () {
+    const prefix = 'https://wallet.example/zeconnect/pair';
+    test('the wake text is the core\'s', () {
+      expect(wakeText, ffi.wakeText());
+      expect(ffi.handoffWakeLink(prefix), '$prefix#$wakeText');
+    });
+    test('only the exact text is a wake, in the extra and on the link', () {
+      expect(isWakeExtra(wakeText), isTrue);
+      expect(isWakeLink('$prefix#$wakeText', prefix), isTrue);
+      for (final bad in <Object?>[null, 7, '', 'zeconnect1W', 'zeconnect1w ', ' zeconnect1w', 'zeconnect1wx', 'zeconnect1:']) {
+        expect(isWakeExtra(bad), isFalse, reason: '$bad');
+      }
+      for (final bad in [
+        '$prefix#zeconnect1wx',
+        '$prefix/#$wakeText',
+        '$prefix$wakeText',
+        'https://other.example/zeconnect/pair#$wakeText',
+        wakeText,
+        '',
+      ]) {
+        expect(isWakeLink(bad, prefix), isFalse, reason: bad);
+      }
+      // an offer text is not a wake, and a wake is not an offer
+      expect(() => offerFromLink('$prefix#$wakeText', prefix), throwsA(isA<HandoffRefused>()));
+      expect(() => offerFromIntentExtra(wakeText), throwsA(isA<HandoffRefused>()));
+      // a prefix that is not one of §2.1 is refused, as for offers
+      expect(() => isWakeLink('http://x/y#$wakeText', 'http://x/y'), throwsA(isA<HandoffRefused>()));
     });
   });
 }

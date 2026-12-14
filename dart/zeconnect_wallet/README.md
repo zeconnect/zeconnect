@@ -268,6 +268,34 @@ your WalletHello and say how the offer arrived:
 await connector.pairFromOfferText(text, handedOver: true, canReturn: launcher != null);
 ```
 
+The two apps then take turns in the foreground, so neither needs the
+network while the other is in front. Once message 1 is stored,
+`connector.wake` is set (and `notifyListeners` fires): take it and open it
+at once; the app reads message 1, answers, and wakes you back. When a wake
+reaches you, or the person switches back to you, call `onForeground()`:
+
+```dart
+final wake = connector.takeWake();
+if (wake != null) {
+  // iOS: open wake.link only as a Universal Link (universalLinksOnly);
+  //      if iOS opens no app, call connector.reject().
+  // Android: explicit intent, action 'zeconnect.action.RETURN', package =
+  //      the launching package, extra 'zeconnect.extra.RETURN' = wake.text.
+}
+
+// The app wakes you with the same intent or link as its offer, carrying
+// wakeText ('zeconnect1w') in place of the offer text:
+if (isWakeExtra(extraFromNative) || isWakeLink(incomingLink, myLinkPrefix)) {
+  await connector.onForeground();
+}
+// and on AppLifecycleState.resumed:
+await connector.onForeground();
+```
+
+A wake carries nothing and anyone can send one: it only makes you read the
+mailbox for the pairing in progress. Until `onForeground()` the pairing
+reads nothing more.
+
 Once `phase` is `confirming`, `connector.handoff` says which screen to show.
 When it is set, show `connector.app!.appName` and the return target (iOS:
 the host of `connector.app!.returnLink`; Android: the launching package's
@@ -289,8 +317,8 @@ if (o case Done(value: final ret?)) {
 }
 ```
 
-A second handed-over offer that arrives before the first is confirmed is
-refused with `ConcurrentOffers`, and the first is dropped with it: tell the
+A second handed-over offer that arrives before the first is confirmed,
+at any point from its arrival to the approval, is refused with `ConcurrentOffers`, and the first is dropped with it: tell the
 person that two apps tried to connect at once.
 
 ## 7. Approve requests

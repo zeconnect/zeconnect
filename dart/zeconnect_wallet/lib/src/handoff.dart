@@ -63,6 +63,22 @@ String checkOfferText(Object? text) {
 /// platform delivered it, `null` when absent.
 String offerFromIntentExtra(Object? extra) => checkOfferText(extra);
 
+/// The text of a wake (§2.2), `zeconnect1w`: the app hands the turn back to
+/// this wallet with it, in [zeconnectOfferExtra] or as a link's fragment.
+/// It carries no value and is not authenticated: on a wake the wallet only
+/// reads the mailbox for its pairing in progress
+/// ([WalletConnector.onForeground]).
+const wakeText = 'zeconnect1w';
+
+/// Whether the [zeconnectOfferExtra] extra is a wake rather than an offer.
+bool isWakeExtra(Object? extra) => extra == wakeText;
+
+/// Whether [link] is exactly [prefix], `#` and [wakeText].
+bool isWakeLink(String link, String prefix) {
+  checkLinkPrefix(prefix);
+  return link == '$prefix#$wakeText';
+}
+
 /// Throws [HandoffRefused] unless [prefix] is a link prefix of §2.1:
 /// `https://`, a lower-case host with no port or userinfo, and a non-empty
 /// path of unreserved characters, with no query or fragment.
