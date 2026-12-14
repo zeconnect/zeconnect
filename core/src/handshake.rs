@@ -7,7 +7,7 @@ use crate::crypto::{
     self, Entropy, FRAME_LEN, KEM_CT_LEN, KEM_PK_LEN, KemSecret, TAG_LEN, hkdf, hkdf_expand,
     hkdf_extract, sha256,
 };
-use crate::messages::{AppHello, WalletHello};
+use crate::messages::{AppHello, WalletHello, check_link_prefix};
 use crate::offer::{MAX_SKEW_SECS, MAX_TTL_SECS, Offer, Route, commit_to};
 use crate::session::{Role, Session};
 use crate::{Error, Outgoing};
@@ -105,6 +105,22 @@ pub fn handoff_return_matches(expected: &str, received: &str) -> bool {
     e.iter().zip(r).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// The text of a wake (§2.2): it hands the turn to the other side, which
+/// then reads the mailbox for its pairing in progress. It carries no value.
+pub const WAKE_TEXT: &str = "zeconnect1w";
+
+/// The link that wakes the side claiming `link` (§2.2):
+/// `link || "#" || wake_text`. W opens it with A's `return_link` from
+/// message 0; A opens it with W's `link_prefix`.
+pub fn handoff_wake_link(link: &str) -> String {
+    format!("{link}#{WAKE_TEXT}")
+}
+
+/// Whether `url`, delivered through `link`, is exactly a wake (§2.2).
+pub fn handoff_wake_matches(link: &str, url: &str) -> bool {
+    url.strip_prefix(link).and_then(|r| r.strip_prefix('#')) == Some(WAKE_TEXT)
+}
+
 /// The link W opens on iOS (§2.2): `return_link || "#" || ret_text`.
 pub fn handoff_return_link(return_link: &str, ret_text: &str) -> String {
     format!("{return_link}#{ret_text}")
@@ -187,7 +203,10 @@ impl AppPairing {
         rng.fill(&mut n_a[..]);
         let mut pt = pk_a.to_vec();
         pt.extend_from_slice(&nonce_commit(&n_a[..]));
-        pt.resize(MSG0_PT, 0);
+        // §4.1: a pairing of §2.2 names A's return link in message 0 too, so
+        // W can wake A before it reads the AppHello; otherwise all zeros.
+        let link = app_hello.return_link.as_deref().unwrap_or("");
+        pt.extend_from_slice(&block(MSG0_PT - KEM_PK_LEN - 32, link.as_bytes())?);
         let frame = crypto::seal(&msg0_key(&psk), 0, &id0, &pt);
         psk.zeroize();
         let me = AppPairing { offer, offer_bytes, sk_a: Some(sk_a), pk_a, n_a, app_hello };
@@ -301,6 +320,8 @@ pub struct WalletPairing {
     offer_bytes: Zeroizing<Vec<u8>>,
     wallet_hello: WalletHello,
     state: WalletState,
+    /// `link` of message 0 (§4.1): A's return link in a pairing of §2.2.
+    msg0_link: Option<String>,
 }
 
 impl WalletPairing {
@@ -313,7 +334,7 @@ impl WalletPairing {
             return Err(Error::Malformed("offer expiry too far ahead"));
         }
         wallet_hello.encode()?;
-        Ok(WalletPairing { offer, offer_bytes, wallet_hello, state: WalletState::AwaitMsg0 })
+        Ok(WalletPairing { offer, offer_bytes, wallet_hello, state: WalletState::AwaitMsg0, msg0_link: None })
     }
 
     /// Display name from the offer; not authenticated.
@@ -328,6 +349,16 @@ impl WalletPairing {
     /// refused (§2).
     pub fn expiry(&self) -> u64 {
         self.offer.expiry
+    }
+    /// The link that wakes A once message 1 is stored (§2.2):
+    /// `return_link || "#" || wake_text` with the return link of message 0.
+    /// `None` before message 0, when message 0 named no link, or when this
+    /// wallet does not take §2.2 (bit 5 clear).
+    pub fn wake_link(&self) -> Option<String> {
+        if !self.wallet_hello.handoff_return() {
+            return None;
+        }
+        self.msg0_link.as_deref().map(handoff_wake_link)
     }
     pub fn msg0_id(&self) -> [u8; 16] {
         handshake_id(&self.offer.psk, 0)
@@ -375,10 +406,15 @@ impl WalletPairing {
         let psk = Zeroizing::new(self.offer.psk);
         let pt = crypto::open(&msg0_key(&psk), 0, &handshake_id(&psk, 0), frame)?;
         let (pk_a, rest) = pt.split_at(KEM_PK_LEN);
-        let (c_a, pad) = rest.split_at(32);
-        if pad.iter().any(|&b| b != 0) {
-            return Err(Error::Malformed("message 0 padding"));
-        }
+        let (c_a, blk) = rest.split_at(32);
+        let link = unblock(blk).map_err(|_| Error::Malformed("message 0 padding"))?;
+        let msg0_link = if link.is_empty() {
+            None
+        } else {
+            let link = core::str::from_utf8(link).map_err(|_| Error::Malformed("link_prefix"))?;
+            check_link_prefix(link)?;
+            Some(link.to_string())
+        };
         if commit_to(pk_a) != self.offer.commit {
             return Err(Error::CommitMismatch);
         }
@@ -405,6 +441,7 @@ impl WalletPairing {
         debug_assert_eq!(frame1.len(), FRAME_LEN);
         let c_a: [u8; 32] = c_a.try_into().unwrap();
         self.state = WalletState::AwaitMsg2 { t, sk_e, pk_a: pk_a.to_vec(), pk_e: pk_e.to_vec(), c_a, n_w };
+        self.msg0_link = msg0_link;
         Ok(Outgoing { id: handshake_id(&psk, 1), frame: frame1 })
     }
 
@@ -431,6 +468,11 @@ impl WalletPairing {
             return Err(Error::CommitMismatch);
         }
         let app_hello = AppHello::decode(unblock(blk)?, self.wallet_hello.handoff_return())?;
+        // §2.2: the AppHello names the link message 0 named, which W may
+        // already have woken.
+        if self.wallet_hello.handoff_return() && app_hello.return_link != self.msg0_link {
+            return Err(Error::Malformed("return_link differs from message 0"));
+        }
         let (root, code_key) = t.split();
         let sas = sas_of(pk_a, pk_e, n_a, n_w);
         self.state = WalletState::Done;

@@ -2603,3 +2603,123 @@ fn handoff_return_link_is_the_link_and_fragment() {
         assert!(!m(LINK, &ret, &bad), "{bad}");
     }
 }
+
+/// Message 0 of `ah`, with its link block replaced by `blk` (2832 bytes).
+fn msg0_with_block(seed: u8, a: AppHello, blk: &[u8]) -> (AppPairing, crate::Outgoing, String) {
+    use crate::crypto::KEM_PK_LEN;
+    use crate::handshake::{handshake_id, msg0_key};
+    let (app, m0) = AppPairing::new(&route(), a, NOW, 120, &mut Seeded([seed; 32], 0)).unwrap();
+    let text = app.offer_text().unwrap();
+    let (offer, _) = crate::offer::Offer::from_text(&text).unwrap();
+    let id0 = handshake_id(&offer.psk, 0);
+    let mut pt = crate::crypto::open(&msg0_key(&offer.psk), 0, &id0, &m0.frame).unwrap();
+    pt.truncate(KEM_PK_LEN + 32);
+    pt.extend_from_slice(blk);
+    let frame = crate::crypto::seal(&msg0_key(&offer.psk), 0, &id0, &pt);
+    (app, crate::Outgoing { id: id0, frame }, text)
+}
+
+#[test]
+fn message0_names_the_return_link_and_the_wallet_wakes_it() {
+    use crate::handshake::{MSG0_PT, handoff_wake_link};
+    let mut rw = Seeded([50; 32], 0);
+    // honest: A's link in message 0; a bit-5 wallet wakes exactly it, and only after message 0
+    let (a, m0) = AppPairing::new(&route(), ah_link(), NOW, 120, &mut Seeded([51; 32], 0)).unwrap();
+    let mut w = WalletPairing::from_offer_text(&a.offer_text().unwrap(), NOW, wh_bit5()).unwrap();
+    assert_eq!(w.wake_link(), None, "before message 0");
+    w.on_msg0(&m0.frame, NOW, &mut rw).unwrap();
+    assert_eq!(w.wake_link(), Some(format!("{LINK}#zeconnect1w")));
+    assert_eq!(handoff_wake_link(LINK), format!("{LINK}#zeconnect1w"));
+    // a wallet without bit 5 takes the same message 0 and wakes nothing
+    let mut w0 = WalletPairing::from_offer_text(&a.offer_text().unwrap(), NOW, wh()).unwrap();
+    w0.on_msg0(&m0.frame, NOW, &mut rw).unwrap();
+    assert_eq!(w0.wake_link(), None);
+    // no link (QR pairing): message 0 is the empty block, all zeros, and nothing is woken
+    let (a2, m0) = AppPairing::new(&route(), ah(), NOW, 120, &mut Seeded([52; 32], 0)).unwrap();
+    let (offer, _) = crate::offer::Offer::from_text(&a2.offer_text().unwrap()).unwrap();
+    let id0 = crate::handshake::handshake_id(&offer.psk, 0);
+    let pt = crate::crypto::open(&crate::handshake::msg0_key(&offer.psk), 0, &id0, &m0.frame).unwrap();
+    assert_eq!(pt.len(), MSG0_PT);
+    assert!(pt[crate::crypto::KEM_PK_LEN + 32..].iter().all(|&b| b == 0));
+    let mut w2 = WalletPairing::from_offer_text(&a2.offer_text().unwrap(), NOW, wh_bit5()).unwrap();
+    w2.on_msg0(&m0.frame, NOW, &mut rw).unwrap();
+    assert_eq!(w2.wake_link(), None);
+}
+
+#[test]
+fn message0_link_block_refuses_what_is_not_a_link_prefix() {
+    use crate::codec::block;
+    const PAD: usize = crate::handshake::MSG0_PT - crate::crypto::KEM_PK_LEN - 32;
+    let cases: Vec<(Vec<u8>, Error)> = vec![
+        (block(PAD, b"http://my-app.example/r").unwrap(), Error::Malformed("link_prefix")),
+        (block(PAD, b"https://my-app.example").unwrap(), Error::Malformed("link_prefix")),
+        (block(PAD, &[0xff; 20]).unwrap(), Error::Malformed("link_prefix")),
+        (block(PAD, LINK.repeat(8).as_bytes()).unwrap(), Error::Malformed("link_prefix")),
+        ({ let mut b = block(PAD, LINK.as_bytes()).unwrap(); b[PAD - 1] = 1; b }, Error::Malformed("message 0 padding")),
+        ({ let mut b = vec![0u8; PAD]; b[0] = 0xff; b[1] = 0xff; b }, Error::Malformed("message 0 padding")),
+    ];
+    for (i, (blk, want)) in cases.into_iter().enumerate() {
+        let (_, m0, text) = msg0_with_block(60 + i as u8, ah_link(), &blk);
+        let mut w = WalletPairing::from_offer_text(&text, NOW, wh_bit5()).unwrap();
+        assert_eq!(w.on_msg0(&m0.frame, NOW, &mut Seeded([70; 32], 0)).err(), Some(want), "case {i}");
+        assert_eq!(w.wake_link(), None, "case {i}: nothing to wake");
+    }
+    // honest: the same path with A's own link block is taken
+    let (_, m0, text) = msg0_with_block(69, ah_link(), &block(PAD, LINK.as_bytes()).unwrap());
+    let mut w = WalletPairing::from_offer_text(&text, NOW, wh_bit5()).unwrap();
+    assert!(w.on_msg0(&m0.frame, NOW, &mut Seeded([70; 32], 0)).is_ok());
+}
+
+#[test]
+fn wallet_refuses_an_app_hello_whose_link_is_not_message0s() {
+    use crate::codec::block;
+    const PAD: usize = crate::handshake::MSG0_PT - crate::crypto::KEM_PK_LEN - 32;
+    let other = "https://other.example/zeconnect/return";
+    // (AppHello A sends, block in message 0, W's hello, refused?)
+    let cases: [(AppHello, Vec<u8>, WalletHello, bool); 5] = [
+        (ah_link(), block(PAD, other.as_bytes()).unwrap(), wh_bit5(), true), // another link woken
+        (ah_link(), vec![0; PAD], wh_bit5(), true),                         // none in message 0
+        (ah(), block(PAD, LINK.as_bytes()).unwrap(), wh_bit5(), true),      // none in the AppHello
+        (ah_link(), block(PAD, LINK.as_bytes()).unwrap(), wh_bit5(), false), // honest
+        (ah_link(), block(PAD, other.as_bytes()).unwrap(), wh(), false),     // no bit 5: link ignored, code
+    ];
+    for (i, (a, blk, hello, refused)) in cases.into_iter().enumerate() {
+        let (mut app, m0, text) = msg0_with_block(80 + i as u8, a, &blk);
+        let mut w = WalletPairing::from_offer_text(&text, NOW, hello).unwrap();
+        let m1 = w.on_msg0(&m0.frame, NOW, &mut Seeded([90; 32], 0)).unwrap();
+        let (_, m2) = app.on_msg1(&m1.frame, NOW, &mut Seeded([91; 32], 0)).unwrap();
+        let got = w.on_msg2(&m2.frame, NOW);
+        if refused {
+            assert_eq!(got.err(), Some(Error::Malformed("return_link differs from message 0")), "case {i}");
+            // the refusal leaves the pairing waiting: the right message 2 is not re-offered here,
+            // but a second try of the same frame is refused the same way
+            assert!(w.on_msg2(&m2.frame, NOW).is_err(), "case {i}");
+        } else {
+            assert!(got.is_ok(), "case {i}");
+        }
+    }
+}
+
+#[test]
+fn a_wake_is_only_the_exact_wake_text_on_the_link() {
+    use crate::handshake::{handoff_wake_link as link, handoff_wake_matches as m};
+    let url = link(LINK);
+    assert!(m(LINK, &url));
+    let (pa, _) = pair_with(ah_link(), wh_bit5(), 95);
+    let ret = pa.handoff_return.unwrap();
+    for bad in [
+        format!("{LINK}#{ret}"),                       // a return is not a wake
+        format!("{LINK}#zeconnect1w "),
+        format!("{LINK}#zeconnect1wx"),
+        format!("{LINK}#zeconnect1W"),
+        format!("{LINK}zeconnect1w"),
+        format!("{LINK}/#zeconnect1w"),
+        "https://other.example/zeconnect/return#zeconnect1w".to_string(),
+        "zeconnect1w".to_string(),
+        String::new(),
+    ] {
+        assert!(!m(LINK, &bad), "{bad:?}");
+    }
+    // a wake is never taken as the return
+    assert!(!crate::handshake::handoff_return_link_matches(LINK, &ret, &url));
+}

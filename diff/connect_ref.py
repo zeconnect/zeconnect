@@ -743,7 +743,11 @@ def check_case(c):
     k0 = HKDF(b"zeconnect/v1/msg0", psk, b"", 32)
     n_a, n_w = b(i["n_a"]), b(i["n_w"])
     c_a = H(b"zeconnect/v1/sas-commit", n_a)
-    frame0 = aead(k0, 0, id0, pk_a + c_a + b"\x00" * (4080 - 1216 - 32))
+    # §4.1: message 0 names A's return link of a pairing of §2.2 (empty block otherwise)
+    if i["return_link"] is not None:
+        link_prefix_rules(i["return_link"])            # A refuses to make the offer otherwise
+    link0 = (i["return_link"] or "").encode()
+    frame0 = aead(k0, 0, id0, pk_a + c_a + block(4080 - 1216 - 32, link0))
     assert (id0.hex(), frame0.hex()) == (o["id0"], o["frame0"]), "message 0"
 
     # message 1 (wallet)

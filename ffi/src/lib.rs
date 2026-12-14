@@ -958,6 +958,15 @@ impl WalletPairing {
         Ok(p.on_msg0(&fetched.frame, now, &mut OsEntropy)?.into())
     }
 
+    /// The link that wakes the app once message 1 is stored (§2.2): the
+    /// app's return link from message 0, then `#zeconnect1w`. iOS opens it
+    /// as a Universal Link only; Android sends the RETURN intent with
+    /// `wake_text` to the launching package instead. `None` when this is not
+    /// a pairing of §2.2 or before `on_msg0`: the wallet then wakes nobody.
+    pub fn wake_link(&self) -> Result<Option<String>> {
+        Ok(lock(&self.inner)?.wake_link())
+    }
+
     /// Accepts message 2. A frame that fails leaves the pairing waiting;
     /// refused with `Expired` when `now` is past the offer's expiry.
     pub fn on_msg2(&self, fetched: Fetched, now: u64) -> Result<WalletPaired> {
@@ -1228,6 +1237,28 @@ impl OhttpRequest {
         let (status, body) = self.key.open_mailbox(&response.bytes)?;
         Ok(MailboxAnswer { status, body })
     }
+}
+
+/// The text of a wake (§2.2), `zeconnect1w`: the fragment of a wake link,
+/// or the value of the intent extra that carries one on Android.
+#[uniffi::export]
+pub fn wake_text() -> String {
+    core::handshake::WAKE_TEXT.to_owned()
+}
+
+/// The link that wakes the side claiming `link` (§2.2): `link#zeconnect1w`.
+/// The app opens it with the wallet's `link_prefix` once message 2 is stored.
+#[uniffi::export]
+pub fn handoff_wake_link(link: String) -> String {
+    core::handshake::handoff_wake_link(&link)
+}
+
+/// Whether `url`, delivered through `link`, is exactly a wake (§2.2). A
+/// wake is never a return and is not authenticated: it only says to read
+/// the mailbox for the pairing in progress.
+#[uniffi::export]
+pub fn is_handoff_wake(link: String, url: String) -> bool {
+    core::handshake::handoff_wake_matches(&link, &url)
 }
 
 /// A plain single-payee `zcash:` URI for a wallet that is not paired.

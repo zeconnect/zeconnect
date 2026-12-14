@@ -759,3 +759,38 @@ fn handoff_methods_refuse_before_pairing_completes() {
     // an invalid return_link is refused when the pairing is made
     assert!(AppPairing::new(route(), AppHello { return_link: Some("https://My-app.example/r".into()), ..app() }, NOW, 120).is_err());
 }
+
+#[test]
+fn handoff_wakes_take_turns_through_the_links() {
+    // honest: after message 0 the wallet wakes the app's return link; the app wakes the wallet's prefix
+    let hello = WalletHello { handoff_return: true, ..wallet(true) };
+    let a = AppPairing::new(route(), AppHello { return_link: Some(RETURN.into()), ..app() }, NOW, 120).unwrap();
+    let w = WalletPairing::from_offer_text(a.offer().unwrap().text, NOW, hello.clone()).unwrap();
+    assert_eq!(w.wake_link().unwrap(), None, "nothing to wake before message 0");
+    let m1 = w.on_msg0(got(&a.msg0()), NOW).unwrap();
+    let to_app = w.wake_link().unwrap().unwrap();
+    assert_eq!(to_app, format!("{RETURN}#zeconnect1w"));
+    assert!(is_handoff_wake(RETURN.into(), to_app.clone()));
+    let ap = a.on_msg1(got(&m1), NOW).unwrap();
+    let prefix = "https://wallet.example/zeconnect/pair";
+    let to_wallet = handoff_wake_link(prefix.into());
+    assert_eq!(to_wallet, format!("{prefix}#{}", wake_text()));
+    assert!(is_handoff_wake(prefix.into(), to_wallet.clone()));
+    w.on_msg2(got(&ap.msg2), NOW).unwrap();
+    // a wake is not a return, and a return is not a wake
+    assert!(!a.confirm_handoff_link(to_app.clone()).unwrap());
+    let ret = w.approve_handoff().unwrap();
+    assert!(!is_handoff_wake(RETURN.into(), ret.link));
+    // variants: another link, a longer fragment, the bare text
+    assert!(!is_handoff_wake(prefix.into(), to_app));
+    assert!(!is_handoff_wake(RETURN.into(), format!("{RETURN}#zeconnect1wx")));
+    assert!(!is_handoff_wake(RETURN.into(), wake_text()));
+    // no link (QR pairing) or a wallet without bit 5: nobody is woken
+    for (bit5, link) in [(true, None), (false, Some(RETURN))] {
+        let a = AppPairing::new(route(), AppHello { return_link: link.map(String::from), ..app() }, NOW, 120).unwrap();
+        let w = WalletPairing::from_offer_text(a.offer().unwrap().text, NOW, WalletHello { handoff_return: bit5, ..wallet(true) })
+            .unwrap();
+        w.on_msg0(got(&a.msg0()), NOW).unwrap();
+        assert_eq!(w.wake_link().unwrap(), None, "bit5 {bit5} link {link:?}");
+    }
+}
