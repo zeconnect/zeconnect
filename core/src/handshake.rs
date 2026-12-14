@@ -324,6 +324,11 @@ impl WalletPairing {
     pub fn route(&self) -> Route {
         self.offer.route()
     }
+    /// The offer's expiry (unix seconds): every handshake frame after it is
+    /// refused (§2).
+    pub fn expiry(&self) -> u64 {
+        self.offer.expiry
+    }
     pub fn msg0_id(&self) -> [u8; 16] {
         handshake_id(&self.offer.psk, 0)
     }

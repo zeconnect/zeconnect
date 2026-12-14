@@ -797,6 +797,8 @@ pub struct ScannedOffer {
     /// Display name from the offer; not authenticated.
     pub app_name: String,
     pub route: MailboxRoute,
+    /// Unix seconds; the handshake is refused after it (§2).
+    pub expiry: u64,
     pub msg0_id: Vec<u8>,
     pub msg2_id: Vec<u8>,
 }
@@ -942,6 +944,7 @@ impl WalletPairing {
         Ok(ScannedOffer {
             app_name: p.app_name().to_owned(),
             route: p.route().into(),
+            expiry: p.expiry(),
             msg0_id: p.msg0_id().to_vec(),
             msg2_id: p.msg2_id().to_vec(),
         })

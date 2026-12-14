@@ -265,6 +265,7 @@ fn expired_offer_refused_at_both_ends() {
     assert_eq!(a.offer().unwrap().expiry, NOW + 10);
     assert!(matches!(WalletPairing::from_offer_text(text.clone(), NOW + 11, wallet(false)), Err(ConnectError::Expired)));
     let w = WalletPairing::from_offer_text(text, NOW + 10, wallet(false)).unwrap();
+    assert_eq!(w.offer().unwrap().expiry, NOW + 10, "the wallet reads the app's expiry");
     let m1 = w.on_msg0(got(&a.msg0()), NOW + 1).unwrap();
     assert!(matches!(a.on_msg1(got(&m1), NOW + 11), Err(ConnectError::Expired)));
     // the refusal left the pairing usable
