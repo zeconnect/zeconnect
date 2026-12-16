@@ -204,9 +204,24 @@ plane_wait
 # ahead of 2 for a missed one (cargo-mutants 27.1.0 src/outcome.rs
 # exit_code), so the lane reads missed.txt: it passes on 0, or on 3 with no
 # missed mutant. A timed-out mutant made the tests hang and is listed.
-mutate=(bash -c 'cd "$1" && { cargo mutants -j 4 --timeout "$2" -o "$3"; rc=$?; }
+# The build copies live in the lane's own TMPDIR, which no cleaner of the
+# system temp folder reaches. An unviable mutant is one rustc refused ("could
+# not compile"); any other failure to build means the copies broke, not the
+# mutant, and fails the lane.
+mutate=(bash -c 'mkdir -p "$3/tmp" && cd "$1" &&
+  { TMPDIR="$3/tmp" cargo mutants -j 4 --timeout "$2" -o "$3"; rc=$?; }
   m="$3/mutants.out"
   [ -s "$m/timeout.txt" ] && { echo "timed out (tests hang under the mutant):"; cat "$m/timeout.txt"; }
+  python3 - "$m" <<"PY" || exit 1
+import json, os, sys
+m = sys.argv[1]
+broke = [x["log_path"] for x in json.load(open(os.path.join(m, "outcomes.json")))["outcomes"]
+         if x["summary"] == "Unviable"
+         and "error: could not compile" not in open(os.path.join(m, x["log_path"])).read()]
+if broke:
+    print(f"{len(broke)} unviable mutants rustc did not refuse: the build copies broke, e.g. {broke[0]}")
+    sys.exit(1)
+PY
   [ "$rc" -eq 0 ] || { [ "$rc" -eq 3 ] && [ -f "$m/missed.txt" ] && [ ! -s "$m/missed.txt" ]; }' mutants)
 if [ "$mutants" = 1 ]; then
   lane "mutants-core" "${mutate[@]}" core 120 "$logs/mutants"
