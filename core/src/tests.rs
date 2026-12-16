@@ -1837,6 +1837,7 @@ fn unblock_length_edges() {
 fn pairing_accessors_report_the_offer() {
     let (app, w, _, _, _) = setup();
     assert_eq!(app.expiry(), NOW + 120);
+    assert_eq!(w.expiry(), NOW + 120);
     assert_eq!(w.app_name(), "Example App");
     assert_eq!(w.route(), route());
 }

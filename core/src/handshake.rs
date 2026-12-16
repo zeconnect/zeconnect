@@ -18,7 +18,10 @@ pub const MSG0_PT: usize = FRAME_LEN - TAG_LEN;
 /// Length of each side's confirmation-code nonce (§4.4).
 pub const NONCE_LEN: usize = 32;
 
-const _: () = assert!(KEM_CT_LEN + KEM_PK_LEN + NONCE_LEN + MSG1_BLOCK + TAG_LEN == FRAME_LEN);
+/// Message 1's plaintext: pkE, the wallet's code nonce and the hello block.
+const PT1_LEN: usize = KEM_PK_LEN + NONCE_LEN + MSG1_BLOCK;
+
+const _: () = assert!(KEM_CT_LEN + PT1_LEN + TAG_LEN == FRAME_LEN);
 const _: () = assert!(KEM_CT_LEN + TAG_LEN + NONCE_LEN + MSG2_BLOCK + TAG_LEN == FRAME_LEN);
 
 /// A's commitment to its code nonce, sent in message 0 (§4.1).
@@ -386,7 +389,7 @@ impl WalletPairing {
         frame: &[u8],
         now: u64,
         rng: &mut dyn Entropy,
-        pt1: &[u8; KEM_PK_LEN + NONCE_LEN + MSG1_BLOCK],
+        pt1: &[u8; PT1_LEN],
     ) -> Result<Outgoing, Error> {
         self.on_msg0_inner(frame, now, rng, Some(pt1))
     }
@@ -396,7 +399,7 @@ impl WalletPairing {
         frame: &[u8],
         now: u64,
         rng: &mut dyn Entropy,
-        pt1_override: Option<&[u8; KEM_PK_LEN + NONCE_LEN + MSG1_BLOCK]>,
+        pt1_override: Option<&[u8; PT1_LEN]>,
     ) -> Result<Outgoing, Error> {
         if !matches!(self.state, WalletState::AwaitMsg0) {
             return Err(Error::State("message 0 already processed"));
