@@ -10,6 +10,7 @@ set -euo pipefail
 web="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="${1:-$web/pkg}"; shift || true
 want="$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/"/, "", $3); print $3}' "$web/Cargo.lock")"
+command -v wasm-bindgen >/dev/null || { echo "build.sh: wasm-bindgen not found (cargo install --locked wasm-bindgen-cli@$want)" >&2; exit 1; }
 have="$(wasm-bindgen --version | awk '{print $2}')"
 [ "$have" = "$want" ] || { echo "wasm-bindgen $have; web/Cargo.lock has $want" >&2; exit 1; }
 cargo build --locked --release --target wasm32-unknown-unknown --manifest-path "$web/Cargo.toml" "$@"

@@ -10,6 +10,15 @@
 # at the crate's wasm-bindgen version and chromedriver (CHROMEDRIVER).
 set -euo pipefail
 web="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+for tool in wasm-bindgen-test-runner "${CHROMEDRIVER:-chromedriver}"; do
+  command -v "$tool" >/dev/null || {
+    echo "browser-test.sh: $tool not found (cargo install --locked wasm-bindgen-cli@<web/Cargo.lock's wasm-bindgen>; chromedriver matching Chrome, or CHROMEDRIVER)" >&2
+    exit 1
+  }
+done
+# Named, so the runner does not pick another WebDriver on PATH (macOS has
+# safaridriver in /usr/bin).
+export CHROMEDRIVER="$(command -v "${CHROMEDRIVER:-chromedriver}")"
 terse() { cargo test --locked -q "$@" -- --list --format terse 2>/dev/null | grep -c ': test$' || true; }
 case "${1:-}" in
   core)
