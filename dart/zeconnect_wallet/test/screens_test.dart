@@ -790,8 +790,14 @@ void main() {
       expect(textOf(t, ZeconnectKeys.requestCode), (await t.runAsync(() async => app.requestCode(id)))!);
       expect(textOf(t, ZeconnectKeys.swapLabel), 'Ana');
       expect(textOf(t, ZeconnectKeys.swapRecipient), usdc.recipient);
-      expect(textOf(t, ZeconnectKeys.swapAsset), usdc.asset);
+      // the asset reads by the wallet's name; the CAIP-19 id is one tap away
       expect(textOf(t, ZeconnectKeys.swapAssetName), 'USDC on Base');
+      expect(find.textContaining('eip155'), findsNothing);
+      await t.pump(const Duration(seconds: 1)); // the review's route transition ends
+      await t.ensureVisible(find.byKey(ZeconnectKeys.swapTokenId));
+      await t.tap(find.byKey(ZeconnectKeys.swapTokenId));
+      await t.pump();
+      expect(textOf(t, ZeconnectKeys.swapAsset), usdc.asset);
       expect(textOf(t, ZeconnectKeys.swapZat), '0.00718453 ZEC');
       expect(textOf(t, ZeconnectKeys.swapProvider), 'Provider One');
       expect(textOf(t, ZeconnectKeys.swapQuoted), '7.18 USDC, at least 7.10 USDC');

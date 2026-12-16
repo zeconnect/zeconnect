@@ -416,7 +416,6 @@ class _SwapReviewState extends _ReviewState<ZeconnectSwapReview, PreparedSwap> {
             // instead of it (SWAP §2 rule 4).
             if (r.label.isNotEmpty) _Row(label: s.namedBy(appName), value: r.label, valueKey: ZeconnectKeys.swapLabel),
             _Row(label: s.recipient, value: shownRecipient(r.recipient), valueKey: ZeconnectKeys.swapRecipient, long: true),
-            _Row(label: s.asset, value: r.asset, valueKey: ZeconnectKeys.swapAsset, long: true),
             _Row(label: s.youSend, value: ui.formatZat(r.zat), valueKey: ZeconnectKeys.swapZat, strong: true),
           ]),
         ),
@@ -426,7 +425,7 @@ class _SwapReviewState extends _ReviewState<ZeconnectSwapReview, PreparedSwap> {
           Card(
             child: Column(children: [
               _Row(label: s.provider, value: p.providerName ?? p.deposit.provider, valueKey: ZeconnectKeys.swapProvider),
-              _Row(label: s.paidIn, value: p.assetName, valueKey: ZeconnectKeys.swapAssetName),
+              _SwapAsset(name: p.assetName, id: r.asset, strings: s),
               _Row(label: s.recipientReceives, value: p.quotedReceive, valueKey: ZeconnectKeys.swapQuoted),
               _Row(label: s.depositAddress, value: p.deposit.depositAddress, valueKey: ZeconnectKeys.swapDeposit, long: true),
               if (p.refundAddress case final refund?) _Row(label: s.refundsGoTo, value: refund, long: true),
@@ -500,6 +499,50 @@ class _PayeeState extends State<_Payee> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// The asset paid: the wallet's own name for it (SWAP §2 rule 6), with the
+/// CAIP-19 id the app sent one tap away.
+class _SwapAsset extends StatefulWidget {
+  const _SwapAsset({required this.name, required this.id, required this.strings});
+  final String name;
+  final String id;
+  final ZeconnectStrings strings;
+
+  @override
+  State<_SwapAsset> createState() => _SwapAssetState();
+}
+
+class _SwapAssetState extends State<_SwapAsset> {
+  bool _id = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final s = widget.strings;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(s.paidIn, style: t.bodyMedium),
+          const SizedBox(width: 16),
+          Expanded(
+            child: SelectableText(widget.name,
+                key: ZeconnectKeys.swapAssetName, style: t.bodyLarge, textAlign: TextAlign.end),
+          ),
+        ]),
+        if (_id) SelectableText(widget.id, key: ZeconnectKeys.swapAsset, style: t.bodySmall),
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton(
+            key: ZeconnectKeys.swapTokenId,
+            onPressed: () => setState(() => _id = !_id),
+            child: Text(_id ? s.hideTokenId : s.showTokenId),
+          ),
+        ),
+      ]),
     );
   }
 }

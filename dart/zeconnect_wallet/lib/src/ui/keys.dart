@@ -45,6 +45,7 @@ abstract final class ZeconnectKeys {
   static const swapRecipient = Key('zeconnect_swap_recipient');
   static const swapAsset = Key('zeconnect_swap_asset');
   static const swapAssetName = Key('zeconnect_swap_asset_name');
+  static const swapTokenId = Key('zeconnect_swap_token_id');
   static const swapZat = Key('zeconnect_swap_zat');
   static const swapProvider = Key('zeconnect_swap_provider');
   static const swapQuoted = Key('zeconnect_swap_quoted');

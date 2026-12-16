@@ -128,7 +128,8 @@ class ZeconnectStrings {
   String get reviewSwapTitle => 'Review swap payment';
   String asksToSwap(String app) => '$app asks you to pay in another asset, through a swap:';
   String get recipient => 'Recipient';
-  String get asset => 'Asset';
+  String get showTokenId => 'Show token id';
+  String get hideTokenId => 'Hide token id';
   String get paidIn => 'Paid in';
   String get youSend => 'You send';
   String get provider => 'Provider';
