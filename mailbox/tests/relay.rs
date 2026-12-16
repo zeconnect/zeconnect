@@ -726,3 +726,84 @@ fn a_relay_key_differing_in_one_digit_or_one_byte_is_refused() {
         assert!(!relay_key_matches(&key, Some(&as_str(&h))), "byte {i} changed");
     }
 }
+
+const ORIGIN: &str = "https://app.example";
+
+/// A web page through the relay (src/http.rs): the CORS preflight is answered
+/// and every answer, refusals included, carries Access-Control-Allow-Origin.
+#[test]
+fn a_page_can_reach_the_relay_and_the_key_configuration() {
+    let (mp, rp) = (free_port(), free_port());
+    let mut m = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
+        .arg(format!("127.0.0.1:{mp}"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(m.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let _mailbox = Kill(m);
+    wait_up(mp);
+    let gateway = format!("http://127.0.0.1:{mp}{GATEWAY_PATH}");
+    let _relay = Kill(
+        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
+            .args([format!("127.0.0.1:{rp}"), gateway.clone()])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_up(rp);
+    let relay = format!("http://127.0.0.1:{rp}/");
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let acao = |r: &ureq::http::Response<ureq::Body>| {
+        r.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap().to_owned())
+    };
+
+    // the preflight a browser sends before POSTing message/ohttp-req
+    for url in [&relay, &gateway] {
+        let r = agent
+            .options(url.as_str())
+            .header("Origin", ORIGIN)
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "content-type")
+            .call()
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 204, "{url}");
+        assert_eq!(acao(&r).as_deref(), Some("*"), "{url}");
+        let methods = r.headers().get("access-control-allow-methods").unwrap().to_str().unwrap();
+        assert!(methods.contains("POST") && methods.contains("GET"), "{methods}");
+        let headers = r.headers().get("access-control-allow-headers").unwrap().to_str().unwrap();
+        assert!(headers.contains("content-type"), "{headers}");
+        assert_eq!(r.headers().get("access-control-max-age").unwrap(), "86400");
+    }
+
+    // the key configuration, readable by a page
+    let mut r = agent.get(&gateway).header("Origin", ORIGIN).call().unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(acao(&r).as_deref(), Some("*"));
+    let keys = r.body_mut().read_to_vec().unwrap();
+    let hash = keys_hash(&keys);
+
+    // an honest request through the relay: answered, and readable by a page
+    let id = [0x55u8; 16];
+    let (req, key) = encapsulate(&keys, &hash, Op::Put, &id, &[7u8; 4096]).unwrap();
+    let mut r = agent
+        .post(&relay)
+        .header("Origin", ORIGIN)
+        .header("Content-Type", "message/ohttp-req")
+        .send(&req[..])
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(acao(&r).as_deref(), Some("*"));
+    assert_eq!(key.open_mailbox(&r.body_mut().read_to_vec().unwrap()).unwrap().0, 201);
+
+    // refusals stay refusals; each still carries the header, so a page reads the status
+    let r = agent.post(&relay).header("Origin", ORIGIN).header("Content-Type", "text/plain").send(&b"x"[..]).unwrap();
+    assert_eq!(r.status().as_u16(), 415);
+    assert_eq!(acao(&r).as_deref(), Some("*"));
+    let r = agent.get(&relay).header("Origin", ORIGIN).call().unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+    assert_eq!(acao(&r).as_deref(), Some("*"));
+    let r = agent.post(&relay).header("Origin", ORIGIN).send(&b""[..]).unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+}

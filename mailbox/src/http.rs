@@ -11,6 +11,13 @@
 //! - body: at most `max_body` bytes, read within `Limits::body_timeout`; a
 //!   larger declared or sent body is answered 400 without being read.
 //!
+//! Browsers: every answer carries `Access-Control-Allow-Origin: *`, and a
+//! CORS preflight (`OPTIONS`) is answered 204 without reaching the handler,
+//! so a web page may POST `message/ohttp-req` to the relay and GET the key
+//! configuration. No request carries credentials, so `*` grants nothing a
+//! non-browser client lacks. The browser's `Origin` header names the page to
+//! the server that receives it.
+//!
 //! A failed `accept` (for example, no file descriptor free) is retried after
 //! `ACCEPT_BACKOFF`; it never ends the server.
 
@@ -21,7 +28,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use hyper::header::{CONTENT_TYPE, HeaderValue};
+use hyper::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_MAX_AGE,
+    CONTENT_TYPE, HeaderValue,
+};
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -122,6 +132,16 @@ where
     H: Fn(Req) -> F,
     F: Future<Output = HttpAnswer>,
 {
+    if req.method() == hyper::Method::OPTIONS {
+        let mut r = Response::new(Full::new(Bytes::new()));
+        *r.status_mut() = hyper::StatusCode::NO_CONTENT;
+        let h = r.headers_mut();
+        h.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        h.insert(ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST"));
+        h.insert(ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("content-type"));
+        h.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
+        return r;
+    }
     let method = req.method().as_str().to_owned();
     let path = req.uri().path_and_query().map_or("/", |p| p.as_str()).to_owned();
     let content_type = req.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
@@ -134,5 +154,6 @@ where
     let mut r = Response::new(Full::new(Bytes::from(a.body)));
     *r.status_mut() = hyper::StatusCode::from_u16(a.status).unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
     r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(a.content_type));
+    r.headers_mut().insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     r
 }
