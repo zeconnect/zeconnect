@@ -39,4 +39,6 @@ export 'src/ffi/zeconnect_ffi.dart'
 export 'src/handoff.dart';
 export 'src/mailbox.dart' show MailboxException;
 export 'src/native.dart';
+export 'src/records.dart';
+export 'src/session.dart';
 export 'src/state.dart' show IncomingRequest, IncomingSwapRequest, MemoryWalletStore, WalletStore, hexOf;

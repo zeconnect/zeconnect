@@ -1,0 +1,212 @@
+// The records and answers of lib/src/records.dart: pure functions, no
+// native library.
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zeconnect_wallet/zeconnect_wallet.dart';
+
+// CONNECT §6.3 vector: testnet block 280003's v4 transaction, digest
+// 3956b54c…bdf064, sent as these bytes (explorer order).
+const explorer =
+    '64f0bd7fe30ce23753358fe3a2dc835b8fba9c0274c4e2c54a6f73114cb55639';
+
+String reversedHex(String hex) {
+  final b = <String>[];
+  for (var i = 0; i < hex.length; i += 2) {
+    b.add(hex.substring(i, i + 2));
+  }
+  return b.reversed.join();
+}
+
+CheckedPayment pay(String a, int z, [String? label]) =>
+    CheckedPayment(address: a, amountZat: z, label: label);
+
+void main() {
+  group('txid byte order (§6.3)', () {
+    test('an explorer-order id goes out as written; the digest order is its reverse', () {
+      final digest = reversedHex(explorer);
+      expect(digest, startsWith('3956b54c'));
+      expect(digest, endsWith('bdf064'));
+      expect(hexOf(txidBytes(explorer)!), explorer);
+      expect(hexOf(txidBytes(digest)!), isNot(explorer));
+    });
+
+    test('refuses what is not a 32-byte id', () {
+      expect(txidBytes(null), isNull);
+      expect(txidBytes(explorer.substring(2)), isNull); // 31 bytes
+      expect(txidBytes('${explorer}00'), isNull); // 33 bytes
+      expect(txidBytes('zz${explorer.substring(2)}'), isNull);
+      expect(txidBytes('0' * 64), isNull); // all zero: no transaction
+      expect(txidBytes(explorer.toUpperCase()), isNotNull);
+    });
+  });
+
+  group('outputsMismatch (§6.2 rule 9)', () {
+    final req = [pay('a', 1000, 'Alice'), pay('b', 2000)];
+    test('the same payments, any order, pass', () {
+      expect(outputsMismatch(req, [('b', BigInt.from(2000)), ('a', BigInt.from(1000))]), isNull);
+    });
+    test('a payment dropped is refused', () {
+      expect(outputsMismatch(req, [('a', BigInt.from(1000))]), contains('reads 1'));
+    });
+    test('a changed amount is refused', () {
+      expect(outputsMismatch(req, [('a', BigInt.from(1000)), ('b', BigInt.from(2001))]), isNotNull);
+    });
+    test('a re-routed payment is refused', () {
+      expect(outputsMismatch(req, [('a', BigInt.from(1000)), ('c', BigInt.from(2000))]), isNotNull);
+    });
+    test('two identical payments are two outputs, not one counted twice', () {
+      final twice = [pay('a', 5), pay('a', 5)];
+      expect(outputsMismatch(twice, [('a', BigInt.from(5)), ('a', BigInt.from(5))]), isNull);
+      expect(outputsMismatch(twice, [('a', BigInt.from(5)), ('a', BigInt.from(6))]), isNotNull);
+      expect(outputsMismatch([pay('a', 5), pay('b', 5)], [('a', BigInt.from(5)), ('a', BigInt.from(5))]), isNotNull);
+    });
+  });
+
+  group('answerForSend (§6.3)', () {
+    test('broadcast with its id', () {
+      final a = answerForSend(SendEnd.broadcast, txid: explorer);
+      expect(a, isA<Broadcast>());
+      expect(hexOf((a as Broadcast).txid), explorer);
+    });
+    test('a broadcast whose id is unreadable is in doubt, not sent', () {
+      expect(answerForSend(SendEnd.broadcast, txid: null), isA<BuiltUnsent>());
+      final a = answerForSend(SendEnd.broadcast, txid: 'nope') as BuiltUnsent;
+      expect(a.txid, isNull);
+    });
+    test('stored, not sent, carries its id', () {
+      final a = answerForSend(SendEnd.storedNotSent, txid: explorer, reason: 'x') as BuiltUnsent;
+      expect(hexOf(a.txid!), explorer);
+    });
+    test('only a stop before signing is notBuilt', () {
+      expect(answerForSend(SendEnd.beforeSigning, reason: 'Insufficient balance'), isA<NotBuilt>());
+    });
+    test('reasons are cut to 200 bytes on a character boundary', () {
+      final a = answerForSend(SendEnd.beforeSigning, reason: 'é' * 150) as NotBuilt;
+      expect(a.reason.length, 100); // 2 bytes each
+    });
+  });
+
+  group('records', () {
+    test('every answer round-trips through its record', () {
+      final id = Uint8List(16)..[0] = 7;
+      final answers = <Answer>[
+        Broadcast(txidBytes(explorer)!),
+        const Declined('no'),
+        const NotBuilt('funds'),
+        BuiltUnsent(txid: txidBytes(explorer), reason: 'timeout'),
+        const BuiltUnsent(),
+      ];
+      for (final a in answers) {
+        final all = RequestRecords({hexOf(id): recordFor(a)});
+        final back = RequestRecords.decode(all.encode())[id]!;
+        final again = answerFromRecord(back);
+        expect(again.runtimeType, a.runtimeType);
+      }
+    });
+    test('a request left signing is answered builtUnsent with no id', () {
+      final a = answerFromRecord(const RequestRecord(RecordState.signing));
+      expect(a, isA<BuiltUnsent>());
+      expect((a as BuiltUnsent).txid, isNull);
+    });
+    test('a blob of another version is refused, not read as empty', () {
+      expect(() => RequestRecords.decode('{"v":2,"r":{}}'), throwsFormatException);
+      expect(() => RequestRecords.decode('junk'), throwsFormatException);
+    });
+
+    test('every malformed blob is a FormatException, never read as fewer records', () {
+      for (final bad in [
+        '{"r":{}}', // no version
+        '{"v":"1","r":{}}', // version as text
+        '{"v":0,"r":{}}', // below
+        '[]', // not an object
+        '', // empty
+        '{"v":1}', // no records
+        '{"v":1,"r":{"aa":{"s":"paid"}}}', // unknown state
+        '{"v":1,"r":{"aa":{"s":"broadcast","d":"t1x"}}}', // deposit not an object
+        '{"v":1,"r":{"aa":{"s":"broadcast","d":{"p":"x"}}}}', // deposit without address
+      ]) {
+        expect(() => RequestRecords.decode(bad), throwsFormatException, reason: bad);
+      }
+    });
+
+    test('an honest v1 blob with and without optional fields reads back', () {
+      final r = RequestRecords.decode('{"v":1,"r":{}}');
+      expect(r.byId, isEmpty);
+      final one = RequestRecords.decode(
+          '{"v":1,"r":{"aa":{"s":"signing","d":{"p":"near-intents","a":"t1x"}},"bb":{"s":"declined"}}}');
+      expect(one.byId['aa']!.deposit!.depositMemo, '');
+      expect(one.byId['bb']!.state, RecordState.declined);
+      expect(RequestRecords.decode(one.encode()).encode(), one.encode());
+    });
+  });
+
+  group('requestReport (§6.4)', () {
+    Future<Map<String, HistoryTx>> h(Map<String, HistoryTx> m) async => m;
+    const mined = HistoryTx(minedHeight: 120, expired: false, balanceDelta: -3000);
+    const waiting = HistoryTx(minedHeight: 0, expired: false, balanceDelta: -3000);
+    const expired = HistoryTx(minedHeight: 0, expired: true, balanceDelta: -3000);
+    const sent = RequestRecord(RecordState.broadcast, txid: explorer);
+    const unsent = RequestRecord(RecordState.builtUnsent, txid: explorer);
+
+    test('no record: unknown', () async {
+      expect((await requestReport(null, () => h({}))).state, RequestState.unknown);
+    });
+    test('declined and notBuilt are said without reading history', () async {
+      Future<Map<String, HistoryTx>> boom() async => throw StateError('unread');
+      expect((await requestReport(const RequestRecord(RecordState.declined), boom)).state,
+          RequestState.declined);
+      expect((await requestReport(const RequestRecord(RecordState.notBuilt), boom)).state,
+          RequestState.notBuilt);
+    });
+    test('signing: builtUnsent, no id', () async {
+      final r = await requestReport(const RequestRecord(RecordState.signing), () => h({}));
+      expect(r.state, RequestState.builtUnsent);
+      expect(r.txid, isNull);
+    });
+    test('mined, with height', () async {
+      final r = await requestReport(sent, () => h({explorer: mined}));
+      expect((r.state, r.height, hexOf(r.txid!)), (RequestState.mined, 120, explorer));
+    });
+    test('expired', () async {
+      expect((await requestReport(sent, () => h({explorer: expired}))).state, RequestState.expired);
+    });
+    test('waiting: broadcast only when the broadcast was recorded', () async {
+      expect((await requestReport(sent, () => h({explorer: waiting}))).state, RequestState.broadcast);
+      expect((await requestReport(unsent, () => h({explorer: waiting}))).state, RequestState.builtUnsent);
+    });
+    test('not in history: builtUnsent with the id', () async {
+      final r = await requestReport(sent, () => h({}));
+      expect((r.state, hexOf(r.txid!)), (RequestState.builtUnsent, explorer));
+    });
+    test('a history that cannot be read throws (the connector answers in doubt)', () async {
+      await expectLater(requestReport(sent, () async => throw StateError('db')), throwsStateError);
+    });
+  });
+
+  group('txReports (§6.5)', () {
+    final id = txidBytes(explorer)!;
+    final other = Uint8List(32)..[0] = 1;
+    test('not scanned to the tip: unread for every id, never absent', () {
+      final r = txReports([id, other], fullyScanned: false, history: {
+        explorer: const HistoryTx(minedHeight: 5, expired: false, balanceDelta: 10),
+      });
+      expect(r.map((t) => t.state), [TxState.unread, TxState.unread]);
+    });
+    test('scanned: absent, mined with what it brought', () {
+      final r = txReports([id, other], fullyScanned: true, history: {
+        explorer: const HistoryTx(minedHeight: 5, expired: false, balanceDelta: 10),
+      });
+      expect(r.map((t) => t.state), [TxState.mined, TxState.absent]);
+      expect((r[0].height, r[0].receivedZat, r[1].receivedZat), (5, 10, 0));
+    });
+    test('a send of ours brings nothing; waiting and expired', () {
+      expect(txReports([id], fullyScanned: true, history: {
+        explorer: const HistoryTx(minedHeight: 0, expired: false, balanceDelta: -10),
+      }).single, isA<TxReport>().having((t) => (t.state, t.receivedZat), 's', (TxState.waiting, 0)));
+      expect(txReports([id], fullyScanned: true, history: {
+        explorer: const HistoryTx(minedHeight: 0, expired: true, balanceDelta: 4),
+      }).single.state, TxState.expired);
+    });
+  });
+}

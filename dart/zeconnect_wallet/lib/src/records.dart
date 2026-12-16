@@ -1,0 +1,298 @@
+/// What a wallet answers a paired app (CONNECT §6.3–§6.5), as pure
+/// functions of its own record of each request and of its history.
+library;
+
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'connector.dart';
+import 'ffi/zeconnect_ffi.dart' show CheckedPayment, RequestState, TxState;
+import 'state.dart' show hexOf;
+
+/// Where the wallet's handling of one request stands. Written before the
+/// answer is sent, so a status query or a restart reads what was answered.
+enum RecordState {
+  /// The transaction is being built, signed and broadcast; the outcome is
+  /// not recorded yet. A restart that finds this answers builtUnsent.
+  signing,
+  declined,
+  notBuilt,
+  builtUnsent,
+  broadcast,
+}
+
+final class RequestRecord {
+  const RequestRecord(this.state, {this.txid, this.reason = '', this.deposit});
+
+  final RecordState state;
+
+  /// Lower-case hex of the transaction id in explorer byte order (§6.3);
+  /// null when no transaction is known.
+  final String? txid;
+  final String reason;
+
+  /// Where a swap request's deposit goes ([SWAP] §2); null for a payment
+  /// request, and for a swap answered declined or not built. Written with
+  /// [RecordState.signing], before the deposit is signed, so a restart can
+  /// send the builtUnsent answer a swap result requires a deposit for.
+  final SwapDeposit? deposit;
+
+  Map<String, Object?> toJson() => {
+        's': state.name,
+        if (txid != null) 't': txid,
+        if (reason.isNotEmpty) 'r': reason,
+        if (deposit case final d?)
+          'd': {
+            'p': d.provider,
+            'a': d.depositAddress,
+            if (d.depositMemo.isNotEmpty) 'm': d.depositMemo,
+            if (d.reference.isNotEmpty) 'f': d.reference,
+          },
+      };
+
+  static RequestRecord fromJson(Map<String, dynamic> j) => RequestRecord(
+        RecordState.values.byName(j['s'] as String),
+        txid: j['t'] as String?,
+        reason: (j['r'] as String?) ?? '',
+        deposit: switch (j['d']) {
+          null => null,
+          final Map<String, dynamic> d => SwapDeposit(
+              provider: d['p'] as String,
+              depositAddress: d['a'] as String,
+              depositMemo: (d['m'] as String?) ?? '',
+              reference: (d['f'] as String?) ?? '',
+            ),
+          final other => throw FormatException('records: deposit $other'),
+        },
+      );
+}
+
+/// Every request the wallet decided on, by request id hex. One blob, one
+/// store write.
+final class RequestRecords {
+  RequestRecords([Map<String, RequestRecord>? byId]) : byId = byId ?? {};
+
+  final Map<String, RequestRecord> byId;
+
+  RequestRecord? operator [](Uint8List requestId) => byId[hexOf(requestId)];
+
+  String encode() => jsonEncode({
+        'v': 1,
+        'r': {for (final e in byId.entries) e.key: e.value.toJson()},
+      });
+
+  /// Throws [FormatException] for anything but a version 1 blob.
+  static RequestRecords decode(String text) {
+    try {
+      final j = jsonDecode(text) as Map<String, dynamic>;
+      if (j['v'] != 1) throw const FormatException('records version');
+      final r = j['r'] as Map<String, dynamic>;
+      return RequestRecords({
+        for (final e in r.entries)
+          e.key: RequestRecord.fromJson(e.value as Map<String, dynamic>),
+      });
+    } on FormatException {
+      rethrow;
+    } on Object catch (e) {
+      throw FormatException('records: $e');
+    }
+  }
+}
+
+/// What a request asks for in all, in zatoshi.
+int requestTotalZat(List<CheckedPayment> payments) =>
+    payments.fold(0, (s, p) => s + p.amountZat);
+
+final _hex64 = RegExp(r'^[0-9a-fA-F]{64}$');
+
+/// The 32 bytes of [hex] in the order written, or null when [hex] is not 64
+/// hex digits or is all zero. [hex] is in explorer byte order (a txid's
+/// usual display form), which is the order the app is sent (§6.3).
+Uint8List? txidBytes(String? hex) {
+  if (hex == null || !_hex64.hasMatch(hex)) return null;
+  final out = Uint8List(32);
+  for (var i = 0; i < 32; i++) {
+    out[i] = int.parse(hex.substring(2 * i, 2 * i + 2), radix: 16);
+  }
+  if (out.every((b) => b == 0)) return null;
+  return out;
+}
+
+/// Why the outputs the wallet's own ZIP 321 reader made of a request differ
+/// from the payments the core checked, or null when they are the same
+/// payments (§6.2 rule 9: each address its amount, one output per payment).
+/// Compared as multisets: order carries no meaning in a ZIP 321 request.
+String? outputsMismatch(
+  List<CheckedPayment> requested,
+  List<(String, BigInt)> read,
+) {
+  if (requested.length != read.length) {
+    return 'The wallet reads ${read.length} payments in this request, '
+        'the app sent ${requested.length}.';
+  }
+  final want = <String, int>{};
+  for (final p in requested) {
+    final k = '${p.address} ${p.amountZat}';
+    want[k] = (want[k] ?? 0) + 1;
+  }
+  for (final (address, zat) in read) {
+    final k = '$address $zat';
+    final n = want[k] ?? 0;
+    if (n == 0) return 'The wallet reads a payment the app did not send.';
+    want[k] = n - 1;
+  }
+  return null;
+}
+
+/// How a send ended, in the terms the answer depends on.
+enum SendEnd {
+  /// The transaction was handed to the network.
+  broadcast,
+
+  /// Stored and signed, not known to have reached the network.
+  storedNotSent,
+
+  /// Stopped before any transaction was stored or signed.
+  beforeSigning,
+}
+
+/// The §6.3 answer for a send that ended as [end]. [txid] is in explorer
+/// byte order.
+///
+/// A broadcast whose txid cannot be read is answered builtUnsent with no
+/// txid: the app can neither record it as sent nor look for it, and must
+/// not ask again.
+Answer answerForSend(SendEnd end, {String? txid, String reason = ''}) {
+  final bytes = txidBytes(txid);
+  switch (end) {
+    case SendEnd.broadcast:
+      if (bytes == null) {
+        return const BuiltUnsent(
+          reason: 'broadcast, but the transaction id was not readable',
+        );
+      }
+      return Broadcast(bytes);
+    case SendEnd.storedNotSent:
+      return BuiltUnsent(txid: bytes, reason: clipReason(reason));
+    case SendEnd.beforeSigning:
+      return NotBuilt(clipReason(reason));
+  }
+}
+
+/// What is recorded for [answer] before it is sent. [deposit] is the swap
+/// deposit sent with a built answer; null otherwise.
+RequestRecord recordFor(Answer answer, {SwapDeposit? deposit}) => switch (answer) {
+      Broadcast(:final txid) =>
+        RequestRecord(RecordState.broadcast, txid: hexOf(txid), deposit: deposit),
+      Declined(:final reason) => RequestRecord(RecordState.declined, reason: reason),
+      NotBuilt(:final reason) => RequestRecord(RecordState.notBuilt, reason: reason),
+      BuiltUnsent(:final txid, :final reason) => RequestRecord(
+          RecordState.builtUnsent,
+          txid: txid == null ? null : hexOf(txid),
+          reason: reason,
+          deposit: deposit,
+        ),
+    };
+
+/// The answer a restart sends for a request still queued whose record says
+/// [rec]: the recorded answer, or builtUnsent when signing had started and
+/// nothing after it was recorded (§6.3, in doubt).
+Answer answerFromRecord(RequestRecord rec) => switch (rec.state) {
+      RecordState.signing => const BuiltUnsent(
+          reason: 'The wallet stopped while sending; check its activity',
+        ),
+      RecordState.declined => Declined(rec.reason),
+      RecordState.notBuilt => NotBuilt(rec.reason),
+      RecordState.builtUnsent => BuiltUnsent(txid: txidBytes(rec.txid), reason: rec.reason),
+      RecordState.broadcast => txidBytes(rec.txid) == null
+          ? const BuiltUnsent(reason: 'recorded broadcast without a txid')
+          : Broadcast(txidBytes(rec.txid)!),
+    };
+
+/// One transaction in the paying account's history, keyed elsewhere by its
+/// id in explorer byte order (lower-case hex).
+final class HistoryTx {
+  const HistoryTx({
+    required this.minedHeight,
+    required this.expired,
+    required this.balanceDelta,
+  });
+
+  /// Block height; 0 while unmined.
+  final int minedHeight;
+  final bool expired;
+
+  /// What the transaction added to the account, less what it spent.
+  final int balanceDelta;
+}
+
+/// §6.4 from the wallet's record and history. [history] is read only when
+/// the record names a transaction; it throws when the history cannot be
+/// read, and the connector then answers in doubt.
+Future<RequestReport> requestReport(
+  RequestRecord? rec,
+  Future<Map<String, HistoryTx>> Function() history,
+) async {
+  if (rec == null) return const RequestReport(RequestState.unknown);
+  switch (rec.state) {
+    case RecordState.declined:
+      return const RequestReport(RequestState.declined);
+    case RecordState.notBuilt:
+      return const RequestReport(RequestState.notBuilt);
+    case RecordState.signing:
+      return const RequestReport.inDoubt();
+    case RecordState.builtUnsent:
+    case RecordState.broadcast:
+      final id = txidBytes(rec.txid);
+      if (id == null) return const RequestReport.inDoubt();
+      final tx = (await history())[rec.txid!.toLowerCase()];
+      if (tx == null) return RequestReport(RequestState.builtUnsent, txid: id);
+      if (tx.minedHeight > 0) {
+        return RequestReport(RequestState.mined, txid: id, height: tx.minedHeight);
+      }
+      if (tx.expired) return RequestReport(RequestState.expired, txid: id);
+      // A wallet's history holds a transaction it built whether or not the
+      // broadcast landed: only a recorded broadcast is reported as one.
+      return rec.state == RecordState.broadcast
+          ? RequestReport(RequestState.broadcast, txid: id)
+          : RequestReport(RequestState.builtUnsent, txid: id);
+  }
+}
+
+/// §6.5 for [txids] (explorer byte order). Unread for every txid unless the
+/// wallet has scanned to the chain tip: absent is said only of a history
+/// read whole.
+List<TxReport> txReports(
+  List<Uint8List> txids, {
+  required bool fullyScanned,
+  required Map<String, HistoryTx> history,
+}) {
+  if (!fullyScanned) return [for (final _ in txids) TxReport.unread];
+  return [
+    for (final id in txids)
+      switch (history[hexOf(id)]) {
+        null => const TxReport(TxState.absent),
+        final tx when tx.minedHeight > 0 => TxReport(
+            TxState.mined,
+            height: tx.minedHeight,
+            receivedZat: tx.balanceDelta > 0 ? tx.balanceDelta : 0,
+          ),
+        final tx => TxReport(
+            tx.expired ? TxState.expired : TxState.waiting,
+            receivedZat: tx.balanceDelta > 0 ? tx.balanceDelta : 0,
+          ),
+      },
+  ];
+}
+
+/// §6.3 bounds a reason at 200 bytes of UTF-8; [s] cut on a character
+/// boundary.
+String clipReason(String s) {
+  final b = utf8.encode(s);
+  if (b.length <= 200) return s;
+  var n = 200;
+  while (n > 0 && (b[n] & 0xC0) == 0x80) {
+    n--;
+  }
+  return utf8.decode(b.sublist(0, n));
+}
