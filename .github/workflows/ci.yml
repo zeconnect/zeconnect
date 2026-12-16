@@ -18,6 +18,7 @@ env:
   RUST_VERSION: 1.98.1
   NIGHTLY: nightly-2026-11-25
   FLUTTER_VERSION: 3.41.6
+  WASM_BINDGEN_VERSION: 0.2.130
   CARGO_TERM_COLOR: never
   # Downloads: a connection that stalls for 5 min is dropped and retried
   # (cargo, git, curl, apt); a slow one runs on. Steps that fetch have their
@@ -45,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - timeout-minutes: 10
-        run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy && rustup default "$RUST_VERSION"
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target wasm32-unknown-unknown && rustup default "$RUST_VERSION"
       - run: ./ci.sh
         env:
           CI_LANES: '^clippy-'
@@ -67,6 +68,22 @@ jobs:
       - run: ./ci.sh
         env:
           CI_LANES: '^test-wallet$'
+
+  browser:
+    # Chrome and its ChromeDriver are part of the runner image
+    # (CHROMEWEBDRIVER, actions/runner-images Ubuntu2404-Readme.md).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - timeout-minutes: 10
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST_VERSION"
+      - timeout-minutes: 20
+        run: cargo install --locked "wasm-bindgen-cli@$WASM_BINDGEN_VERSION"
+      - run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" ./ci.sh
+        env:
+          CHROME: google-chrome
+          CI_LANES: '^(wasm-build|browser-)'
 
   differential:
     runs-on: ubuntu-24.04

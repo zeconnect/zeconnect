@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Runs every lane locally and prints a tally; exits non-zero when any lane fails.
 #
-#   ./ci.sh            tests, differential, model, constant time (Valgrind in
+#   ./ci.sh            tests, the browser lanes (wasm32 build, core and web
+#                      tests and web/README's Usage block in headless Chrome),
+#                      differential, model, constant time (Valgrind in
 #                      Docker, ct/tool/run.sh), supply chain (deny, audit,
 #                      vet against each crate's supply-chain/), a short fuzz pass
 #   ./ci.sh --deploy   also mailbox/deploy/build.sh and test.sh (Docker, ~10 min)
@@ -126,9 +128,18 @@ for c in core ffi mailbox tls-front; do
   lane "test-$c" bash -c "cd $c && cargo test --locked"
 done
 lane "test-core-dev-relay" bash -c "cd core && cargo test --locked --features dev-relay"
+# Browser lanes: wasm32-unknown-unknown, wasm-bindgen-cli at web/Cargo.lock's
+# wasm-bindgen, chromedriver (CHROMEDRIVER) and Chrome (CHROME, for e2e).
+lane "wasm-build" bash -c "cd core && cargo build --locked --target wasm32-unknown-unknown && \
+  cd ../web && cargo build --locked --release --target wasm32-unknown-unknown"
+lane "browser-core" web/tools/browser-test.sh core
+lane "browser-web" web/tools/browser-test.sh web
+lane "browser-e2e" web/tools/e2e.sh
 for c in core ffi mailbox tls-front; do
   lane "clippy-$c" bash -c "cd $c && cargo clippy --all-targets --locked -- -D warnings"
 done
+lane "clippy-web" bash -c "cd web && cargo clippy --all-targets --locked --target wasm32-unknown-unknown -- -D warnings"
+lane "clippy-web-e2e" bash -c "cd web/e2e && cargo clippy --all-targets --locked -- -D warnings"
 # The wallet package's tests load ffi/target/debug/libzeconnect_ffi.dylib
 # (test/support.dart): macOS only. Its Dart binding (lib/src/ffi) is generated,
 # not tracked: build-native.sh package writes it and the host library.
@@ -137,7 +148,7 @@ lane "test-wallet" bash -c "ffi/tools/build-native.sh package && \
 lane "diff-rust-python" diff/run.sh 64
 lane "proverif-model" model/run.sh
 lane "constant-time-valgrind" ct/tool/run.sh
-for c in core ffi mailbox tls-front ct; do
+for c in core ffi mailbox tls-front ct web; do
   lane "deny-$c" bash -c "cd $c && cargo deny --config ../deny.toml check"
   lane "audit-$c" bash -c "cd $c && cargo audit -q"
   lane "vet-$c" bash -c "cd $c && cargo vet --locked"
