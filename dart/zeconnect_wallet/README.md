@@ -34,8 +34,8 @@ abstract class MyWallet implements SecretStrings, WalletLedger {
   String get networkName; // 'main' or 'test'
   String? get accountId;
 
-  /// One unsigned transaction paying exactly the ZIP 321 request; throws
-  /// CannotPay when the wallet cannot build that transaction.
+  /// One unsigned transaction paying the ZIP 321 request as the wallet's own
+  /// reader reads it; throws CannotPay when the wallet cannot build it.
   Future<MyProposal> propose(String account, String zip321Uri);
   Future<SendResult> send(MyProposal p);
   Future<void> discard(MyProposal p);
@@ -44,6 +44,9 @@ abstract class MyWallet implements SecretStrings, WalletLedger {
 abstract class MyProposal {
   int get feeZat;
   int get totalZat;
+
+  /// Each payment output, (address, zatoshi), as the wallet read the URI.
+  List<(String, BigInt)> get outputs;
 }
 
 /// The screens' hooks into the wallet.
@@ -57,6 +60,12 @@ class MyWalletUi extends ZeconnectWalletUi {
   @override
   Future<PreparedPayment> preparePayment(IncomingRequest request, String account) async {
     final p = await wallet.propose(account, request.uri);
+    // §6.2 rule 9: the wallet's reading must be the payments the core checked.
+    final mismatch = outputsMismatch(request.payments, p.outputs);
+    if (mismatch != null) {
+      await wallet.discard(p);
+      throw CannotPay(mismatch);
+    }
     return PreparedPayment(
       feeZat: p.feeZat,
       totalZat: p.totalZat,
