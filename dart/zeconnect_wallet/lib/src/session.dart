@@ -424,7 +424,10 @@ class ZeconnectSession extends ChangeNotifier {
   /// The request is recorded as being signed before [send] runs; when that
   /// record cannot be written nothing is sent, [release] runs, and the
   /// answer is notBuilt. A [send] that throws may have signed: the answer
-  /// is builtUnsent (§6.3, in doubt).
+  /// is builtUnsent (§6.3, in doubt). [send] runs at most once per request:
+  /// a request already recorded, or answered unrecorded in this process, is
+  /// answered again from that record and [release] runs. An outcome whose
+  /// record cannot be written is still answered, unrecorded.
   Future<Answer> payAndAnswer(
     Uint8List requestId,
     Future<SendResult> Function() send, {
@@ -448,13 +451,20 @@ class ZeconnectSession extends ChangeNotifier {
     Future<void> Function()? release,
     SwapDeposit? deposit,
   }) async {
-    Future<Outcome<void>> respond(Answer a) {
-      final built = a is Broadcast || a is BuiltUnsent;
-      return deposit == null
-          ? answer(requestId, a)
-          : answerSwap(requestId, a, deposit: built ? deposit : null);
-    }
+    final c = _connector!;
+    Future<Outcome<void>> send_(Answer a, SwapDeposit? d) =>
+        deposit == null ? c.answer(requestId, a) : c.answerSwap(requestId, a, deposit: d);
 
+    // A request whose signing began is never signed again: its recorded
+    // answer is what the app hears (§6.3, no remedy for an overpayment).
+    final held = _unrecorded[hexOf(requestId)] ?? await _storedRecord(requestId);
+    if (held != null) {
+      await release?.call();
+      final a = answerFromRecord(held);
+      final built = a is Broadcast || a is BuiltUnsent;
+      await send_(a, built ? held.deposit ?? deposit : null);
+      return a;
+    }
     // A deposit the result cannot carry would leave a signed deposit with no
     // answer the core accepts: refused before anything is recorded or sent.
     final unreportable = deposit == null ? null : swapDepositProblem(deposit);
@@ -474,8 +484,7 @@ class ZeconnectSession extends ChangeNotifier {
       await release?.call();
       final a = NotBuilt(clipReason('The request could not be recorded: $e'));
       _unrecorded[hexOf(requestId)] = recordFor(a);
-      final c = _connector!;
-      await (deposit == null ? c.answer(requestId, a) : c.answerSwap(requestId, a));
+      await send_(a, null);
       return a;
     }
     Answer a;
@@ -485,8 +494,28 @@ class ZeconnectSession extends ChangeNotifier {
     } on Object catch (e) {
       a = answerForSend(SendEnd.storedNotSent, reason: 'The wallet stopped while sending: $e');
     }
-    await respond(a);
+    final d = deposit != null && (a is Broadcast || a is BuiltUnsent) ? deposit : null;
+    try {
+      await records.put(requestId, recordFor(a, deposit: d));
+    } on Object {
+      // The store refused the outcome after the send: the answer still goes
+      // to the app, held in memory so that a status query or another
+      // approval in this process reads it, not the signing record.
+      _unrecorded[hexOf(requestId)] = recordFor(a, deposit: d);
+    }
+    await send_(a, d);
     return a;
+  }
+
+  /// The stored record of [requestId]; null when there is none or the store
+  /// cannot be read. [RecordStore.put] reads the store first, so the
+  /// signing record that follows an unreadable store is refused as well.
+  Future<RequestRecord?> _storedRecord(Uint8List requestId) async {
+    try {
+      return (await records.load())[requestId];
+    } on Object {
+      return null;
+    }
   }
 
   Future<Map<String, HistoryTx>> _history() async {

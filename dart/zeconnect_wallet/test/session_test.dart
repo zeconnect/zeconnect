@@ -409,6 +409,115 @@ void main() {
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  Future<RequestStatusAnswer> status(ZeconnectSession z, TestApp app, Uint8List r) async {
+    await app.queryRequest(r);
+    Event? ev;
+    for (var i = 0; i < 100 && ev == null; i++) {
+      await z.connector!.poll();
+      ev = await app.nextEvent(tries: 2);
+    }
+    return (ev! as EventRequestStatus).answer;
+  }
+
+  test('a record refused after the send: the app still hears it, and the request is never sent again', () async {
+    final s = Secrets();
+    final ledger = Ledger()..txs = {explorer: const HistoryTx(minedHeight: 0, expired: false, balanceDelta: -1000)};
+    final z = session(s, ledger: ledger);
+    final app = await paired(z);
+    final r = await request(app, 1000);
+    final other = await request(app, 1001);
+    await until(z, () => z.connector!.requests.length == 2);
+
+    var sends = 0;
+    final a = await z.payAndAnswer(r, () async {
+      sends++;
+      // the device locks while sending: the outcome's record is refused
+      s.failWrite = (k) => k == const SessionKeys().records;
+      return (end: SendEnd.broadcast, txid: explorer, reason: '');
+    });
+    s.failWrite = null;
+    expect(a, isA<Broadcast>());
+    final got = await result(app);
+    expect((got.status, hexOf(got.txid)), (ResultStatus.broadcast, explorer));
+    expect(z.connector!.requests.map((q) => q.requestIdHex), [hexOf(other)]);
+    // the store still holds signing; this process reads the broadcast
+    expect((await z.records.load())[r]!.state, RecordState.signing);
+    final st = await status(z, app, r);
+    expect((st.state, hexOf(st.txid)), (RequestState.broadcast, explorer));
+
+    // approved again: nothing is signed, the recorded answer is repeated
+    var released = false;
+    final again = await z.payAndAnswer(r, () async {
+      sends++;
+      return (end: SendEnd.broadcast, txid: '11' * 32, reason: '');
+    }, release: () async => released = true);
+    expect((sends, released), (1, true));
+    expect(again, isA<Broadcast>());
+    expect(hexOf((again as Broadcast).txid), explorer);
+
+    // another request still pays
+    final b = await z.payAndAnswer(other, () async {
+      sends++;
+      return (end: SendEnd.broadcast, txid: '22' * 32, reason: '');
+    });
+    expect(b, isA<Broadcast>());
+    expect(sends, 2);
+    expect((await result(app)).status, ResultStatus.broadcast);
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a request already being signed, or answered, is answered from its record and not sent', () async {
+    const usdc = SwapPaymentSpec(
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+    const deposit = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
+    final s = Secrets();
+    final z = session(s);
+    final app = await paired(z);
+    final r1 = await request(app, 1000);
+    final r2 = await request(app, 1001);
+    await until(z, () => z.connector!.requests.length == 2);
+
+    // signing began earlier (a review left mid-send): in doubt, not signed again
+    await z.records.put(r1, const RequestRecord(RecordState.signing));
+    var sent = false, released = false;
+    final a1 = await z.payAndAnswer(r1, () async {
+      sent = true;
+      return (end: SendEnd.broadcast, txid: explorer, reason: '');
+    }, release: () async => released = true);
+    expect((sent, released), (false, true));
+    expect(a1, isA<BuiltUnsent>());
+    expect((await result(app)).status, ResultStatus.builtUnsent);
+
+    // a recorded notBuilt is repeated rather than paid
+    await z.records.put(r2, const RequestRecord(RecordState.notBuilt, reason: 'no funds'));
+    final a2 = await z.payAndAnswer(r2, () async => throw StateError('must not send'));
+    expect(a2, isA<NotBuilt>());
+    expect((await result(app)).status, ResultStatus.notBuilt);
+
+    // a swap whose outcome record is refused after the send: the deposit
+    // still travels, and a second approval sends nothing
+    final r3 = await app.requestSwap(usdc);
+    await until(z, () => z.connector!.swapRequests.length == 1);
+    var swapSends = 0;
+    await z.paySwapAndAnswer(r3, deposit, () async {
+      swapSends++;
+      s.failWrite = (k) => k == const SessionKeys().records;
+      return (end: SendEnd.broadcast, txid: explorer, reason: '');
+    });
+    s.failWrite = null;
+    final ev = await app.nextEvent(tries: 200) as EventSwapPaymentResult;
+    expect((ev.result.status, ev.result.depositAddress), (ResultStatus.broadcast, deposit.depositAddress));
+    final again = await z.paySwapAndAnswer(r3, deposit, () async {
+      swapSends++;
+      return (end: SendEnd.broadcast, txid: explorer, reason: '');
+    });
+    expect(swapSends, 1);
+    expect(again, isA<Broadcast>());
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a notBuilt sent unrecorded reads notBuilt to a status query in this process', () async {
     final s = Secrets();
     final z = session(s);
