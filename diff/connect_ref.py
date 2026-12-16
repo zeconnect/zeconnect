@@ -19,7 +19,7 @@ Primitives: ML-KEM-768 from kyber-py (FIPS 203), X25519 and ChaCha20-Poly1305
 from pyca/cryptography, SHA-256 / SHA3-256 / SHAKE256 / HMAC from hashlib.
 
 usage: python -I connect_ref.py <vectors.json> [<xwing-draft06.json>] [<txid-order.json>]
-       [<ua-revisions.json>] [<link-prefix.json>]
+       [<ua-revisions.json>] [<link-prefix.json>] [<offer-urls.json>]
 """
 
 import base64
@@ -29,6 +29,7 @@ import json
 import re
 import struct
 import sys
+import unicodedata
 import urllib.parse
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
@@ -114,8 +115,9 @@ def str8(s):
     assert 1 <= len(b) <= 200
     return bytes([len(b)]) + b
 
-def str16(s):
+def str16(s, lo=0, hi=0xFFFF, what="str16"):
     b = s.encode("utf-8")
+    assert lo <= len(b) <= hi, "%sLength %d" % (what, len(b))
     return u16(len(b)) + b
 
 def block(n, body):
@@ -127,14 +129,41 @@ def unblock(b):
     assert n <= len(b) - 2 and not any(b[2 + n:]), "block padding"
     return b[2:2 + n]
 
+PORT = re.compile(r"[0-9]{1,5}\Z")
+
+def url_rules(url):                                                # §2 URL rule
+    """https only, a non-empty host, an optional port 1..=65535, no
+    userinfo, no backslash, whitespace or control character."""
+    assert url.startswith("https://"), "RelayNotHttps %r" % url
+    rest = url[len("https://"):]
+    assert not any(c.isspace() or unicodedata.category(c) == "Cc" for c in url), "RelayControl %r" % url
+    assert "\\" not in rest, "RelayBackslash %r" % url
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    assert "@" not in authority, "RelayUserinfo %r" % url
+    if authority.startswith("["):
+        host, close, tail = authority[1:].partition("]")
+        assert close, "RelayHost %r" % url
+        assert tail == "" or tail.startswith(":"), "RelayHost %r" % url
+        port = tail[1:] if tail else None
+    else:
+        host, colon, port = authority.partition(":")
+        port = port if colon else None
+    assert host and "[" not in host and "]" not in host, "RelayHost %r" % url
+    assert port is None or (PORT.match(port) and 1 <= int(port) <= 65535), "RelayPort %r" % url
+
+def origin_rules(relay):                                           # §2: relay is an origin
+    url_rules(relay)
+    assert not any(c in relay[len("https://"):] for c in "/?#"), "RelayNotOrigin %r" % relay
+
 def offer_bytes(psk, commit, expiry, relay, ohttp_relay, keys_hash, app_name):  # §2
     assert len(keys_hash) == 32
-    rest = relay.partition("://")[2]
-    assert relay.startswith(("https://", "http://")) and rest and not any(c in rest for c in "/?#"), \
-        "RelayNotOrigin %r" % relay
+    origin_rules(relay)
+    url_rules(ohttp_relay)
     shown_text_rules(app_name)
     return (b"\x03" + psk + commit + u64(expiry) + str8(relay) + str8(ohttp_relay)
             + keys_hash + str8(app_name))
+
+NAME = dict(lo=1, hi=64, what="Name")                              # §6.1 str16 (1..=64)
 
 def wallet_hello(name, network, caps, max_payments):               # §6.1
     shown_text_rules(name)
@@ -144,9 +173,9 @@ def wallet_hello(name, network, caps, max_payments):               # §6.1
     declared = bool(caps & CAP_MAX_PAYMENTS)
     assert declared == (max_payments != 0), "MaxPaymentsField"
     if not declared:
-        return str16(name) + bytes([network]) + u32(caps)
+        return str16(name, **NAME) + bytes([network]) + u32(caps)
     assert caps & CAP_MULTI_RECIPIENT and 2 <= max_payments <= 0xFFFF, "MaxPaymentsRule"
-    return str16(name) + bytes([network]) + u32(caps) + u16(max_payments)
+    return str16(name, **NAME) + bytes([network]) + u32(caps) + u16(max_payments)
 
 LABEL = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)\Z")
 SEGMENT = re.compile(r"[A-Za-z0-9._~-]+\Z")
@@ -163,9 +192,9 @@ def app_hello(name, max_zat, return_link=None):                    # §6.1
     shown_text_rules(name)
     assert 1 <= max_zat <= MAX_MONEY_ZAT, "Amount(max_zat)"
     if return_link is None:
-        return str16(name) + u64(max_zat)
+        return str16(name, **NAME) + u64(max_zat)
     link_prefix_rules(return_link)
-    return str16(name) + u64(max_zat) + str16(return_link)
+    return str16(name, **NAME) + u64(max_zat) + str16(return_link)
 
 def handoff_return(sas):                                           # §2.2
     ret = H(b"zeconnect/v1/handoff-return", sas)
@@ -923,6 +952,20 @@ def check_case(c):
             e, ep, rekey_sk = e + 1, epoch(root), None
         prev_step = s
 
+def check_url_vectors(path):
+    """tests/vectors/offer-urls.json: each URL gets its verdict as the
+    offer's relay and as its ohttp_relay."""
+    cases = json.load(open(path))["cases"]
+    for c in cases:
+        for rule, key in ((origin_rules, "relay"), (url_rules, "ohttp_relay")):
+            try:
+                rule(c["url"])
+                ok = True
+            except AssertionError:
+                ok = False
+            assert ok == c[key], "offer URL %r as %s (%s)" % (c["url"], key, c["why"])
+    return len(cases)
+
 def check_link_vectors(path):
     """tests/vectors/link-prefix.json: each link gets its verdict."""
     cases = json.load(open(path))["cases"]
@@ -947,6 +990,8 @@ def main():
         print("unified address vectors: %d ok" % check_ua_vectors(sys.argv[4]))
     if len(sys.argv) > 5:
         print("link_prefix vectors: %d ok" % check_link_vectors(sys.argv[5]))
+    if len(sys.argv) > 6:
+        print("offer URL vectors: %d ok" % check_url_vectors(sys.argv[6]))
     assert MAX_TXIDS == 90 and 16 + 2 + 90 * TX_ENTRY <= MAX_BODY < 16 + 2 + 91 * TX_ENTRY
     for n, c in enumerate(data["cases"]):
         check_case(c)

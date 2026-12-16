@@ -1,0 +1,282 @@
+{
+ "version": 1,
+ "source": "docs/CONNECT.md \u00a72 URL rule, for the offer's relay (an origin) and ohttp_relay; release build (http refused)",
+ "cases": [
+  {
+   "url": "https://r",
+   "relay": true,
+   "ohttp_relay": true,
+   "why": "shortest: one-byte host"
+  },
+  {
+   "url": "https://relay.example",
+   "relay": true,
+   "ohttp_relay": true,
+   "why": "origin"
+  },
+  {
+   "url": "https://relay.example:8443",
+   "relay": true,
+   "ohttp_relay": true,
+   "why": "origin with port"
+  },
+  {
+   "url": "https://relay.example:1",
+   "relay": true,
+   "ohttp_relay": true,
+   "why": "port 1"
+  },
+  {
+   "url": "https://relay.example:65535",
+   "relay": true,
+   "ohttp_relay": true,
+   "why": "port 65535"
+  },
+  {
+   "url": "https://[::1]:8787",
+   "relay": true,
+   "ohttp_relay": true,
+   "why": "IPv6 literal with port"
+  },
+  {
+   "url": "https://[2001:db8::1]",
+   "relay": true,
+   "ohttp_relay": true,
+   "why": "IPv6 literal"
+  },
+  {
+   "url": "https://10.0.0.2:8787",
+   "relay": true,
+   "ohttp_relay": true,
+   "why": "IPv4 with port"
+  },
+  {
+   "url": "https://relay.example/",
+   "relay": false,
+   "ohttp_relay": true,
+   "why": "lone slash: not an origin"
+  },
+  {
+   "url": "https://relay.example/zeconnect/gw",
+   "relay": false,
+   "ohttp_relay": true,
+   "why": "path"
+  },
+  {
+   "url": "https://relay.example?x=1",
+   "relay": false,
+   "ohttp_relay": true,
+   "why": "query"
+  },
+  {
+   "url": "https://relay.example/#f",
+   "relay": false,
+   "ohttp_relay": true,
+   "why": "fragment"
+  },
+  {
+   "url": "https://relay.example/a@b",
+   "relay": false,
+   "ohttp_relay": true,
+   "why": "@ in the path is not userinfo"
+  },
+  {
+   "url": "http://relay.example",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "http in a release build"
+  },
+  {
+   "url": "ftp://relay.example",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "other scheme"
+  },
+  {
+   "url": "relay.example",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "no scheme"
+  },
+  {
+   "url": "HTTPS://relay.example",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "upper-case scheme"
+  },
+  {
+   "url": "https://",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "empty host"
+  },
+  {
+   "url": "https:///path",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "empty host before a path"
+  },
+  {
+   "url": "https://:443",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "empty host with port"
+  },
+  {
+   "url": "https://?q",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "empty host before a query"
+  },
+  {
+   "url": "https://#f",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "empty host before a fragment"
+  },
+  {
+   "url": "https://user@relay.example",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "userinfo"
+  },
+  {
+   "url": "https://u:p@relay.example/x",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "userinfo with password"
+  },
+  {
+   "url": "https://relay.example:",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "empty port"
+  },
+  {
+   "url": "https://relay.example:0",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "port 0"
+  },
+  {
+   "url": "https://relay.example:65536",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "port 65536"
+  },
+  {
+   "url": "https://relay.example:000443",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "port of six digits"
+  },
+  {
+   "url": "https://relay.example:80a",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "port not digits"
+  },
+  {
+   "url": "https://relay.example:+80",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "port with a sign"
+  },
+  {
+   "url": "https://relay.example:\u0661\u0662",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "port of non-ASCII digits"
+  },
+  {
+   "url": "https://a:b:c",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "two colons outside brackets"
+  },
+  {
+   "url": "https://[::1",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "unclosed bracket"
+  },
+  {
+   "url": "https://[]",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "empty IPv6 literal"
+  },
+  {
+   "url": "https://[::1]x",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "text after the bracket"
+  },
+  {
+   "url": "https://[::1]:",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "IPv6 literal with empty port"
+  },
+  {
+   "url": "https://relay.example\\@evil",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "backslash"
+  },
+  {
+   "url": "https://relay.example/a\\b",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "backslash in the path"
+  },
+  {
+   "url": "https://relay example",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "space"
+  },
+  {
+   "url": "https://relay.example/\tx",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "tab"
+  },
+  {
+   "url": "https://relay.example\u00a0",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "no-break space"
+  },
+  {
+   "url": "https://relay.example/\u3000",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "ideographic space"
+  },
+  {
+   "url": "https://relay.example/\u2028",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "line separator"
+  },
+  {
+   "url": "https://relay.example\u007f",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "DEL"
+  },
+  {
+   "url": "https://relay.example/\u0085",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "C1 next line"
+  },
+  {
+   "url": "https://relay.example/\u0000",
+   "relay": false,
+   "ohttp_relay": false,
+   "why": "NUL"
+  }
+ ]
+}

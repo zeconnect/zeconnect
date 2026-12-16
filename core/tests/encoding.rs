@@ -207,6 +207,51 @@ fn offer_ohttp_relay_follows_the_relay_rule() {
     assert!(o.encode().is_ok());
 }
 
+/// The offer's bytes with `relay` and `ohttp_relay` as given, unchecked.
+fn offer_bytes_with(relay: &str, ohttp_relay: &str) -> Vec<u8> {
+    let o = offer();
+    let mut b = vec![0x03];
+    b.extend_from_slice(&o.psk);
+    b.extend_from_slice(&o.commit);
+    b.extend_from_slice(&o.expiry.to_be_bytes());
+    for s in [relay, ohttp_relay] {
+        b.push(s.len() as u8);
+        b.extend_from_slice(s.as_bytes());
+    }
+    b.extend_from_slice(&o.keys_hash);
+    b.push(o.app_name.len() as u8);
+    b.extend_from_slice(o.app_name.as_bytes());
+    b
+}
+
+/// tests/vectors/offer-urls.json (also read by diff/connect_ref.py): each
+/// URL gets its verdict as `relay` and as `ohttp_relay`, through encode and
+/// decode. http is taken only by a dev-relay build.
+#[test]
+fn offer_url_vectors() {
+    let v: serde_json::Value = serde_json::from_str(include_str!("vectors/offer-urls.json")).unwrap();
+    let cases = v["cases"].as_array().unwrap();
+    assert!(cases.len() >= 46);
+    for c in cases {
+        let url = c["url"].as_str().unwrap();
+        let why = c["why"].as_str().unwrap();
+        let dev_http = cfg!(feature = "dev-relay") && url == "http://relay.example";
+        let (want_relay, want_ohttp) = if dev_http {
+            (true, true)
+        } else {
+            (c["relay"].as_bool().unwrap(), c["ohttp_relay"].as_bool().unwrap())
+        };
+        let mut o = offer();
+        o.relay = url.into();
+        assert_eq!(o.encode().is_ok(), want_relay, "relay {url:?}: {why}");
+        assert_eq!(Offer::decode(&offer_bytes_with(url, "https://ohttp.example")).is_ok(), want_relay, "decode relay {url:?}");
+        let mut o = offer();
+        o.ohttp_relay = url.into();
+        assert_eq!(o.encode().is_ok(), want_ohttp, "ohttp_relay {url:?}: {why}");
+        assert_eq!(Offer::decode(&offer_bytes_with("https://relay.example", url)).is_ok(), want_ohttp, "decode ohttp_relay {url:?}");
+    }
+}
+
 #[test]
 fn offer_debug_hides_the_psk() {
     let o = offer();
@@ -214,6 +259,28 @@ fn offer_debug_hides_the_psk() {
     assert!(shown.contains("<redacted>"));
     assert!(!shown.contains("7, 7, 7"), "{shown}");
     assert!(shown.contains("relay.example"));
+}
+
+/// §6.1: wallet_name and app_name are 1..=64 bytes, in encode and decode
+/// (diff/run.sh holds the Python side to the same bound).
+#[test]
+fn hello_names_are_1_to_64_bytes() {
+    let w = WalletHello { wallet_name: "W".into(), network: Network::Test, caps: 0, max_payments: 0 };
+    let a = AppHello { app_name: "A".into(), max_zat: 1, return_link: None };
+    let raw = |name: &str, tail: &[u8]| {
+        let mut b = (name.len() as u16).to_be_bytes().to_vec();
+        b.extend_from_slice(name.as_bytes());
+        b.extend_from_slice(tail);
+        b
+    };
+    for (name, ok) in [("", false), ("a", true), (&*"a".repeat(64), true), (&*"a".repeat(65), false), (&*"é".repeat(32), true), (&*format!("{}é", "a".repeat(63)), false)] {
+        let wh = WalletHello { wallet_name: name.into(), ..w.clone() };
+        assert_eq!(wh.encode().is_ok(), ok, "wallet_name of {} bytes", name.len());
+        assert_eq!(WalletHello::decode(&raw(name, &[1, 0, 0, 0, 0])).is_ok(), ok, "decode wallet_name {}", name.len());
+        let ah = AppHello { app_name: name.into(), ..a.clone() };
+        assert_eq!(ah.encode().is_ok(), ok, "app_name of {} bytes", name.len());
+        assert_eq!(AppHello::decode(&raw(name, &1u64.to_be_bytes()), false).is_ok(), ok, "decode app_name {}", name.len());
+    }
 }
 
 #[test]

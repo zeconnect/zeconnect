@@ -11,7 +11,7 @@ n=${1:-64}
 (cd "$root/core" && cargo run -q --example gen_vectors -- "$n") > "$tmp/v.json"
 "$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/v.json" "$root/core/tests/vectors/xwing-draft06.json" \
   "$root/core/tests/vectors/txid-order.json" "$root/core/tests/vectors/ua-revisions.json" \
-  "$root/core/tests/vectors/link-prefix.json"
+  "$root/core/tests/vectors/link-prefix.json" "$root/core/tests/vectors/offer-urls.json"
 "$venv/bin/python" -I "$root/diff/connect_ref.py" "$root/core/tests/vectors/connect-v1.json"
 # Oblivious HTTP (§3.1): Rust client and gateway against diff/ohttp_ref.py,
 # and the committed Python-made requests regenerate byte for byte.
@@ -93,7 +93,41 @@ for bad in ["https://r.example/", "https://r.example/v1", "https://r.example?q=1
     refused(lambda: r.offer_bytes(bytes(32), bytes(32), 1, bad, "https://o/", bytes(32), "A"), "RelayNotOrigin")
 r.offer_bytes(bytes(32), bytes(32), 1, "https://r.example:8443", "https://o.example/g", bytes(32), "A")
 print("control: a relay with a path, query or fragment refused; an origin passes")
+# §2 URL rule, in both fields; core/tests/encoding.rs offer_url_vectors holds the Rust side
+ok = "https://o.example/g"
+for bad, reason in [("http://r.example", "RelayNotHttps"), ("https://u@r.example", "RelayUserinfo"),
+                    ("https://r.example:0", "RelayPort"), ("https://r.example:65536", "RelayPort"),
+                    ("https://r.example:", "RelayPort"), ("https://:443", "RelayHost"), ("https://", "RelayHost"),
+                    ("https://r.example\\@e", "RelayBackslash"), ("https://r .example", "RelayControl"),
+                    ("https://r.example\u00a0", "RelayControl"), ("https://r.example\x7f", "RelayControl")]:
+    refused(lambda: r.offer_bytes(bytes(32), bytes(32), 1, bad, ok, bytes(32), "A"), reason)
+    refused(lambda: r.offer_bytes(bytes(32), bytes(32), 1, "https://r.example", bad + "/g" if reason != "RelayHost" else bad, bytes(32), "A"), reason)
+r.offer_bytes(bytes(32), bytes(32), 1, "https://[::1]:1", "https://o.example:65535/g?x=1", bytes(32), "A")
+print("control: relay and ohttp_relay outside the URL rule refused; honest URLs pass")
+# §6.1 names: 1..=64 bytes; core/tests/encoding.rs hello_names_are_1_to_64_bytes holds the Rust side
+for bad in ["", "a" * 65, "a" * 63 + "\u00e9"]:
+    refused(lambda: r.wallet_hello(bad, 0, 0, 0), "NameLength")
+    refused(lambda: r.app_hello(bad, 1), "NameLength")
+for good in ["a", "a" * 64, "\u00e9" * 32]:
+    r.wallet_hello(good, 0, 0, 0); r.app_hello(good, 1)
+print("control: hello names of 0 and 65 bytes refused; 1 and 64 pass")
 PY
+# control: a URL verdict changed in offer-urls.json must be refused
+python3 - "$root/core/tests/vectors/offer-urls.json" "$tmp/urls.json" <<'PY'
+import json, sys
+v = json.load(open(sys.argv[1]))
+c = next(c for c in v["cases"] if c["why"] == "userinfo"); c["ohttp_relay"] = True
+json.dump(v, open(sys.argv[2], "w"))
+PY
+if out=$("$venv/bin/python" -I "$root/diff/connect_ref.py" "$tmp/v.json" "$root/core/tests/vectors/xwing-draft06.json" \
+  "$root/core/tests/vectors/txid-order.json" "$root/core/tests/vectors/ua-revisions.json" \
+  "$root/core/tests/vectors/link-prefix.json" "$tmp/urls.json" 2>&1); then
+  echo "control FAILED: a changed offer URL verdict accepted"; exit 1
+fi
+case "$out" in
+  *"offer URL 'https://user@relay.example' as ohttp_relay"*) echo "control: changed offer URL verdict refused" ;;
+  *) echo "control FAILED: offer URL vector refused for another reason: $out"; exit 1 ;;
+esac
 # controls: §6.3 — each must be refused by the Python side for the reason named.
 # "body" edits reach the parser; field edits reach the builder.
 result_control() { # name python-edit expected-reason
