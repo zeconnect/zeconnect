@@ -569,6 +569,35 @@ void main() {
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a swap approved while the store is unreadable stays queued and pays once it reads', () async {
+    const usdc = SwapPaymentSpec(
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+    const deposit = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
+    final s = Secrets();
+    final z = session(s);
+    final app = await paired(z);
+    final r = await app.requestSwap(usdc);
+    await until(z, () => z.connector!.swapRequests.length == 1);
+    var sends = 0;
+    Future<SendResult> pay() async {
+      sends++;
+      return (end: SendEnd.broadcast, txid: explorer, reason: '');
+    }
+    s.failRead = (k) => k == const SessionKeys().records;
+    expect(await z.paySwapAndAnswer(r, deposit, pay), isA<BuiltUnsent>());
+    s.failRead = null;
+    expect(sends, 0);
+    expect(z.connector!.swapRequests, hasLength(1));
+    expect(await app.nextEvent(tries: 20), isNull);
+    // the store reads again: the next approval pays
+    expect(await z.paySwapAndAnswer(r, deposit, pay), isA<Broadcast>());
+    expect(sends, 1);
+    final ev = await app.nextEvent(tries: 200) as EventSwapPaymentResult;
+    expect((ev.result.status, ev.result.depositAddress), (ResultStatus.broadcast, deposit.depositAddress));
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a built swap record without its deposit is not answered with another', () async {
     const usdc = SwapPaymentSpec(
         zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');

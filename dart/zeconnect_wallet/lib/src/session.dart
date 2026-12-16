@@ -488,11 +488,15 @@ class ZeconnectSession extends ChangeNotifier {
       held = _unrecorded[hexOf(requestId)] ?? (await records.load())[requestId];
     } on Object catch (e) {
       // An unreadable store may hold a signing record: nothing is signed,
-      // and the app hears in doubt rather than notBuilt (§6.3).
+      // and a payment request is answered in doubt rather than notBuilt
+      // (§6.3), held for status queries. A swap answer in doubt needs a
+      // deposit, so a swap request stays queued for a later approval.
       await release?.call();
       final a = BuiltUnsent(reason: clipReason('The wallet could not read its records: $e'));
-      _unrecorded[hexOf(requestId)] = recordFor(a);
-      if (deposit == null) await send_(a, null);
+      if (deposit == null) {
+        _unrecorded[hexOf(requestId)] = recordFor(a);
+        await send_(a, null);
+      }
       return a;
     }
     if (held != null) {
