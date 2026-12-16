@@ -29,10 +29,10 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2',
 # Refusals that come before any change to the host, run here.
 refused() { local out; out="$(bash "$dist/install.sh" "${@:2}" 2>&1)" && echo "exit 0" || echo "$out" | head -1 | grep -c "$1"; }
 check "no arguments"          "$(refused usage)" 1
-check "upper-case host"       "$(refused 'not a lower-case' mailbox Mailbox.example.org)" 1
-check "empty label"           "$(refused 'not a lower-case' mailbox mailbox..example.org)" 1
-check "leading dash"          "$(refused 'not a lower-case' mailbox -x.example.org)" 1
-check "shell separator"       "$(refused 'not a lower-case' mailbox 'mb.example.org;rm')" 1
+check "upper-case host"       "$(refused 'not a lower-case' mailbox Mailbox.example.org 192.0.2.10)" 1
+check "empty label"           "$(refused 'not a lower-case' mailbox mailbox..example.org 192.0.2.10)" 1
+check "leading dash"          "$(refused 'not a lower-case' mailbox -x.example.org 192.0.2.10)" 1
+check "shell separator"       "$(refused 'not a lower-case' mailbox 'mb.example.org;rm' 192.0.2.10)" 1
 check "relay = mailbox host"  "$(refused 'different hosts' relay a.example.org a.example.org)" 1
 check "relay without mailbox" "$(refused usage relay a.example.org)" 1
 check "mailbox without relay address" "$(refused usage mailbox mailbox.example.org)" 1
@@ -72,6 +72,12 @@ start() {
   for _ in $(seq 1 30); do docker exec "$1" systemctl is-active --quiet nginx 2>/dev/null && break; sleep 1; done
   docker exec "$1" systemctl is-active --quiet nginx 2>/dev/null || {
     echo "FAIL $2 container: its systemd started no service (nginx: $(docker exec "$1" systemctl is-active nginx 2>&1)); the $2 lane cannot run under this Docker"
+    return 1
+  }
+  # The units set PrivateUsers=true; a Docker that cannot make a user
+  # namespace for a unit (exit 217) cannot start them at all.
+  docker exec "$1" systemd-run --wait -q -p PrivateUsers=true /bin/true 2>/dev/null || {
+    echo "FAIL $2 container: its systemd cannot give a unit PrivateUsers=true; the $2 lane cannot run under this Docker"
     return 1
   }
   docker exec "$1" sh -c 'cp -r /kit /root/kit; md5sum /etc/nginx/nginx.conf /etc/nginx/sites-enabled/* > /root/nginx.md5; pidof nginx > /root/nginx.pid
