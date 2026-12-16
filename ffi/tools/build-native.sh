@@ -44,7 +44,7 @@
 # bytes need an equal build path.
 # `release-check` does the same without pinning, then compares: when the
 # pinned BUILD names these sources and this toolchain, every hash must match.
-# `stage` builds, stages and packs without pinning or comparing; it takes
+# `stage` builds and stages, and packs, pins and compares nothing; it takes
 # PROFILE (default release; debug builds with dev-relay) and ANDROID_ABIS.
 # `stamp` prints the stamp of PROFILE's build of these sources.
 #
@@ -306,8 +306,8 @@ sync_build_copy() {
 release_build() {
   local version; version="$(release_version)"
   sync_build_copy
-  rm -rf "$stage" "$dist"
-  mkdir -p "$stage" "$dist"
+  rm -rf "$stage"
+  mkdir -p "$stage"
   # The library the binding is generated from: the package's committed
   # binding must be the release library's.
   build
@@ -341,6 +341,11 @@ d["AvailableLibraries"].sort(key=lambda lib: lib["LibraryIdentifier"])
 with open(p, "wb") as f: plistlib.dump(d, f, sort_keys=True)' "$stage/ZeconnectFfi.xcframework/Info.plist"
   { echo "version=$version"; echo "stamp=$(stamp)"; toolchain; } > "$stage/BUILD"
   verify_stage
+  # A stage may be a debug or one-ABI build: only a release packs, so dist
+  # holds nothing but full release archives.
+  [ "$cmd" = stage ] && return
+  rm -rf "$dist"
+  mkdir -p "$dist"
   local android_name="zeconnect-native-android-$version.tar.gz" ios_name="zeconnect-native-ios-$version.zip"
   (cd "$stage" && find jniLibs -name libzeconnect_ffi.so | python3 -I "$here/tools/pack-native.py" "$dist/$android_name" BUILD)
   (cd "$stage" && find ZeconnectFfi.xcframework -type f | python3 -I "$here/tools/pack-native.py" "$dist/$ios_name" BUILD)
