@@ -83,6 +83,33 @@ internal class HandoffTest {
     }
 
     @Test
+    fun the_same_offer_from_one_package_twice_is_held_once() {
+        for ((second, from2, one) in listOf(
+            Triple(offer, "a.app", true),
+            Triple(offer2, "a.app", false),
+            Triple(offer, "b.app", false),
+            Triple(offer, null, false),
+        )) {
+            val inbox = PairInbox()
+            val got = mutableListOf<Map<String, String?>>()
+            inbox.put(offer, "a.app")
+            inbox.put(second, from2)
+            inbox.attach { got.add(it) }
+            if (one) {
+                assertEquals(listOf<Map<String, String?>>(mapOf("extra" to offer, "from" to "a.app")), got)
+            } else {
+                assertEquals(listOf(PairInbox.CONCURRENT), got, "$from2")
+            }
+        }
+        val inbox = PairInbox()
+        val got = mutableListOf<Map<String, String?>>()
+        inbox.put(offer, null)
+        inbox.put(offer, null)
+        inbox.attach { got.add(it) }
+        assertEquals(listOf<Map<String, String?>>(mapOf("extra" to offer, "from" to null)), got)
+    }
+
+    @Test
     fun a_held_offer_is_not_replaced_by_a_wake_or_a_non_offer() {
         for (later in listOf("zeconnect1w", "not an offer", null)) {
             val inbox = PairInbox()

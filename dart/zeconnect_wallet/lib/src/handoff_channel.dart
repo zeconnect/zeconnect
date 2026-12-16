@@ -80,12 +80,20 @@ bool _concurrent(HandoffEvent e) => e is HandoffRefusal && e.cause is Concurrent
 
 /// What waits to be read once [next] arrives while [held] waits (CONNECT
 /// §2.2): a second offer while an offer waits makes both
-/// [concurrentOffersRefusal]; a wake or a refused handoff, neither of which
-/// is an offer, does not replace a waiting offer or that refusal; anything
-/// else is replaced by [next].
+/// [concurrentOffersRefusal]; the same offer again, with the same text from
+/// the same launching package, is that one offer handed over twice and
+/// leaves it waiting; a wake or a refused handoff, neither of which is an
+/// offer, does not replace a waiting offer or that refusal; anything else is
+/// replaced by [next].
 HandoffEvent heldHandoff(HandoffEvent held, HandoffEvent next) {
   final offerWaits = held is HandoffOffer || _concurrent(held);
   if (!offerWaits) return next;
+  if (held is HandoffOffer &&
+      next is HandoffOffer &&
+      held.text == next.text &&
+      held.launchedFrom == next.launchedFrom) {
+    return held;
+  }
   if (next is HandoffOffer || _concurrent(next)) return concurrentOffersRefusal;
   return held;
 }

@@ -73,6 +73,8 @@ internal class PairInbox {
         val offerHeld = held != null && (held === CONCURRENT || Handoff.isOffer(held["extra"]))
         pending = when {
             !offerHeld -> p
+            // the same offer from the same package, handed over twice
+            held != null && held !== CONCURRENT && held["extra"] == extra && held["from"] == from -> held
             Handoff.isOffer(extra) -> CONCURRENT
             else -> held
         }

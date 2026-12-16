@@ -3,7 +3,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zeconnect_wallet/src/handoff_channel.dart' show handoffChannelName;
+import 'package:zeconnect_wallet/src/handoff_channel.dart' show handoffChannelName, heldHandoff;
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
 const prefix = 'https://wallet.example/zeconnect/pair';
@@ -147,6 +147,37 @@ void main() {
         expect((got.single as HandoffRefusal).cause, isA<ConcurrentOffers>());
         expect(identical(got.single, concurrentOffersRefusal), isTrue);
       }
+    });
+
+    test('the same offer handed over twice from one package is held once; a changed text or package is a second offer', () async {
+      final other = '$offerTextPrefix${'B' * 170}';
+      for (final (second, from2, one) in <(String, String?, bool)>[
+        (offer, 'org.one.app', true), // the same offer again, e.g. a second tap
+        (other, 'org.one.app', false), // another offer from that app
+        (offer, 'org.two.app', false), // the same text from another app
+        (offer, null, false), // the same text with no launching package
+      ]) {
+        final h = ZeconnectHandoff(channel: channel);
+        final sub = h.events.listen((_) {});
+        await settle();
+        await sub.cancel();
+        await native('onPair', {'extra': offer, 'from': 'org.one.app'});
+        await native('onPair', {'extra': second, 'from': from2});
+        final got = <HandoffEvent>[];
+        h.events.listen(got.add);
+        await settle();
+        expect(got, hasLength(1), reason: '$from2');
+        if (one) {
+          expect((got.single as HandoffOffer).launchedFrom, 'org.one.app');
+          expect((got.single as HandoffOffer).text, offer);
+        } else {
+          expect(identical(got.single, concurrentOffersRefusal), isTrue, reason: '$from2 ${second == offer}');
+        }
+      }
+      // with no launching package either time (iOS, or an Android app that shares none)
+      expect(heldHandoff(HandoffOffer(offer), HandoffOffer(offer)), isA<HandoffOffer>());
+      // once refused, the same offer again stays refused
+      expect(identical(heldHandoff(concurrentOffersRefusal, HandoffOffer(offer)), concurrentOffersRefusal), isTrue);
     });
 
     test('an offer held while nobody listens is not replaced by a wake or a refused handoff', () async {
