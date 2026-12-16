@@ -7,11 +7,16 @@
 //! a secret. Outputs that are public by protocol are marked defined before
 //! they are used. Outside Valgrind the marks do nothing.
 //!
-//! Cases: xwing-decaps (valid ciphertext), xwing-decaps-reject (random
-//! ciphertext: ML-KEM implicit rejection), xwing-keygen, aead-open,
-//! aead-open-bad-tag, hkdf, and two controls that must be reported:
-//! control-branch (a branch on a secret byte) and control-index (a table
-//! lookup by a secret byte).
+//! Cases: xwing-encaps (the encapsulation seed secret), xwing-decaps (valid
+//! ciphertext), xwing-decaps-reject (random ciphertext: ML-KEM implicit
+//! rejection), xwing-keygen, aead-open, aead-open-bad-tag, hkdf, and two
+//! controls that must be reported: control-branch (a branch on a secret
+//! byte) and control-index (a table lookup by a secret byte).
+//!
+//! Coverage is the binary for the architecture the check runs on
+//! (ct/tool/run.sh): on aarch64, libcrux-ml-kem's NEON backend and the HACL
+//! X25519 of libcrux-curve25519 as compiled for aarch64. libcrux-ml-kem's
+//! AVX2 (x86_64) and portable backends are not run on aarch64.
 use std::ffi::c_void;
 use std::hint::black_box;
 
@@ -56,6 +61,21 @@ fn main() {
             let ss = crypto::kem_decaps(&sk, &ct);
             public(&ss);
             black_box(ss.is_ok());
+        }
+        "xwing-encaps" => {
+            struct SecretFixed(Fixed);
+            impl Entropy for SecretFixed {
+                fn fill(&mut self, buf: &mut [u8]) {
+                    self.0.fill(buf);
+                    secret(buf);
+                }
+            }
+            let r = crypto::kem_encaps(&pk, &mut SecretFixed(Fixed(2)));
+            if let Ok((ss, ct)) = &r {
+                public(&**ss);
+                public(ct);
+            }
+            black_box(r.is_ok());
         }
         "xwing-keygen" => {
             let mut s = seed;

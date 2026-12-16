@@ -8,7 +8,9 @@
 #   ct/tool/run.sh
 #
 # A case passes when every report lies at one of the ALLOWED source lines;
-# each control must be reported. Exits non-zero otherwise.
+# each control must be reported. Exits non-zero otherwise. Only the host's
+# architecture is checked: on Apple silicon, aarch64 (libcrux-ml-kem's NEON
+# backend); its AVX2 (x86_64) and portable backends are not run there.
 #
 # ALLOWED, with why the branch is on public data:
 #   libcrux-ml-kem 0.0.12 src/vector/neon.rs:204 and :208 — rej_sample, the
@@ -53,7 +55,7 @@ B=/target/release/zeconnect-ct
 # crate-version/path:line, so a same-named file elsewhere is not allowed
 ALLOWED="libcrux-ml-kem-0.0.12/src/vector/neon.rs:204 libcrux-ml-kem-0.0.12/src/vector/neon.rs:208 libcrux-ecdh-0.0.10/src/hacl/curve25519.rs:14"
 fail=0
-for c in control-branch control-index xwing-decaps xwing-decaps-reject xwing-keygen aead-open aead-open-bad-tag hkdf; do
+for c in control-branch control-index xwing-encaps xwing-decaps xwing-decaps-reject xwing-keygen aead-open aead-open-bad-tag hkdf; do
   valgrind -q --error-limit=no --num-callers=40 --fullpath-after= "$B" "$c" 2> "/tmp/$c.vg" || true
   n=$(grep -c -E "Conditional jump or move depends on uninitialised|Use of uninitialised value" "/tmp/$c.vg" || true)
   # innermost frame of each report outside core/std/alloc, as
