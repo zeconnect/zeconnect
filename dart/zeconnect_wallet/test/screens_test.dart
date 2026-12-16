@@ -49,6 +49,11 @@ class Wallet extends ZeconnectWalletUi {
   Object? cannot;
   SendResult sendResult = (end: SendEnd.broadcast, txid: explorer, reason: '');
   DateTime? quoteExpiresAt;
+
+  /// When set, each quote expires this long after the review asks for it,
+  /// and [quotedUntil] says when.
+  Duration? quoteLife;
+  DateTime? quotedUntil;
   final sends = <String>[];
   int released = 0;
   int prepared = 0;
@@ -81,6 +86,7 @@ class Wallet extends ZeconnectWalletUi {
   Future<PreparedSwap> prepareSwap(IncomingSwapRequest r, String account) async {
     prepared++;
     if (cannot case final c?) throw c;
+    if (quoteLife case final life?) quotedUntil = DateTime.now().add(life);
     return PreparedSwap(
       deposit: deposit,
       providerName: 'Provider One',
@@ -88,7 +94,7 @@ class Wallet extends ZeconnectWalletUi {
       quotedReceive: '7.18 USDC, at least 7.10 USDC',
       feeZat: 15000,
       totalZat: 733453,
-      expiresAt: quoteExpiresAt,
+      expiresAt: quotedUntil ?? quoteExpiresAt,
       send: () async {
         sends.add(r.requestIdHex);
         return sendResult;
@@ -987,10 +993,12 @@ void main() {
 
     testWidgets('a quote that expires while the review is open is not paid on approval', (t) async {
       final z = newSession(t);
-      final ui = Wallet()..quoteExpiresAt = DateTime.now().add(const Duration(seconds: 3));
+      // The quote's three seconds start when the review asks for it, after
+      // pairing, however long that took.
+      final ui = Wallet()..quoteLife = const Duration(seconds: 3);
       final (app, _) = await swapReview(t, z, ui);
       expect(find.byKey(ZeconnectKeys.swapDeposit), findsOneWidget);
-      final by = ui.quoteExpiresAt!;
+      final by = ui.quotedUntil!;
       await t.runAsync(() => Future<void>.delayed(by.difference(DateTime.now()) + const Duration(milliseconds: 50)));
       await t.ensureVisible(find.byKey(ZeconnectKeys.swapApprove));
       await t.tap(find.byKey(ZeconnectKeys.swapApprove));
