@@ -206,6 +206,22 @@ void main() {
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a saved pairing that is not base64 is reported without its text', () async {
+    const marker = 'c2VjcmV0LXNlc3Npb24';
+    for (final blob in ['$marker!', '{"v":4,"session":"$marker"', '$marker=']) {
+      final s = Secrets()..m[const SessionKeys().connector] = blob;
+      final z = session(s);
+      await z.ensureOpen();
+      expect(z.unavailable?.kind, SessionUnavailableKind.savedConnectionUnreadable, reason: blob);
+      final cause = z.unavailable!.cause!;
+      expect('$cause', allOf(isNot(contains(marker)), isNot(contains('secret-session'))), reason: blob);
+      if (cause is FormatException) expect(cause.source, isNull, reason: blob);
+      expect(const ZeconnectStrings().unavailable(z.unavailable!), 'The saved connection could not be read.');
+      expect(s.m[const SessionKeys().connector], blob);
+      z.dispose();
+    }
+  });
+
   test('a saved pairing that cannot be read is reported, not overwritten', () async {
     final s = Secrets()..m[const SessionKeys().connector] = 'AAAA';
     final z = session(s);
@@ -331,7 +347,8 @@ void main() {
     s.failWrite = null;
     expect((sent, released), (false, true));
     expect(a3, isA<NotBuilt>());
-    expect((await result(app)).status, ResultStatus.notBuilt);
+    final got3 = await result(app);
+    expect((got3.status, got3.reason), (ResultStatus.notBuilt, 'The request could not be recorded.'));
     z.dispose();
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
@@ -377,7 +394,7 @@ void main() {
     final a1 = await z.payAndAnswer(r1, () async => throw StateError('disk\nfull'));
     expect(a1, isA<BuiltUnsent>());
     final got1 = await result(app);
-    expect((got1.status, got1.reason), (ResultStatus.builtUnsent, 'The wallet stopped while sending: Bad state: disk full'));
+    expect((got1.status, got1.reason), (ResultStatus.builtUnsent, 'The wallet stopped while sending.'));
     final a2 = await z.payAndAnswer(r2, () async => (end: SendEnd.beforeSigning, txid: null, reason: 'no\u202Efunds\u0007'));
     expect(a2, isA<NotBuilt>());
     final got2 = await result(app);
@@ -621,7 +638,8 @@ void main() {
     s.failRead = null;
     expect((sent, released), (false, true));
     expect(a, isA<BuiltUnsent>());
-    expect((await result(app)).status, ResultStatus.builtUnsent);
+    final got = await result(app);
+    expect((got.status, got.reason), (ResultStatus.builtUnsent, 'The wallet could not read its records.'));
     z.dispose();
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));

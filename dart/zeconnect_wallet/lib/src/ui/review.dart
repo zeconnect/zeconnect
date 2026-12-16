@@ -154,8 +154,8 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
         p = await prepare(account);
       } on CannotPay catch (e) {
         why = e.reason;
-      } on Object catch (e) {
-        why = '$e';
+      } on Object {
+        why = s.walletCannotPay(walletName);
       }
     }
     final ended = !queued;
@@ -187,11 +187,11 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     });
     try {
       await answer(a);
-    } on Object catch (e) {
+    } on Object {
       if (mounted) {
         setState(() {
           sending = false;
-          failed = '$e';
+          failed = s.answerNotSaved;
         });
       }
       return;
@@ -229,10 +229,10 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     Answer a;
     try {
       a = await pay(p);
-    } on Object catch (e) {
+    } on Object {
       // The send may have run; the session's record says signing, which a
       // restart answers builtUnsent. Shown as in doubt.
-      a = BuiltUnsent(reason: '$e');
+      a = BuiltUnsent(reason: s.sendOutcomeUnknown);
     }
     if (mounted) setState(() => answered = a);
   }

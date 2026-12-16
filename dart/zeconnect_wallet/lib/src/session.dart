@@ -59,7 +59,8 @@ final class SessionUnavailable {
   const SessionUnavailable(this.kind, [this.cause]);
   final SessionUnavailableKind kind;
 
-  /// The error behind [SessionUnavailableKind.savedConnectionUnreadable].
+  /// The error behind [SessionUnavailableKind.savedConnectionUnreadable],
+  /// for the wallet's own diagnostics; the screens do not show it.
   final Object? cause;
 }
 
@@ -79,10 +80,17 @@ final class _SecretBlobStore implements WalletStore {
   final SecretStrings _s;
   final String _key;
 
+  /// Throws [FormatException], carrying none of the stored text, when it
+  /// is not base64.
   @override
   Future<Uint8List?> read() async {
     final v = await _s.read(_key);
-    return v == null ? null : base64Decode(v);
+    if (v == null) return null;
+    try {
+      return base64Decode(v);
+    } on FormatException {
+      throw const FormatException('connector: not base64');
+    }
   }
 
   @override
@@ -128,6 +136,12 @@ final class RecordStore {
     return run;
   }
 }
+
+/// The reasons [ZeconnectSession] sends the app when the wallet's own
+/// store or send fails. They name no exception: its text is the wallet's.
+const recordsUnreadableReason = 'The wallet could not read its records.';
+const notRecordedReason = 'The request could not be recorded.';
+const sendStoppedReason = 'The wallet stopped while sending.';
 
 class ZeconnectSession extends ChangeNotifier {
   /// [hello] is read at each open; it returns null when the wallet's
@@ -510,13 +524,13 @@ class ZeconnectSession extends ChangeNotifier {
     final RequestRecord? held;
     try {
       held = _unrecorded[hexOf(requestId)] ?? (await records.load())[requestId];
-    } on Object catch (e) {
+    } on Object {
       // An unreadable store may hold a signing record: nothing is signed,
       // and a payment request is answered in doubt rather than notBuilt
       // (§6.3), held for status queries. A swap answer in doubt needs a
       // deposit, so a swap request stays queued for a later approval.
       await release?.call();
-      final a = BuiltUnsent(reason: clipReason('The wallet could not read its records: $e'));
+      final a = BuiltUnsent(reason: recordsUnreadableReason);
       if (deposit == null) {
         _unrecorded[hexOf(requestId)] = recordFor(a);
         await send_(a, null);
@@ -544,13 +558,13 @@ class ZeconnectSession extends ChangeNotifier {
     }
     try {
       await records.put(requestId, RequestRecord(RecordState.signing, deposit: deposit));
-    } on Object catch (e) {
+    } on Object {
       // Nothing was signed. The store that refused this write would refuse
       // the answer's record too, so the answer is sent unrecorded and held
       // in memory: a status query in this process reads notBuilt, and one
       // after a restart is answered in doubt.
       await release?.call();
-      final a = NotBuilt(clipReason('The request could not be recorded: $e'));
+      final a = NotBuilt(notRecordedReason);
       _unrecorded[hexOf(requestId)] = recordFor(a);
       await send_(a, null);
       return a;
@@ -559,8 +573,8 @@ class ZeconnectSession extends ChangeNotifier {
     try {
       final r = await send();
       a = answerForSend(r.end, txid: r.txid, reason: r.reason);
-    } on Object catch (e) {
-      a = answerForSend(SendEnd.storedNotSent, reason: 'The wallet stopped while sending: $e');
+    } on Object {
+      a = answerForSend(SendEnd.storedNotSent, reason: sendStoppedReason);
     }
     final d = deposit != null && (a is Broadcast || a is BuiltUnsent) ? deposit : null;
     try {

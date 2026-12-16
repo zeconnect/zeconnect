@@ -22,7 +22,9 @@ class ZeconnectStrings {
   String get connectTitle => 'Connect an app';
   String get unavailableNoLibrary => 'Connecting apps is not part of this build.';
   String get unavailableNetwork => 'Connecting apps works on mainnet and testnet only.';
-  String unavailableSavedConnection(Object? cause) => 'The saved connection could not be read: $cause';
+  /// [cause] is [SessionUnavailable.cause]; the default text does not show
+  /// it.
+  String unavailableSavedConnection(Object? cause) => 'The saved connection could not be read.';
 
   String unavailable(SessionUnavailable u) => switch (u.kind) {
         SessionUnavailableKind.noLibrary => unavailableNoLibrary,
@@ -95,8 +97,12 @@ class ZeconnectStrings {
         ConnectErrorExceptionWrongNetwork() => otherNetwork,
         MailboxException() => relayUnreachable,
         HandoffUndelivered() => returnUndelivered(wallet),
-        _ => '$e',
+        _ => somethingFailed,
       };
+
+  /// Any other failure. The exception's text is not shown: it can name
+  /// stored data.
+  String get somethingFailed => 'That did not work. Try again.';
 
   // ------------------------------------------------------------- review
 
@@ -117,6 +123,12 @@ class ZeconnectStrings {
   String get decline => 'Decline';
   String cannotPay(String wallet, String reason) => '$wallet cannot pay this request: $reason';
   String get requestGone => 'This request is no longer open. Nothing was sent.';
+
+  /// The answer's record could not be written, so it was not sent.
+  String get answerNotSaved => 'The answer could not be saved, so it was not sent. Try again.';
+
+  /// The send failed in a way the session did not report.
+  String get sendOutcomeUnknown => 'The send stopped before its outcome was known.';
 
   /// Sent to the app as notBuilt when the pairing names no account.
   String get noAccountForApp => 'No account is set for this app.';

@@ -2,7 +2,10 @@
 // native library.
 import 'dart:typed_data';
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zeconnect_wallet/src/state.dart' show WalletState;
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
 // CONNECT §6.3 vector: testnet block 280003's v4 transaction, digest
@@ -334,6 +337,61 @@ void main() {
       final store = RecordStore(LaggingStrings(Duration.zero), 'k');
       await store.put(id(7), declined);
       expect((await store.load())[id(7)]?.state, RecordState.declined);
+    });
+  });
+
+  group('a stored blob that cannot be read is refused without its text', () {
+    const marker = 'c2VjcmV0LXNlc3Npb24';
+    String messageOf(Object e) => '${(e as FormatException).message} $e ${e.source}';
+
+    test('request records', () {
+      for (final blob in [
+        '{"v":1,"r":{"$marker"',
+        '{"v":1,"r":{"aa":{"s":"$marker"}}}',
+        '{"v":1,"r":{"aa":{"s":"signing","d":"$marker"}}}',
+        '{"v":1,"r":{"aa":{"s":"signing","t":["$marker"]}}}',
+        marker,
+        '{"v":2,"x":"$marker"}',
+      ]) {
+        Object? caught;
+        try {
+          RequestRecords.decode(blob);
+        } on Object catch (e) {
+          caught = e;
+        }
+        expect(caught, isA<FormatException>(), reason: blob);
+        expect(messageOf(caught!), isNot(contains(marker)), reason: blob);
+      }
+      // A blob this version wrote still reads.
+      final ok = RequestRecords({'aa': const RequestRecord(RecordState.declined)}).encode();
+      expect(RequestRecords.decode(ok).byId['aa']?.state, RecordState.declined);
+    });
+
+    test('connector state', () {
+      for (final blob in [
+        '{"v":4,"session":"$marker',
+        '{"v":4,"session":"$marker!"}',
+        '{"v":4,"session":["$marker"]}',
+        marker,
+        '{"v":9,"x":"$marker"}',
+      ]) {
+        Object? caught;
+        try {
+          WalletState.decode(Uint8List.fromList(utf8.encode(blob)));
+        } on Object catch (e) {
+          caught = e;
+        }
+        expect(caught, isA<FormatException>(), reason: blob);
+        expect(messageOf(caught!), isNot(contains(marker)), reason: blob);
+      }
+      Object? notUtf8;
+      try {
+        WalletState.decode(Uint8List.fromList([0x7b, 0xff, 0xfe]));
+      } on Object catch (e) {
+        notUtf8 = e;
+      }
+      expect(notUtf8, isA<FormatException>());
+      expect((notUtf8! as FormatException).source, isNull);
     });
   });
 }

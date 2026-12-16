@@ -118,8 +118,9 @@ abstract class ZeconnectWalletUi {
   /// payment, nothing else but change and the fee (§6.2 rule 9). Read
   /// `request.uri` with the wallet's own ZIP 321 reader and throw
   /// [CannotPay] when [outputsMismatch] finds a difference, or for any
-  /// other reason the wallet cannot build exactly that transaction. Any
-  /// other exception is shown, and sent to the app, as its text.
+  /// other reason the wallet cannot build exactly that transaction: its
+  /// reason is shown and sent to the app. Any other exception is shown and
+  /// sent as [ZeconnectStrings.walletCannotPay], without its text.
   Future<PreparedPayment> preparePayment(IncomingRequest request, String account);
 
   /// Quotes [request] (SWAP §2 rules 3 and 5: exactly `zat` in, exactly the

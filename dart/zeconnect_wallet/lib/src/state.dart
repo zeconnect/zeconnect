@@ -206,7 +206,8 @@ class WalletState {
         'swapRequests': [for (final r in swapRequests) r.toJson()],
       }));
 
-  /// Throws [FormatException] for anything but a version 1 to 4 blob.
+  /// Throws [FormatException] for anything but a version 1 to 4 blob. The
+  /// exception carries no part of [bytes].
   static WalletState decode(Uint8List bytes) {
     try {
       final j = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
@@ -244,10 +245,13 @@ class WalletState {
                   IncomingSwapRequest.fromJson(r as Map<String, dynamic>)
               ],
       );
-    } on FormatException {
-      rethrow;
-    } on Object catch (e) {
-      throw FormatException('state: $e');
+    } on FormatException catch (e) {
+      // Only this decoder's own refusals, which carry no input, keep their
+      // message; a parser's names the text it read.
+      if (e.source == null && e.offset == null) rethrow;
+      throw const FormatException('state: not readable');
+    } on Object {
+      throw const FormatException('state: not readable');
     }
   }
 }

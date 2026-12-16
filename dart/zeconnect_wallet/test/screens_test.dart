@@ -365,7 +365,7 @@ void main() {
     s.failDelete = true;
     await t.tap(find.byKey(ZeconnectKeys.disconnect));
     await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
-    expect(textOf(t, ZeconnectKeys.error), 'Bad state: store locked');
+    expect(textOf(t, ZeconnectKeys.error), 'That did not work. Try again.');
     s.failDelete = false;
     expect(find.byKey(ZeconnectKeys.offerField), findsOneWidget, reason: 'the session was revoked first');
     expect(t.widget<OutlinedButton>(find.byKey(ZeconnectKeys.pasteConnect)).onPressed, isNotNull);
@@ -685,7 +685,7 @@ void main() {
       await t.ensureVisible(find.byKey(ZeconnectKeys.notBuilt));
       await t.tap(find.byKey(ZeconnectKeys.notBuilt));
       final ev2 = await appEvent(t, app) as EventPaymentResult;
-      expect((ev2.result.status, ev2.result.reason), (ResultStatus.notBuilt, 'Bad state: proposal failed'));
+      expect((ev2.result.status, ev2.result.reason), (ResultStatus.notBuilt, 'Kit Wallet cannot pay this request.'));
       await end(t, z, app);
     });
 
@@ -852,7 +852,7 @@ void main() {
       await t.ensureVisible(find.byKey(ZeconnectKeys.decline));
       await t.tap(find.byKey(ZeconnectKeys.decline));
       await drive(t, () => find.byKey(ZeconnectKeys.answerFailed).evaluate().isNotEmpty);
-      expect(textOf(t, ZeconnectKeys.answerFailed), 'Bad state: store locked');
+      expect(textOf(t, ZeconnectKeys.answerFailed), 'The answer could not be saved, so it was not sent. Try again.');
       expect(await appEvent(t, app, tries: 20), isNull);
       // The proposal is kept: Approve, still offered, pays a live proposal.
       expect(ui.released, 0);

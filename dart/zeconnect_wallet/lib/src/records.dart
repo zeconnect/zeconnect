@@ -62,7 +62,7 @@ final class RequestRecord {
               depositMemo: (d['m'] as String?) ?? '',
               reference: (d['f'] as String?) ?? '',
             ),
-          final other => throw FormatException('records: deposit $other'),
+          _ => throw const FormatException('records: deposit'),
         },
       );
 }
@@ -81,7 +81,8 @@ final class RequestRecords {
         'r': {for (final e in byId.entries) e.key: e.value.toJson()},
       });
 
-  /// Throws [FormatException] for anything but a version 1 blob.
+  /// Throws [FormatException] for anything but a version 1 blob. The
+  /// exception carries no part of [text].
   static RequestRecords decode(String text) {
     try {
       final j = jsonDecode(text) as Map<String, dynamic>;
@@ -91,10 +92,13 @@ final class RequestRecords {
         for (final e in r.entries)
           e.key: RequestRecord.fromJson(e.value as Map<String, dynamic>),
       });
-    } on FormatException {
-      rethrow;
-    } on Object catch (e) {
-      throw FormatException('records: $e');
+    } on FormatException catch (e) {
+      // Only this decoder's own refusals, which carry no input, keep their
+      // message; a parser's names the text it read.
+      if (e.source == null && e.offset == null) rethrow;
+      throw const FormatException('records: not readable');
+    } on Object {
+      throw const FormatException('records: not readable');
     }
   }
 }
