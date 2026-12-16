@@ -94,10 +94,15 @@ final class _SecretBlobStore implements WalletStore {
 
 /// The record of every request the session decided on. Read on every use,
 /// so what a status query sees is what was last written.
+///
+/// [put] and [clear] take turns in call order: a [put] reads, changes and
+/// writes the whole blob, so one that overlapped another would write back
+/// a blob without the other's record.
 final class RecordStore {
   RecordStore(this._s, this._key);
   final SecretStrings _s;
   final String _key;
+  Future<void> _tail = Future.value();
 
   /// Throws when the store cannot be read or holds a blob this version
   /// cannot read: a status query then answers in doubt.
@@ -106,13 +111,22 @@ final class RecordStore {
     return v == null ? RequestRecords() : RequestRecords.decode(v);
   }
 
-  Future<void> put(Uint8List requestId, RequestRecord rec) async {
-    final all = await load();
-    all.byId[hexOf(requestId)] = rec;
-    await _s.write(_key, all.encode());
-  }
+  /// Records [rec] for [requestId] once every earlier [put] and [clear] has
+  /// finished. Throws what the store throws; later calls still run.
+  Future<void> put(Uint8List requestId, RequestRecord rec) => _inTurn(() async {
+        final all = await load();
+        all.byId[hexOf(requestId)] = rec;
+        await _s.write(_key, all.encode());
+      });
 
-  Future<void> clear() => _s.delete(_key);
+  /// Deletes every record once every earlier [put] and [clear] has finished.
+  Future<void> clear() => _inTurn(() => _s.delete(_key));
+
+  Future<void> _inTurn(Future<void> Function() f) {
+    final run = _tail.then((_) => f());
+    _tail = run.then((_) {}, onError: (Object _) {});
+    return run;
+  }
 }
 
 class ZeconnectSession extends ChangeNotifier {
@@ -468,8 +482,15 @@ class ZeconnectSession extends ChangeNotifier {
     }
     final paying = _payOnce(requestId, send, release: release, deposit: deposit);
     _paying[key] = paying;
-    return paying.whenComplete(() => _paying.remove(key));
+    return paying.whenComplete(() {
+      _paying.remove(key);
+      if (!_disposed) notifyListeners();
+    });
   }
+
+  /// Whether an approved request is being paid in this process
+  /// ([payAndAnswer], [paySwapAndAnswer]). Listeners hear when one ends.
+  bool get paying => _paying.isNotEmpty;
 
   Future<Answer> _payOnce(
     Uint8List requestId,

@@ -4,6 +4,7 @@
 //   (cd ../../ffi && cargo build --features dev-relay)
 //   (cd ../../mailbox && cargo build --bin zeconnect-mailbox --bin zeconnect-ohttp-relay)
 //   flutter test test/session_test.dart
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -29,13 +30,20 @@ class Secrets implements SecretStrings {
   /// Every read whose key this accepts throws, as an unreadable store does.
   bool Function(String key)? failRead;
 
+  /// How long each read and write takes, as over a platform channel: a
+  /// read returns what was stored when it started.
+  Duration lag = Duration.zero;
+
   @override
   Future<String?> read(String key) async {
     if (failRead?.call(key) ?? false) throw StateError('store unreadable');
-    return m[key];
+    final v = m[key];
+    if (lag > Duration.zero) await Future<void>.delayed(lag);
+    return v;
   }
   @override
   Future<void> write(String key, String value) async {
+    if (lag > Duration.zero) await Future<void>.delayed(lag);
     if (failWrite?.call(key) ?? false) throw StateError('store locked');
     m[key] = value;
   }
@@ -546,6 +554,55 @@ void main() {
     z.dispose();
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  for (final concurrent in [false, true]) {
+    test('a request being signed is never signed again after a restart, '
+        '${concurrent ? 'with' : 'without'} another answer recorded meanwhile', () async {
+      final s = Secrets();
+      final z = session(s);
+      final app = await paired(z);
+      final a = await request(app, 1000);
+      final b = await request(app, 2000);
+      await until(z, () => z.connector!.requests.length == 2);
+      z.pause();
+      s.lag = const Duration(milliseconds: 20);
+      final signing = Completer<SendResult>(); // the process stops while signing A
+      var sends = 0;
+      unawaited(z.payAndAnswer(a, () {
+        sends++;
+        return signing.future;
+      }));
+      if (concurrent) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await z.answer(b, const Declined());
+      }
+      for (var i = 0; i < 100 && sends == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(sends, 1);
+      final all = await z.records.load();
+      expect(all[a]?.state, RecordState.signing);
+      expect(all[b]?.state, concurrent ? RecordState.declined : isNull);
+      z.dispose();
+
+      // A restart over the same store answers A from its record.
+      s.lag = Duration.zero;
+      final z2 = session(s);
+      await z2.openForRequests();
+      z2.pause();
+      expect(z2.connector!.requests.any((r) => r.requestIdHex == hexOf(a)), isFalse);
+      var again = 0;
+      expect(
+          await z2.payAndAnswer(a, () async {
+            again++;
+            return (end: SendEnd.broadcast, txid: explorer, reason: '');
+          }),
+          isA<BuiltUnsent>());
+      expect(again, 0);
+      z2.dispose();
+      app.close();
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  }
 
   test('an unreadable store: nothing is signed and the app hears in doubt', () async {
     final s = Secrets();

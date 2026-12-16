@@ -1,5 +1,6 @@
 // The records and answers of lib/src/records.dart: pure functions, no
 // native library.
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,42 @@ String reversedHex(String hex) {
 
 CheckedPayment pay(String a, int z, [String? label]) =>
     CheckedPayment(address: a, amountZat: z, label: label);
+
+/// Secure storage whose every call takes [lag], as a platform channel
+/// does: a read returns what was stored when it started.
+class LaggingStrings implements SecretStrings {
+  LaggingStrings(this.lag);
+  final Duration lag;
+  final m = <String, String>{};
+
+  /// The next this many writes throw, as a locked store does.
+  int failWrites = 0;
+
+  @override
+  Future<String?> read(String key) async {
+    final v = m[key];
+    await Future<void>.delayed(lag);
+    return v;
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    await Future<void>.delayed(lag);
+    if (failWrites > 0) {
+      failWrites--;
+      throw StateError('store locked');
+    }
+    m[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    await Future<void>.delayed(lag);
+    m.remove(key);
+  }
+}
+
+Uint8List id(int n) => Uint8List(32)..[0] = n;
 
 void main() {
   group('txid byte order (§6.3)', () {
@@ -245,6 +282,59 @@ void main() {
       expect(txReports([id], fullyScanned: true, history: {
         explorer: const HistoryTx(minedHeight: 0, expired: true, balanceDelta: 4),
       }).single.state, TxState.expired);
+    });
+  });
+
+  group('RecordStore: put and clear take turns', () {
+    const lag = Duration(milliseconds: 20);
+    const signing = RequestRecord(RecordState.signing);
+    const declined = RequestRecord(RecordState.declined);
+
+    test('two puts at once both persist', () async {
+      final store = RecordStore(LaggingStrings(lag), 'k');
+      await Future.wait([store.put(id(1), signing), store.put(id(2), declined)]);
+      final all = await store.load();
+      expect(all[id(1)]?.state, RecordState.signing);
+      expect(all[id(2)]?.state, RecordState.declined);
+    });
+
+    test('five puts at once all persist; a later put of one id replaces it', () async {
+      final store = RecordStore(LaggingStrings(lag), 'k');
+      await Future.wait([for (var i = 1; i <= 5; i++) store.put(id(i), signing)]);
+      await store.put(id(3), declined);
+      final all = await store.load();
+      expect(all.byId, hasLength(5));
+      expect([for (var i = 1; i <= 5; i++) all[id(i)]?.state],
+          [RecordState.signing, RecordState.signing, RecordState.declined, RecordState.signing, RecordState.signing]);
+    });
+
+    test('a clear runs after the puts before it and before the puts after it', () async {
+      final store = RecordStore(LaggingStrings(lag), 'k');
+      final before = store.put(id(1), signing);
+      final clear = store.clear();
+      final after = store.put(id(2), declined);
+      await Future.wait([before, clear, after]);
+      final all = await store.load();
+      expect(all[id(1)], isNull);
+      expect(all[id(2)]?.state, RecordState.declined);
+    });
+
+    test('a put that fails is reported to its caller and the next put still runs', () async {
+      final s = LaggingStrings(lag)..failWrites = 1;
+      final store = RecordStore(s, 'k');
+      final bad = store.put(id(1), signing);
+      final good = store.put(id(2), declined);
+      await expectLater(bad, throwsStateError);
+      await good;
+      final all = await store.load();
+      expect(all[id(1)], isNull);
+      expect(all[id(2)]?.state, RecordState.declined);
+    });
+
+    test('one put alone persists', () async {
+      final store = RecordStore(LaggingStrings(Duration.zero), 'k');
+      await store.put(id(7), declined);
+      expect((await store.load())[id(7)]?.state, RecordState.declined);
     });
   });
 }

@@ -21,7 +21,8 @@ import 'wallet_ui.dart';
 ///   opens its review, once, and the next one after that review closes;
 /// - an offer handed over by another app on this phone (§2.1), or a
 ///   handoff refused before the core read it, opens Connect an app unless
-///   one is open, which then takes it;
+///   one is open, which then takes it; while an approved request is being
+///   paid ([ZeconnectSession.paying]) it waits for the answer;
 /// - the wake and return of §2.2, and reading the mailbox when a wake
 ///   arrives or the wallet comes to the front, are done by the
 ///   [SessionHandoff] it holds for [session].
@@ -113,6 +114,11 @@ class _SurfacerState extends State<ZeconnectRequestSurfacer> {
 
   bool get _may => widget.canSurface?.call() ?? true;
 
+  /// Whether a held offer or refusal may open Connect an app now: as
+  /// [_may], and not while an approved request is being paid, whose review
+  /// stays in front until it is answered.
+  bool get _mayConnect => _may && !widget.session.paying;
+
   /// An offer or refusal opens Connect an app; one already open reads its
   /// own events.
   void _onEvent(HandoffEvent e) {
@@ -130,7 +136,7 @@ class _SurfacerState extends State<ZeconnectRequestSurfacer> {
   }
 
   void _surface() {
-    if (_held != null && !_may) {
+    if (_held != null && !_mayConnect) {
       _waiting ??= Timer.periodic(const Duration(seconds: 1), (_) => _surface());
       return;
     }
@@ -143,6 +149,10 @@ class _SurfacerState extends State<ZeconnectRequestSurfacer> {
       if (!mounted || widget.navigatorKey.currentState == null || !_may) return;
       final held = _held;
       if (held != null) {
+        if (!_mayConnect) {
+          _surface();
+          return;
+        }
         _held = null;
         if (!_handoff.screenOpen) unawaited(_openConnect(held));
         return;

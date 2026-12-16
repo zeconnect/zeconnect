@@ -658,6 +658,41 @@ void main() {
       await end(t, z, app);
     });
 
+    testWidgets('an offer handed over while a request is being paid opens Connect an app after the answer',
+        (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      await t.tap(find.descendant(of: find.byType(ZeconnectConnectScreen), matching: find.byType(BackButton)));
+      await t.pumpAndSettle();
+      expect(find.byType(ZeconnectConnectScreen), findsNothing);
+      final id = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.review(hexOf(id))).evaluate().isNotEmpty, poll: z);
+      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty);
+      ui.sendGate = Completer<void>();
+      await t.ensureVisible(find.byKey(ZeconnectKeys.approve));
+      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await drive(t, () => ui.sendGate != null && z.paying && find.text('Sending…').evaluate().isNotEmpty);
+      final other = TestApp(server.route, wallClock,
+          hello: const AppHello(appName: 'Other App', maxZat: 2100000000000000, returnLink: returnLink));
+      final offer = (await t.runAsync(() => other.offer()))!;
+      await t.runAsync(() => intent(offer, 'org.example.other'));
+      for (var i = 0; i < 15; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await t.pump(const Duration(milliseconds: 200));
+      }
+      expect(find.byType(ZeconnectConnectScreen), findsNothing, reason: 'the review sending stays in front');
+      expect(textOf(t, ZeconnectKeys.statusTitle), 'Sending…');
+      ui.sendGate!.complete();
+      await drive(t, () => find.byType(ZeconnectConnectScreen).evaluate().isNotEmpty);
+      expect(z.paying, isFalse);
+      expect(ui.sends, [hexOf(id)]);
+      final ev = await appEvent(t, app) as EventPaymentResult;
+      expect(ev.result.status, ResultStatus.broadcast);
+      other.close();
+      await end(t, z, app);
+    });
+
     testWidgets('a review left while the wallet prepares releases the proposal when it arrives', (t) async {
       final z = newSession(t);
       final ui = Wallet()..prepareGate = Completer<void>();
