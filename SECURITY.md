@@ -24,6 +24,30 @@ private advisory.
 | `ct/` | The constant-time check run on the built binary. |
 | `diff/` | The second implementation and the differential lane. |
 | `dart/zeconnect_wallet/` | The wallet-side Dart kit. |
+| `web/` | The app side for web pages (WebAssembly) and its mailbox client. |
+
+## Web apps
+
+A web page that uses `web/` is an app (docs/CONNECT.md) whose code its
+site serves on every load. What follows holds in addition to CONNECT §8.
+
+- The session's keys live in the page: in memory while it runs, and in
+  whatever browser storage the page writes `Session.toBytes()` to. Any
+  script running in the site's origin can read them, and the site can
+  serve different code on any load. A web app is as trustworthy as its
+  server and every script that server lets run. The wallet still shows
+  each request and the person approves it there; the keys let their
+  holder send requests and read results in this session, not spend.
+- The browser sends an `Origin` header naming the site with every
+  cross-origin call: to the relay with each mailbox operation, and to the
+  directory with the fetch of the gateway's key configuration. The relay
+  sees the client address and the site together; the directory sees them
+  once per pairing (CONNECT §8). The relay forwards no header of the
+  page's to the gateway.
+- Sites are advised to serve the page with a strict Content-Security-Policy
+  (`script-src 'self'`, plus `'wasm-unsafe-eval'` for the module), to pin
+  every script and the `.wasm` with Subresource Integrity, and to load no
+  third-party script.
 
 ## Status
 
