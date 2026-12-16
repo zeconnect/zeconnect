@@ -206,8 +206,8 @@ paid.
   wallet pays a transparent output and a third party learns the payment.
   A wallet that implements only the zeconnect ZIP keeps every payment
   shielded.
-- **The wallet runs the swap.** A sends no Zcash address and contacts no
-  provider; the wallet that pays the deposit is the one that holds the
+- **The wallet runs the swap.** A sends no Zcash address and takes no
+  quote; the wallet that pays the deposit is the one that holds the
   refund and shows the quote on its own approval screen (§2 rule 6).
 - **Asset and chain matched together.** One symbol exists on many chains;
   a match on the symbol alone could deliver to a network the recipient
