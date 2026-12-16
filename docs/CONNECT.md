@@ -1,33 +1,42 @@
-# zeconnect v1
+    ZIP: Unassigned
+    Title: zeconnect: Private Post-Quantum Sessions between Apps and Zcash Wallets
+    Owners: keerthi-chandan <kamalsutra.in.pt@gmail.com>
+    Status: Draft
+    Category: Standards / Wallet
+    Created: 2026-11-25
+    License: MIT
 
-```
-ZIP: Unassigned
-Title: zeconnect: Private Post-Quantum Sessions between Apps and Zcash Wallets
-Owners: zeconnect maintainers
-Status: Draft
-Category: Standards / Wallet
-Created: 2026-11-25
-License: MIT
-```
 
-## Terminology
+# Terminology
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
-"SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
-"OPTIONAL" in this document are to be interpreted as described in BCP 14
-[RFC 2119] [RFC 8174] when, and only when, they appear in all capitals,
-as shown here. "Refused" means the input is not acted on; where a refusal
-is answered (a payment result of status 2, a request state of 6), the
-section names the answer.
+The key words "MUST", "MUST NOT", "SHOULD", and "MAY" in this document are to
+be interpreted as described in BCP 14 [^BCP14] when, and only when, they appear
+in all capitals.
 
-- **App (A):** the program that asks for payments and never holds spending
-  keys.
-- **Wallet (W):** the program that holds the keys, shows its own approval
-  screen, and builds, proves, signs and broadcasts.
-- **Offer:** the text A shows W once, by camera, OS intent or link (§2).
-- **Directory:** the mailbox server that stores fixed-size frames by id
-  (§3); **relay:** the Oblivious HTTP relay in front of it (§3.1).
-- **Epoch:** the keys between two rekeys of a session (§5).
+"Refused" means the input is not acted on; where a refusal is answered (a
+payment result of status 2, a request state of 6), the section names the
+answer.
+
+The terms below are to be interpreted as follows:
+
+App (A)
+:   The program that asks for payments and never holds spending keys.
+
+Wallet (W)
+:   The program that holds the keys, shows its own approval screen, and builds,
+    proves, signs and broadcasts.
+
+Offer
+:   The text A shows W once, by camera, OS intent or link (§2).
+
+Directory
+:   The mailbox server that stores fixed-size frames by id (§3).
+
+Relay
+:   The Oblivious HTTP relay in front of the directory (§3.1).
+
+Epoch
+:   The keys between two rekeys of a session (§5).
 
 Offer version byte `0x03` (§2) is the one version identifier of the wire
 format: it fixes the offer, the handshake and the frame format. The `0x01`
@@ -35,20 +44,46 @@ that begins each frame's associated data (§5.2), the text prefix
 `zeconnect1:` (§2) and the `zeconnect/v1/` labels are constants of this
 version, not version numbers of their own.
 
-## Abstract
+A section of this document is cited as §n, for example §6.2.1. "SWAP §n"
+names section n of the zeconnect swap extension
+[^draft-keerthi-chandan-zeconnect-swaps]. A section of another document is
+cited with that document's name, for example RFC 9458 §3.2 [^rfc9458].
 
-zeconnect is a private, post-quantum session between an app (A) and a
-Zcash wallet (W). A asks; W shows its own approval screen, builds, proves,
-signs and broadcasts, and returns the outcome. A never holds spending keys,
-and so cannot read the wallet's history; it asks W over the session instead
-(§6.4, §6.5).
+File paths in code font, such as `core/` or `model/connect.pv`, name files in
+the reference implementation repository [^zeconnect] (see
+[Reference Implementation]).
 
-## Motivation
 
-A ZIP 321 URI travels one way: the app that made it learns nothing of
-whether, how or in which transaction it was paid, and nothing travels
-back over it. An app that needs outcomes either holds viewing keys, which
-reveal the whole history, or asks the person to copy a transaction id
+# Abstract
+
+This ZIP specifies zeconnect, a protocol by which an app that holds no Zcash
+key asks a Zcash wallet to make shielded payments and learns what became of
+them. The app shows a one-time pairing offer, as a QR code or, on the same
+device, through an Android intent or an iOS Universal Link. The wallet
+answers with a handshake following the post-quantum Noise pattern pqNK over
+the X-Wing hybrid KEM (X25519 and ML-KEM-768), and the person confirms the
+pairing by comparing a six-digit code or, on one device, by approving it in
+the wallet. The session carries ZIP 321 [^zip-0321] payment requests, including requests
+that pay several recipients in one shielded transaction, the wallet's
+results, and status queries. The wallet shows its own approval screen and
+alone builds, proves, signs and broadcasts; only Sapling and Orchard
+receivers are paid.
+
+Messages are end-to-end encrypted 4096-byte frames under single-use ids that
+only the two sides can derive, held by a mailbox directory reached through an
+Oblivious HTTP relay, so that no single server sees both a client's address
+and its mailbox ids; both still observe timing. Recorded traffic stays
+confidential against a future quantum adversary while ML-KEM-768 holds. A
+paired app can learn which of the transactions it names are in the wallet's
+history and what each added to the account used for the session.
+
+
+# Motivation
+
+A ZIP 321 [^zip-0321] URI travels one way: the app that made it learns
+nothing of whether, how or in which transaction it was paid, and nothing
+travels back over it. An app that needs outcomes either holds viewing keys,
+which reveal the whole history, or asks the person to copy a transaction id
 back.
 
 zeconnect gives the app a session with the wallet instead. Pairing is done
@@ -59,19 +94,103 @@ timing still shows). Key agreement is hybrid (X-Wing), so recorded
 traffic stays confidential if ML-KEM-768 holds against a future quantum
 adversary.
 
-## Specification
+
+# Privacy Implications
+
+This section is an overview of what each party can learn; §8 states the
+limits in detail.
+
+**Trust assumptions.** The offer channel (camera, OS intent, Universal Link) is
+trusted for pairing. The Oblivious HTTP relay and the directory are operated
+by different parties that do not share their records. The wallet's device is
+trusted with the keys and the approval screen: a compromised app can ask for
+a payment but cannot make one without the person's approval on the wallet.
+
+- **Directory.** It sees fixed-size frames under ids that are used once and
+  derived from secrets of the session, so it cannot link two frames of a
+  session by their ids or tell message types apart by size. It sees the
+  timing of each PUT, GET and DELETE, which shows when a reader saved a
+  frame, and it can tell a handshake message-1 frame from other frames,
+  because X25519 points and ML-KEM ciphertexts are not encoded to look
+  random. Clients reach it only through Oblivious HTTP, so it learns no
+  client address, except that a client that fetches the gateway's key
+  configuration directly shows its address once per pairing.
+- **Relay.** It sees each client's address, the time of each request and that
+  the request is for this directory, but no mailbox id and no frame; every
+  request and answer has one size. The gateway's key configuration has no
+  forward secrecy: a leaked gateway key, together with the relay's records,
+  links client addresses to mailbox ids. Frames stay sealed by the session.
+- **Offer channel.** Whoever sees the offer before the wallet uses it can pair
+  with the app in the wallet's place; the confirmation code exposes this only
+  when the person compares the two codes. On Android, where the wallet is
+  not installed, an app installed under the wallet's application id receives
+  a same-device offer. An app that hands the wallet an offer learns the
+  wallet's name, network and capabilities once the wallet starts the
+  handshake, before the person confirms.
+- **The paired app.** It learns the results of its own requests and, for any
+  transaction id it names, whether that transaction is in the wallet's history
+  and what it added to the account the wallet uses for the session. Pairing
+  grants this view of the wallet's history; a wallet can narrow it by
+  answering "unread" beyond a limit it sets. Answers are the wallet's
+  statements, not proofs about the chain.
+- **The chain.** Every payment goes to a Sapling or Orchard receiver (§6.2);
+  how the wallet funds the transaction is its own choice. The optional swap
+  extension [^draft-keerthi-chandan-zeconnect-swaps] is the one path on which
+  a paired wallet pays a transparent output; a wallet that does not implement
+  it carries no swap.
+- **Quantum adversary.** Session keys, rekeys and the Oblivious HTTP suite all
+  use X-Wing, so traffic recorded today stays confidential while ML-KEM-768
+  holds. X-Wing is an Independent Submission draft and its security proof is
+  a preprint [^xwing-proof].
+
+
+# Requirements
+
+Each goal names the sections that meet it.
+
+- The app needs no Zcash key, neither spending nor viewing. The wallet shows
+  every payment on its own approval screen and alone builds, proves, signs
+  and broadcasts it (§6.2, §6.3).
+- The app learns the outcome of each request, including the transaction that
+  paid it, and can ask about requests and transactions later, without the
+  person copying anything between the two programs (§6.3, §6.4, §6.5).
+- One request pays several recipients in one shielded transaction, and such
+  a request never travels as a plain `zcash:` URI (§6.2 rules 4, 5, 9 and 10).
+- Only shielded receivers are paid; transparent and TEX addresses are not,
+  decided by receiver typecode (§6.2 rules 1, 7 and 9).
+- Pairing takes one offer and no account, across devices by QR code or on one
+  device by an operating-system handoff (§2, §2.1, §2.2).
+- The person confirms each pairing, by comparing a short code or by an
+  approval on the wallet that the operating system returns to the app alone,
+  so that a party that saw or replaced the offer is exposed (§2.2, §4.4,
+  §4.5); §8 states the limits of the same-device form.
+- Recorded traffic stays confidential against a future quantum adversary,
+  and authentication uses no classical-only signature (§1, §4, §5.3).
+- Traffic already exchanged stays secret if a device's long-term state is
+  later compromised, and sessions rekey (§4.5, §5.3).
+- No single server learns both a client's address and its mailbox ids, and
+  the directory cannot link frames by id or tell message types by size (§3,
+  §3.1, §5.2).
+- The two sides need not be online at the same time, within the directory's
+  retention period; a lost answer, a crash or a repeated fetch neither loses
+  nor duplicates a message (§3, §5.2, §5.3).
+- Each wire layout is fixed by one version identifier; new message types are
+  added under capabilities that the wallet declares (§2, §7).
+
+
+# Specification
 
 ## 1. Primitives
 
 | Name | Definition | Sizes (bytes) |
 |---|---|---|
-| `KEM` | X-Wing, draft-connolly-cfrg-xwing-kem-11 (X25519 + ML-KEM-768) | sk 32 (seed), pk 1216, ct 1120, ss 32 |
+| `KEM` | X-Wing, draft-connolly-cfrg-xwing-kem-11 [^xwing] (X25519 + ML-KEM-768) | sk 32 (seed), pk 1216, ct 1120, ss 32 |
 | `H(x)` | SHA-256 | 32 |
-| `HKDF(salt, ikm, info, L)` | HKDF-SHA256, RFC 5869 | L |
-| `AEAD(k, n, ad, pt)` | ChaCha20-Poly1305, RFC 8439, nonce = 4 zero bytes `\|\|` u64(n) | tag 16 |
+| `HKDF(salt, ikm, info, L)` | HKDF-SHA256, RFC 5869 [^rfc5869] | L |
+| `AEAD(k, n, ad, pt)` | ChaCha20-Poly1305, RFC 8439 [^rfc8439], nonce = 4 zero bytes <code>&#124;&#124;</code> u64(n) | tag 16 |
 
 `KEM` encapsulation and decapsulation fail when the X25519 shared secret
-is all zero (a small-order X25519 point, RFC 7748 §6.1), which draft-11
+is all zero (a small-order X25519 point, RFC 7748 §6.1 [^rfc7748]), which draft-11
 itself does not check; the message carrying it MUST be refused.
 
 No (key, nonce) pair is ever used twice: session and message-0 keys seal
@@ -117,7 +236,7 @@ nonces of §4.
 The offer is shown as a QR code (cross device) or passed in a Universal Link
 / explicit intent (same device, §2.1) as the text `zeconnect1:` followed by
 base64url without padding of `offer`, in canonical form: the unused low
-bits of the last character are zero (RFC 4648 §3.5), and other text is
+bits of the last character are zero (RFC 4648 §3.5 [^rfc4648]), and other text is
 refused. Trailing bytes after `app_name` MUST be refused.
 
 The offer text is therefore 181..=955 ASCII characters: the 11-character
@@ -158,11 +277,11 @@ to the registry in a release.
 | extra `zeconnect.extra.OFFER` | the offer text, a `String` |
 | data, type, other extras | none |
 
-- A MUST set the wallet's package (`Intent.setPackage`) or component
+- A MUST set the wallet's package (`Intent.setPackage` [^android-intent]) or component
   (`Intent.setComponent`) and start it with `startActivity`. A MUST NOT send
   the offer in an intent without a package or component, in a broadcast,
   in a chooser, on the clipboard, or in the intent's data URI.
-- A declares the action in its manifest's `<queries>` (`<intent><action
+- A declares the action in its manifest's `<queries>` [^android-package-visibility] (`<intent><action
   android:name="zeconnect.action.PAIR"/></intent>`), which Android 11 and
   later need before `resolveActivity` can see another app's activity. When
   the explicit intent resolves to nothing, A says that the wallet is not
@@ -201,19 +320,19 @@ path = 1*( "/" 1*( ALPHA / DIGIT / "-" / "." / "_" / "~" ) )
 For example `https://wallet.example/zeconnect/pair#zeconnect1:AQ…`.
 
 - The offer travels in the fragment. A fragment is separated from the URI
-  before it is dereferenced (RFC 3986 §3.5), and an HTTP request's target
-  URI excludes it (RFC 9110 §7.1), so no web server receives the offer
+  before it is dereferenced (RFC 3986 §3.5 [^rfc3986]), and an HTTP request's target
+  URI excludes it (RFC 9110 §7.1 [^rfc9110]), so no web server receives the offer
   when the link is opened in a browser. Every character of the offer text
   is allowed in a fragment without percent-encoding (RFC 3986 §3.5:
   `fragment = *( pchar / "/" / "?" )`; `pchar` includes `unreserved` and
   `":"`); A MUST NOT percent-encode it, and W MUST refuse a fragment that is
   not exactly an offer text or `wake_text` (§2.2).
 - W claims the host: its entitlement lists `applinks:<host>`, and
-  `https://<host>/.well-known/apple-app-site-association` (served over
+  `https://<host>/.well-known/apple-app-site-association` [^apple-universal-links] (served over
   https, no redirects) lists W's app id with a component matching `path`.
   A MUST NOT offer the iOS form for a wallet until both are in place.
 - A opens the link only as a Universal Link
-  (`UIApplication.open(_:options:)` with `universalLinksOnly`), so iOS
+  (`UIApplication.open(_:options:)` [^apple-open-url] with `universalLinksOnly`), so iOS
   never hands it to Safari; a `false` completion means the wallet is not
   installed or has not claimed the link, and A says so.
 - Opened any other way while W is not installed, the link loads
@@ -285,7 +404,7 @@ Wakes travel as follows:
   takes `return_link` from message 0.
 
 **A.** A claims `return_link` as W claims its link prefix in §2.1 (iOS:
-`applinks:<host>` and an apple-app-site-association listing A's app id).
+`applinks:<host>` and an apple-app-site-association [^apple-universal-links] listing A's app id).
 A sends `return_link`, in message 0 and the AppHello, only in a pairing
 it started by §2.1 with a wallet whose registry entry takes this section,
 and then shows no confirmation code. A accepts `ret_text` only through
@@ -305,9 +424,9 @@ before the approval, as for the code of §4.4. W refuses an AppHello whose
   (`universalLinksOnly`) and shows `return_link`'s host as the app. When
   iOS opens no app, W discards the pairing.
 - Android: W shows the label and package of the app that started it, from
-  `Activity.getLaunchedFromPackage()` on the intent that carried the offer,
+  `Activity.getLaunchedFromPackage()` [^android-launched-from] on the intent that carried the offer,
   which is non-null only when A started W with
-  `ActivityOptions.setShareIdentityEnabled(true)`. A sets it. W returns
+  `ActivityOptions.setShareIdentityEnabled(true)` [^android-share-identity]. A sets it. W returns
   `ret_text` in the extra `zeconnect.extra.RETURN` of an explicit intent
   with action `zeconnect.action.RETURN` to that package. When the
   launching package is null, W does not use this section, sends no wake,
@@ -413,18 +532,18 @@ id_hs(i) = HKDF-Expand(hs_prk, "hs" || u8(i), 16)        i = 0, 1, 2
 
 ### 3.1 Oblivious HTTP
 
-The three operations of §3 travel as Oblivious HTTP (RFC 9458).
+The three operations of §3 travel as Oblivious HTTP (RFC 9458 [^rfc9458]).
 
-**Suite.** HPKE (RFC 9180) base mode with KEM X-Wing (0x647a,
-draft-connolly-cfrg-xwing-kem-11; Npk 1216, Nenc 1120), KDF HKDF-SHA256
+**Suite.** HPKE (RFC 9180 [^rfc9180]) base mode with KEM X-Wing (0x647a,
+draft-connolly-cfrg-xwing-kem-11 [^xwing]; Npk 1216, Nenc 1120), KDF HKDF-SHA256
 (0x0001) and AEAD ChaCha20-Poly1305 (0x0003). The gateway's private key is
-a 32-byte X-Wing seed. draft-ietf-hpke-pq-05 requests 0x647a for
+a 32-byte X-Wing seed. draft-ietf-hpke-pq-05 [^hpke-pq] requests 0x647a for
 MLKEM768-X25519, whose key pair from a 32-byte seed is X-Wing's (its
 Appendix A.12 `skRm` gives `pkRm` under X-Wing key generation); its
 `DeriveKeyPair` from other input keying material is not used here.
 
 **Gateway.** The directory's gateway is `{relay}/.well-known/ohttp-gateway`
-(RFC 9540 §5). GET returns its key configuration as
+(RFC 9540 §5 [^rfc9540]). GET returns its key configuration as
 `application/ohttp-keys` (RFC 9458 §3.2); POST takes an encapsulated
 request (`message/ohttp-req`) and answers 200 with `message/ohttp-res`.
 
@@ -440,7 +559,7 @@ same anonymising route as its other traffic (§8).
 
 **Requests.** A client POSTs each operation to `ohttp_relay` as
 `message/ohttp-req`; the relay forwards it to the gateway (RFC 9458 §5).
-The encapsulated request is the binary HTTP message (RFC 9292,
+The encapsulated request is the binary HTTP message (RFC 9292 [^rfc9292],
 known-length) for the operation of §3: method PUT, GET or DELETE, scheme
 `https`, an empty authority, path `/m/` and 32 lowercase hex digits, no
 header or trailer field, and content of the 4096-byte frame for a PUT and
@@ -468,12 +587,12 @@ requests and answers against it.
 
 ## 4. Handshake
 
-Messages 1 and 2 follow the PQNoise pattern `pqNK` [PQNoise], the KEM form
+Messages 1 and 2 follow the PQNoise pattern `pqNK` [^pqnoise], the KEM form
 of Noise `NK`: W is the initiator, and A's per-pairing KEM key is the
 responder static key, known to W through `commit`. Three things differ from
 the published pattern. The psk is mixed into the chaining key at
 initialisation (`MixKey(psk)`, with the offer that carries it already in
-`h`), not by Noise's `psk0` modifier [Noise]. Message 0, which delivers
+`h`), not by Noise's `psk0` modifier [^noise]. Message 0, which delivers
 `pkA` under a key from the psk, comes first. `ct2` is sealed (`c2a`, §4.3).
 The confirmation code (§4.4) is added. `model/connect.pv` models the
 handshake as specified here.
@@ -512,7 +631,7 @@ W decrypts, takes the first 1216 bytes as `pkA'` and the next 32 as `cA`,
 keeps `cA` for message 2, and MUST abort unless the other 2832 bytes are
 a `block` (§4.2) whose body is empty or a `link_prefix` of §2.1,
 `H("zeconnect/v1/commit" || pkA') == commit` and `pkA'` decodes as an
-X-Wing public key (the ML-KEM part passes the FIPS 203 §7.2 modulus check).
+X-Wing public key (the ML-KEM part passes the FIPS 203 §7.2 [^fips203] modulus check).
 Message 0 only carries the key and `link`; it is not mixed into the
 transcript beyond `pkA`. An empty `link` encodes as 2832 zero bytes. W
 keeps `link` for the wake of §2.2 and ignores it when it does not take
@@ -738,7 +857,7 @@ WalletHello: wallet_name str16 (1..=64)
              caps        u32     bit 0 multiRecipient, bit 1 nu63 (pays Orchard receivers into Ironwood per ZIP 326; §6.2 rule 7),
                                  bit 2 queries (answers §6.4 and §6.5),
                                  bit 3 maxPayments (a max_payments field follows),
-                                 bit 4 swaps (takes [SWAP] swap payment requests),
+                                 bit 4 swaps (takes swap payment requests, §6.6),
                                  bit 5 handoffReturn (takes the return of §2.2)
                                  other bits MUST be zero
              max_payments u16    present exactly when bit 3 is set: the most payments
@@ -757,7 +876,7 @@ accepts nothing after `max_zat` (no §2.2 return) or exactly one
 (§4.1), and refuses anything else.
 
 **Network.** A receiver MUST refuse any other `network` value. Each network
-has its own address encodings (zcash_address 0.14.0 `src/constants.rs`,
+has its own address encodings (zcash_address 0.14.0 `src/constants.rs` [^zcash_address],
 modules `mainnet`, `testnet`, `regtest`):
 
 | | main | test | regtest |
@@ -769,7 +888,7 @@ modules `mainnet`, `testnet`, `regtest`):
 | TEX HRP (Bech32m) | `tex` | `textest` | `texregtest` |
 | P2PKH, P2SH prefixes (Base58Check) | `0x1CB8`, `0x1CBD` | `0x1D25`, `0x1CBA` | `0x1D25`, `0x1CBA` |
 
-A Unified Address of either revision is decoded as ZIP 316 defines it:
+A Unified Address of either revision is decoded as ZIP 316 [^zip-0316] defines it:
 items in ascending typecode order without duplicates, receivers of their
 fixed lengths, no P2PKH with P2SH, and the 16-byte padding naming the HRP.
 Metadata items (typecodes `0xC0..=0xFC`) are not receivers. A revision 0
@@ -812,20 +931,20 @@ request_id [16]  random
 uri        str16  a ZIP 321 URI, at most 3800 bytes
 ```
 
-The URI carries one or more payments (ZIP 321 `address.N`, `amount.N`,
+The URI carries one or more payments (ZIP 321 [^zip-0321] `address.N`, `amount.N`,
 `memo.N`, `label.N`). It MUST match ZIP 321's grammar and semantics, and
 in addition: every parameter of the query is non-empty and has `=`
 (`zcash:addr?`, `&&`, a trailing `&` and a bare `x` MUST be refused), and
 every value percent-decodes to UTF-8, known parameter or not. A `%` that
 does not begin two hex digits makes the URI invalid (ZIP 321: percent
-escapes only as RFC 3986 `pct-encoded`).
+escapes only as RFC 3986 `pct-encoded` [^rfc3986]).
 
 Rules for the sender, re-checked by the receiver before it shows anything:
 
 1. **Shielded only.** Every recipient address MUST be a Sapling address or
    a Unified Address whose receivers include an Orchard (typecode `0x03`) or
    Sapling (`0x02`) receiver. Transparent addresses, TEX addresses (ZIP
-   320) and Unified Addresses with no shielded receiver MUST be refused. The
+   320 [^zip-0320]) and Unified Addresses with no shielded receiver MUST be refused. The
    decision is made by decoding the address and reading receiver typecodes,
    never by its string prefix.
 2. **Network.** Every address MUST be for the network in WalletHello.
@@ -848,7 +967,7 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    Addresses whose only shielded receiver is Sapling are unaffected. A
    wallet that set `nu63` MUST pay an Orchard receiver into the Ironwood
    pool and MUST NOT pay any external receiver in the Orchard pool after
-   NU6.3 activation (ZIP 326). Decided by receiver typecode, as in rule 1;
+   NU6.3 activation (ZIP 326 [^zip-0326]). Decided by receiver typecode, as in rule 1;
    rules 1 and 2 are applied first.
 8. **Labels.** A payment MAY carry a ZIP 321 `label`: who is paid, for the
    wallet's approval screen. Decoded, it MUST be 1..=96 bytes of UTF-8 and
@@ -863,7 +982,7 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    the same characters, with no length rule beyond the URI's. So is every
    other peer string a party shows: the offer's `app_name` (§2), the
    `wallet_name` and `app_name` of the hellos (§6.1) and the `reason` of a
-   payment or swap result (§6.3, [SWAP] §2); an offer or message carrying one
+   payment or swap result (§6.3, SWAP §2); an offer or message carrying one
    that breaks them MUST be refused. Percent-decoding is RFC 3986's: `+` is a literal
    plus sign. A request with a label that breaks this MUST be refused whole. A
    label is the app's claim, not authenticated against the address; a
@@ -899,7 +1018,7 @@ no capabilities, so rule 7 does not apply to it; ZIP 326 binds that wallet
 directly. Rules 1, 2 and 7 apply to one address on its own, so an app can
 test an address where it is entered, before any request is built.
 
-### 6.2.1 Request code
+#### 6.2.1 Request code
 
 Both sides MAY show a short code for a payment request, so the person can
 see that the wallet's approval screen shows the request the app sent:
@@ -979,13 +1098,13 @@ request, is recovered with a RequestStatusQuery (§6.4).
 **Transaction id byte order.** Every `txid` field in this protocol (§6.3,
 §6.4, §6.5) carries the 32 bytes in the order a block explorer and a node's
 RPC display them: the reverse of the order the transaction's digest is
-computed in (the double SHA-256 of a v1-v4 transaction, the ZIP 244 digest
+computed in (the double SHA-256 of a v1-v4 transaction, the ZIP 244 [^zip-0244] digest
 of a v5 one). Lower-case hex of the field is the id as an explorer shows
 it. A wallet whose library keeps ids in digest order (librustzcash `TxId`
 holds digest order and displays it reversed) MUST reverse them before
 sending and after receiving. Vector: the v4 testnet transaction of
 `core/tests/vectors/txid-order.json` (from zcash_primitives 0.26.4,
-`src/transaction/tests/data.rs`, testnet block 280003) has double-SHA-256
+`src/transaction/tests/data.rs` [^zcash_primitives-data], testnet block 280003) has double-SHA-256
 digest `3956b54c…bdf064` and is sent as the bytes of
 `64f0bd7fe30ce23753358fe3a2dc835b8fba9c0274c4e2c54a6f73114cb55639`.
 
@@ -1111,7 +1230,8 @@ count of 0 or above 90, a duplicate or all-zero txid, and an unknown state.
 ### 6.6 Swap payment (A → W type 0x16, W → A type 0x17)
 
 Types 0x16 and 0x17, and the WalletHello capability `swaps` that gates
-them, are specified by the optional extension [SWAP]. A wallet that does
+them, are specified by the optional swap extension
+[^draft-keerthi-chandan-zeconnect-swaps]. A wallet that does
 not implement it leaves `swaps` unset and MUST refuse type 0x16 (§7).
 
 ## 7. Type registry
@@ -1124,8 +1244,8 @@ not implement it leaves `swaps` unset and MUST refuse type 0x16 (§7).
 | 0x13 | RequestStatusAnswer | W → A |
 | 0x14 | TxStatusQuery | A → W, only if W set `queries` |
 | 0x15 | TxStatusAnswer | W → A |
-| 0x16 | SwapPaymentRequest | A → W, only if W set `swaps` ([SWAP]) |
-| 0x17 | SwapPaymentResult | W → A ([SWAP]) |
+| 0x16 | SwapPaymentRequest | A → W, only if W set `swaps` (§6.6) |
+| 0x17 | SwapPaymentResult | W → A (§6.6) |
 | 0x20 | Revoke | either |
 | 0x30 | RekeyOffer | either |
 | 0x31 | RekeyAccept | either |
@@ -1161,7 +1281,7 @@ The limits of what §1–§7 protect:
 - The relay sees each client's address, the time of each request and
   that it is for this directory; every request and answer has one size.
   The gateway's key configuration has no forward secrecy (RFC 9458
-  §6.6): a gateway key that leaks lets its holder, with the relay's
+  §6.6 [^rfc9458]): a gateway key that leaks lets its holder, with the relay's
   records, link addresses to mailbox ids. Frames stay sealed by the
   session.
 - A client that fetches the key configuration directly shows its address
@@ -1194,7 +1314,7 @@ The limits of what §1–§7 protect:
   app that does not hold the offer cannot redirect it
   (`model/handoff.pv`).
 - X-Wing is an Independent Submission draft; its security proof is a
-  preprint (ePrint 2024/039).
+  preprint (ePrint 2024/039 [^xwing-proof]).
 - A status answer (§6.4, §6.5) is the wallet's word about its own history,
   not a proof: the session authenticates who said it, not that it is true
   of the chain. A query tells the wallet which transactions A cares about;
@@ -1205,7 +1325,7 @@ The limits of what §1–§7 protect:
   offerer, and frames of it older than R at the directory are lost.
 - The request code (§6.2.1) is 20 bits, compared by a person.
 - A wallet that sets `swaps` pays transparent deposits to a third-party
-  provider; [SWAP] §3 states what that discloses.
+  provider; SWAP §3 states what that discloses.
 - A TxStatusAnswer carries no memos. A payee app that needs a memo to tie a
   transaction to what it pays for cannot read one over this session.
 - A TxStatusQuery MAY name any txid (§6.5): a paired app learns, 90 txids
@@ -1229,10 +1349,11 @@ The limits of what §1–§7 protect:
   encapsulated request plus one byte, and a connection closes 120 s after
   it opens (mailbox/src/http.rs).
 
-## Rationale
+
+# Rationale
 
 - **Hybrid key agreement.** X-Wing is secure if SHA3 is secure and either
-  X25519 or ML-KEM-768 is (X-Wing §6): ML-KEM-768 against a future quantum
+  X25519 or ML-KEM-768 is (X-Wing §6 [^xwing]): ML-KEM-768 against a future quantum
   adversary that records traffic today, X25519 against a flaw in the newer
   scheme.
 - **One offer, no account.** The offer carries a fresh pre-shared key and
@@ -1254,16 +1375,30 @@ The limits of what §1–§7 protect:
 - **One version identifier.** A single offer byte fixes every wire layout.
   A change to any layout is a new version, refused by the old one, rather
   than a negotiation an attacker could steer.
+- **Capabilities, not versions, for message types.** Inside a session a
+  message type is added under a WalletHello capability, so a wallet that
+  predates it never receives a type it cannot parse (§7).
+- **No custom URL scheme for the same-device handoff.** Any app can register
+  a scheme, and neither iOS nor Android says which app receives it; an
+  explicit intent and a Universal Link reach the one wallet A names (§2.1).
+- **A directory that keeps no record of deleted ids.** Refusing a PUT to a
+  deleted id would add no replay protection beyond the session's, which
+  never polls a consumed id, and would require the directory to remember
+  every id it ever held (§3).
+- **Status and amount in one answer.** A TxStatusAnswer carries a
+  transaction's state, height and amount received together, read in one pass
+  of the wallet's history, so the parts a payee app decides on cannot
+  disagree (§6.5).
 
-### Related work
+## Related work
 
-Each design is described at the revision named in References.
+Each design is described at the revision named in [References].
 
-- **ZIP 321 URIs** [ZIP 321] name one or more payments for a single
+- **ZIP 321 URIs** [^zip-0321] name one or more payments for a single
   transaction and return nothing to the app that made them (Motivation).
   zeconnect carries a ZIP 321 URI as its request (§6.2) and adds the
   return path.
-- **Wallet-to-Wallet Messaging** [W2W] deposits encrypted Envelopes in
+- **Wallet-to-Wallet Messaging** [^w2w] deposits encrypted Envelopes in
   mailboxes derived from a wallet's Orchard receiver. A party holding only
   a wallet's Unified Address can start a Conversation and fetch the
   replies, so it can carry a ZIP 321 request from an app. It differs from
@@ -1276,39 +1411,39 @@ Each design is described at the revision named in References.
   not yet specified. zeconnect binds a session to one offer, derives every
   key from a hybrid KEM exchange that no viewing key reaches, rekeys
   (§5.3), and returns results and status (§6.3-§6.5).
-- **An injected browser provider** [WINDOW-ZCASH], proposed as an issue,
+- **An injected browser provider** [^window-zcash], proposed as an issue,
   defines `window.zcash` for browser extensions and desktop bridge agents.
   It specifies no transport to a wallet on another device.
-- **WalletConnect v2** [WC] derives a session key by X25519, HKDF-SHA256
+- **WalletConnect v2** [^walletconnect] derives a session key by X25519, HKDF-SHA256
   and ChaCha20-Poly1305, and keeps one key for the session's life with no
   rekey; it specifies no post-quantum key agreement. Messages pass a relay
   run by WalletConnect that requires a project ID; the relay sees each
   client's identity key and address, the topic, a tag naming the RPC
   method, and the message size, which is not padded. Account ids follow
-  CAIP-10 [CAIP-10], at most 128 characters, so a Unified Address with
+  CAIP-10 [^caip-10], at most 128 characters, so a Unified Address with
   Orchard, Sapling and transparent receivers (213 characters) is not an
-  account id. A Zcash profile over it [NOIR] requires a balance method and
+  account id. A Zcash profile over it [^noir] requires a balance method and
   signs messages with a transparent secp256k1 key.
-- **Nostr Wallet Connect** [NIP-47] puts the client's secret key in the
+- **Nostr Wallet Connect** [^nip-47] puts the client's secret key in the
   connection URI and encrypts with NIP-44 between static keys; NIP-44
   lists no forward secrecy and no post-quantum security among its
-  limitations [NIP-44]. Relays see public keys, event kinds and timing.
-- **Solana Mobile Wallet Adapter** [MWA] associates through a QR code or
+  limitations [^nip-44]. Relays see public keys, event kinds and timing.
+- **Solana Mobile Wallet Adapter** [^mwa] associates through a QR code or
   intent and agrees an ephemeral P-256 key; the wallet is not
   authenticated cryptographically, and a session lasts as long as its
   connection. It is not post-quantum and not store-and-forward.
-- **Async Payjoin** [BIP 77] is the structure §3 and §3.1 follow: a
+- **Async Payjoin** [^bip-0077] is the structure §3 and §3.1 follow: a
   store-and-forward directory reached through an Oblivious HTTP relay,
-  with the gateway's key configuration from RFC 9540 and fixed-size
+  with the gateway's key configuration from RFC 9540 [^rfc9540] and fixed-size
   encrypted messages. zeconnect derives a new id for every frame from
   session secrets rather than one per session from a public key, uses an
   X-Wing HPKE suite, adds deletion and a retention period for a long-lived
   session, and carries a session rather than one two-message exchange.
-- **QRL Connect** [QRL-CONNECT] pairs an app and a wallet by QR code over
+- **QRL Connect** [^qrl-connect] pairs an app and a wallet by QR code over
   a relay using ML-KEM-768 alone, with a secret from the QR code as the
   HKDF salt. zeconnect uses the X-Wing hybrid (Rationale, first item) and
   a store-and-forward directory instead of a live relay.
-- **Committed confirmation codes** follow ZRTP [RFC 6189] §4.4.1.1 and §7:
+- **Committed confirmation codes** follow ZRTP, RFC 6189 §4.4.1.1 and §7 [^rfc6189]:
   one side commits before it sees the other's contribution, so a short
   code leaves an active attacker one guess.
 
@@ -1318,9 +1453,11 @@ wallet; results and status returned over that session; one shielded
 transaction paying several recipients (§6.2); and a directory that sees
 neither client addresses (§3.1) nor message types or sizes (§3, §5.2).
 
-## Reference Implementation
 
-In this repository:
+# Reference Implementation
+
+The reference implementation is the zeconnect repository [^zeconnect],
+licensed under either the MIT or the Apache-2.0 license:
 
 - `core/`: Rust implementation of §1–§7 (offer, handshake, session,
   bodies, Oblivious HTTP client and gateway).
@@ -1328,12 +1465,12 @@ In this repository:
   binding in `dart/zeconnect_wallet`.
 - `mailbox/`: the directory and relay of §3 and §3.1.
 - `diff/`: a second implementation in Python, from this document.
-  `connect_ref.py` covers the offer, handshake, bodies and ZIP 321 grammar;
+  `connect_ref.py` covers the offer, handshake, bodies and ZIP 321 [^zip-0321] grammar;
   `session_ref.py` covers the session state machine of §5; `ohttp_ref.py`
   covers §3.1. `run.sh` compares each with the Rust core on generated
   inputs.
-- `model/connect.pv`: ProVerif model of the pairing, handshake with its
-  confirmation code, and session.
+- `model/connect.pv`: ProVerif [^proverif] model of the pairing, handshake
+  with its confirmation code, and session; `model/handoff.pv` models §2.2.
 
 Rust dependencies are pinned exactly in `core/Cargo.toml`: `libcrux-kem`
 0.0.11, `libcrux-chacha20poly1305` 0.0.11, `libcrux-hkdf` 0.0.10,
@@ -1343,7 +1480,8 @@ implementation uses `cryptography` 50.0.2 and `kyber-py` 1.2.0
 (`diff/requirements.txt`). These versions are properties of the
 implementations, not of the protocol.
 
-## Test Vectors
+
+# Test Vectors
 
 In `core/tests/vectors/`:
 
@@ -1351,54 +1489,107 @@ In `core/tests/vectors/`:
 |---|---|---|
 | `connect-v1.json` | offers, handshakes, confirmation codes and session frames from recorded random draws | generated by `core/examples/gen_vectors.rs` |
 | `ohttp-python.json` | Oblivious HTTP requests made by the Python implementation | `diff/ohttp_ref.py` |
-| `xwing-draft06.json` | X-Wing key generation, encapsulation, decapsulation | draft-connolly-cfrg-xwing-kem-06 Appendix C, unchanged in -11 |
-| `acvp-mlkem768.json` | ML-KEM-768 key generation and encapsulation | NIST ACVP-Server, FIPS 203 |
-| `wycheproof-x25519.json`, `wycheproof-chacha20poly1305.json`, `wycheproof-hkdf-sha256.json` | edge cases of the primitives | C2SP Wycheproof |
+| `xwing-draft06.json` | X-Wing key generation, encapsulation, decapsulation | draft-connolly-cfrg-xwing-kem-06 [^xwing-06] Appendix C, unchanged in -11 |
+| `acvp-mlkem768.json` | ML-KEM-768 key generation and encapsulation | NIST ACVP-Server [^acvp], FIPS 203 [^fips203] |
+| `wycheproof-x25519.json`, `wycheproof-chacha20poly1305.json`, `wycheproof-hkdf-sha256.json` | edge cases of the primitives | C2SP Wycheproof [^wycheproof] |
 | `ua-revisions.json` | Unified Address revisions 0 and 2 and their outcomes under §6.1 | generated |
 | `txid-order.json` | txid byte order | `zcash_primitives` test data |
 | `link-prefix.json` | `link_prefix` and `return_link` strings and their verdicts under §2.1 and §6.1 | written from §2.1 |
 
-## References
 
-- [RFC 2119] Key words for use in RFCs to Indicate Requirement Levels.
-- [RFC 8174] Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words.
-- [RFC 3986] Uniform Resource Identifier (URI): Generic Syntax.
-- [RFC 4648] The Base16, Base32, and Base64 Data Encodings.
-- [RFC 5869] HMAC-based Extract-and-Expand Key Derivation Function (HKDF).
-- [RFC 7748] Elliptic Curves for Security.
-- [RFC 8439] ChaCha20 and Poly1305 for IETF Protocols.
-- [RFC 9110] HTTP Semantics.
-- [RFC 9180] Hybrid Public Key Encryption.
-- [RFC 9292] Binary Representation of HTTP Messages.
-- [RFC 9458] Oblivious HTTP.
-- [RFC 9540] Discovery of Oblivious Services via Service Binding Records.
-- [FIPS 203] Module-Lattice-Based Key-Encapsulation Mechanism Standard.
-- [RFC 6189] ZRTP: Media Path Key Agreement for Unicast Secure RTP.
-- [PQNoise] Angel, Dowling, Hülsing, Schwabe, Weber, "Post Quantum Noise",
-  ACM CCS 2022.
-- [Noise] The Noise Protocol Framework, revision 34.
-- [BIP 77] Async Payjoin, bitcoin/bips `bip-0077.md` at c1adae92e056.
-- [W2W] Wallet-to-Wallet Messaging, draft ZIP, zcash/zips pull request
-  #1435 at 312dace.
-- [WINDOW-ZCASH] Standardized In-Browser Web3 Provider (window.zcash),
-  zcash/zips issue #1483.
-- [WC] WalletConnect v2 specifications, WalletConnect/walletconnect-specs
-  at ecbbf6e11468.
-- [CAIP-10] Account ID Specification, ChainAgnostic/CAIPs.
-- [NOIR] Zcash wallet adapter, NoirWallet/zcash-wallet-adapter at d4bb371.
-- [NIP-47] Nostr Wallet Connect; [NIP-44] Encrypted Payloads (Versioned);
-  nostr-protocol/nips.
-- [MWA] Mobile Wallet Adapter specification 2.0.0,
-  solana-mobile/mobile-wallet-adapter.
-- [QRL-CONNECT] QRL Connect, DigitalGuards/myqrlwallet-connect at
-  868189d9bd33.
-- [X-Wing] draft-connolly-cfrg-xwing-kem-11, X-Wing: general-purpose
-  hybrid post-quantum KEM.
-- [SWAP] zeconnect Swap Payments, `docs/SWAP.md`.
-- [ZIP 244] Transaction Identifier Non-Malleability.
-- [ZIP 316] Unified Addresses and Unified Viewing Keys.
-- [ZIP 320] Defining an Address Type to which funds can only be sent from
-  Transparent Addresses.
-- [ZIP 321] Payment Request URIs.
-- [ZIP 326] NU6.3 Consequences for Wallets.
 
+# References
+
+[^BCP14]: [Information on BCP 14 — "RFC 2119: Key words for use in RFCs to Indicate Requirement Levels" and "RFC 8174: Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words"](https://www.rfc-editor.org/info/bcp14)
+
+[^draft-keerthi-chandan-zeconnect-swaps]: [Draft ZIP: zeconnect Swap Payments](SWAP.md)
+
+[^zeconnect]: [zeconnect reference implementation](https://github.com/zeconnect/zeconnect)
+
+[^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
+
+[^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](https://zips.z.cash/zip-0316)
+
+[^zip-0320]: [ZIP 320: Defining an Address Type to which funds can only be sent from Transparent Addresses](https://zips.z.cash/zip-0320)
+
+[^zip-0321]: [ZIP 321: Payment Request URIs](https://zips.z.cash/zip-0321)
+
+[^zip-0326]: [ZIP 326: NU6.3 Consequences for Wallets](https://zips.z.cash/zip-0326)
+
+[^rfc3986]: [RFC 3986: Uniform Resource Identifier (URI): Generic Syntax](https://www.rfc-editor.org/rfc/rfc3986.html)
+
+[^rfc4648]: [RFC 4648: The Base16, Base32, and Base64 Data Encodings](https://www.rfc-editor.org/rfc/rfc4648.html)
+
+[^rfc5869]: [RFC 5869: HMAC-based Extract-and-Expand Key Derivation Function (HKDF)](https://www.rfc-editor.org/rfc/rfc5869.html)
+
+[^rfc6189]: [RFC 6189: ZRTP: Media Path Key Agreement for Unicast Secure RTP](https://www.rfc-editor.org/rfc/rfc6189.html)
+
+[^rfc7748]: [RFC 7748: Elliptic Curves for Security](https://www.rfc-editor.org/rfc/rfc7748.html)
+
+[^rfc8439]: [RFC 8439: ChaCha20 and Poly1305 for IETF Protocols](https://www.rfc-editor.org/rfc/rfc8439.html)
+
+[^rfc9110]: [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html)
+
+[^rfc9180]: [RFC 9180: Hybrid Public Key Encryption](https://www.rfc-editor.org/rfc/rfc9180.html)
+
+[^rfc9292]: [RFC 9292: Binary Representation of HTTP Messages](https://www.rfc-editor.org/rfc/rfc9292.html)
+
+[^rfc9458]: [RFC 9458: Oblivious HTTP](https://www.rfc-editor.org/rfc/rfc9458.html)
+
+[^rfc9540]: [RFC 9540: Discovery of Oblivious Services via Service Binding Records](https://www.rfc-editor.org/rfc/rfc9540.html)
+
+[^fips203]: [FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard](https://csrc.nist.gov/pubs/fips/203/final)
+
+[^xwing]: [draft-connolly-cfrg-xwing-kem-11: X-Wing: general-purpose hybrid post-quantum KEM](https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-11)
+
+[^xwing-06]: [draft-connolly-cfrg-xwing-kem-06: X-Wing: general-purpose hybrid post-quantum KEM](https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-06)
+
+[^xwing-proof]: [Manuel Barbosa, Deirdre Connolly, João Diogo Duarte, Aaron Kaiser, Peter Schwabe, Karolin Varner, and Bas Westerbaan. "X-Wing: The Hybrid KEM You've Been Looking For". Cryptology ePrint Archive, Paper 2024/039](https://eprint.iacr.org/2024/039)
+
+[^hpke-pq]: [draft-ietf-hpke-pq-05: Post-Quantum and Post-Quantum/Traditional Hybrid Algorithms for HPKE](https://datatracker.ietf.org/doc/html/draft-ietf-hpke-pq-05)
+
+[^pqnoise]: [Yawning Angel, Benjamin Dowling, Andreas Hülsing, Peter Schwabe, and Fiona Johanna Weber. "Post Quantum Noise". ACM CCS 2022. Cryptology ePrint Archive, Paper 2022/539](https://eprint.iacr.org/2022/539)
+
+[^noise]: [The Noise Protocol Framework, revision 34](https://noiseprotocol.org/noise.html)
+
+[^zcash_address]: [zcash_address 0.14.0, src/constants.rs](https://docs.rs/crate/zcash_address/0.14.0/source/src/constants.rs)
+
+[^zcash_primitives-data]: [zcash_primitives 0.26.4, src/transaction/tests/data.rs](https://docs.rs/crate/zcash_primitives/0.26.4/source/src/transaction/tests/data.rs)
+
+[^android-intent]: [Android API reference: Intent](https://developer.android.com/reference/android/content/Intent)
+
+[^android-package-visibility]: [Android developers: Package visibility filtering on Android](https://developer.android.com/training/package-visibility)
+
+[^android-launched-from]: [Android API reference: Activity.getLaunchedFromPackage()](https://developer.android.com/reference/android/app/Activity#getLaunchedFromPackage())
+
+[^android-share-identity]: [Android API reference: ActivityOptions.setShareIdentityEnabled(boolean)](https://developer.android.com/reference/android/app/ActivityOptions#setShareIdentityEnabled(boolean))
+
+[^apple-universal-links]: [Apple Developer Documentation: Supporting universal links in your app](https://developer.apple.com/documentation/xcode/supporting-universal-links-in-your-app)
+
+[^apple-open-url]: [Apple Developer Documentation: UIApplication open(_:options:completionHandler:)](https://developer.apple.com/documentation/uikit/uiapplication/open(_:options:completionhandler:))
+
+[^proverif]: [ProVerif: Cryptographic protocol verifier in the formal model](https://bblanche.gitlabpages.inria.fr/proverif/)
+
+[^acvp]: [NIST ACVP-Server](https://github.com/usnistgov/ACVP-Server)
+
+[^wycheproof]: [C2SP Wycheproof](https://github.com/C2SP/wycheproof)
+
+[^bip-0077]: [BIP 77: Async Payjoin, bitcoin/bips at c1adae92e056](https://github.com/bitcoin/bips/blob/c1adae92e056/bip-0077.md)
+
+[^w2w]: [Draft ZIP: Wallet-to-Wallet Messaging, zcash/zips pull request #1435 at 312dace](https://github.com/zcash/zips/pull/1435)
+
+[^window-zcash]: [Standardized In-Browser Web3 Provider (window.zcash), zcash/zips issue #1483](https://github.com/zcash/zips/issues/1483)
+
+[^walletconnect]: [WalletConnect v2 specifications, WalletConnect/walletconnect-specs at ecbbf6e11468](https://github.com/WalletConnect/walletconnect-specs/tree/ecbbf6e11468)
+
+[^caip-10]: [CAIP-10: Account ID Specification](https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-10.md)
+
+[^noir]: [Zcash wallet adapter, NoirWallet/zcash-wallet-adapter at d4bb371](https://github.com/NoirWallet/zcash-wallet-adapter/tree/d4bb371)
+
+[^nip-47]: [NIP-47: Nostr Wallet Connect](https://github.com/nostr-protocol/nips/blob/master/47.md)
+
+[^nip-44]: [NIP-44: Encrypted Payloads (Versioned)](https://github.com/nostr-protocol/nips/blob/master/44.md)
+
+[^mwa]: [Mobile Wallet Adapter 2.0 specification](https://solana-mobile.github.io/mobile-wallet-adapter/spec/spec.html)
+
+[^qrl-connect]: [QRL Connect, DigitalGuards/myqrlwallet-connect at 868189d9bd33](https://github.com/DigitalGuards/myqrlwallet-connect/tree/868189d9bd33)
