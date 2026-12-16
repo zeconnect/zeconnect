@@ -213,6 +213,8 @@ if [ "$mutants" = 1 ]; then
   lane "mutants-mailbox" "${mutate[@]}" mailbox 60 "$logs/mutants-mailbox"
   lane "mutants-tls-front" "${mutate[@]}" tls-front 60 "$logs/mutants-tls-front"
   lane "mutants-ffi" "${mutate[@]}" ffi 120 "$logs/mutants-ffi"
+  # the relay's 64 gateway calls held past a connection's lifetime (~130 s)
+  lane "relay-lifetime" bash -c 'cd mailbox && cargo test --locked --test relay -- --ignored'
 fi
 if [ "$deploy" = 1 ]; then
   lane "deploy-build" mailbox/deploy/build.sh
@@ -222,6 +224,6 @@ fi
 echo "${#pass[@]} passed, ${#fail[@]} failed"
 if [ $(( ${#pass[@]} + ${#fail[@]} )) -eq 0 ]; then echo "no lane matches CI_LANES='$CI_LANES'"; exit 1; fi
 [ "$deploy" = 1 ] || echo "not run: deploy-build, deploy-test (./ci.sh --deploy)"
-[ "$mutants" = 1 ] || echo "not run: mutants-core, mutants-mailbox, mutants-tls-front, mutants-ffi (./ci.sh --mutants)"
+[ "$mutants" = 1 ] || echo "not run: mutants-core, mutants-mailbox, mutants-tls-front, mutants-ffi, relay-lifetime (./ci.sh --mutants)"
 for f in ${fail[@]+"${fail[@]}"}; do echo "  FAIL $f: $logs/$f.log"; done
 [ "${#fail[@]}" -eq 0 ]

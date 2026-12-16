@@ -91,8 +91,8 @@ fn main() {
             let Ok(slot) = upstream.acquire_owned().await else {
                 return answer(503, "text/plain", Vec::new());
             };
-            // The permit lives in the blocking call, so a connection closed
-            // while the call runs (lifetime, hang-up) does not free it early.
+            // The permit lives in the blocking call, so a connection that
+            // reaches its lifetime while the call runs does not free it early.
             tokio::task::spawn_blocking(move || {
                 let _slot = slot;
                 forward(&agent, &gateway, relay_key.as_deref(), r)

@@ -2,7 +2,7 @@
 # Copies mailbox/target/deploy/ (build.sh) to a server and runs install.sh
 # there as root. Run on the development machine with your own ssh access:
 #
-#   mailbox/deploy/push.sh root@MAILBOX_SERVER mailbox MAILBOX_HOST
+#   mailbox/deploy/push.sh root@MAILBOX_SERVER mailbox MAILBOX_HOST RELAY_ADDRESS
 #   mailbox/deploy/push.sh root@RELAY_SERVER   relay   RELAY_HOST MAILBOX_HOST
 #
 # Install the mailbox first: the relay's install checks it reaches it.
