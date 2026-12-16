@@ -1,6 +1,6 @@
     ZIP: Unassigned
     Title: zeconnect: Private Post-Quantum Sessions between Apps and Zcash Wallets
-    Owners: keerthi-chandan <kamalsutra.in.pt@gmail.com>
+    Owners: keerthi-chandan <chandan.kvkk@gmail.com>
     Status: Draft
     Category: Standards / Wallet
     Created: 2026-11-25
