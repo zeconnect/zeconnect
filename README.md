@@ -34,7 +34,7 @@ extension: [docs/SWAP.md](docs/SWAP.md).
 | `docs/CONNECT.md` | protocol specification, v1 draft |
 | `docs/SWAP.md` | swap payment extension (types 0x16, 0x17), draft |
 | `tools/zip-drafts.py` | writes `docs/CONNECT.md` and `docs/SWAP.md` into a zcash/zips checkout as draft ZIPs (`write ZIPS`), or checks the drafts there are current (`check ZIPS`) |
-| `model/` | ProVerif model of pairing, handshake with its confirmation code, request/result, a status query/answer and rekey (`model/run.sh`) |
+| `model/` | ProVerif model of pairing, handshake with its confirmation code and hellos, request/result, a status query/answer, rekey from either side with the tie rule, and revocation (`model/run.sh`) |
 | `core/` | Rust implementation (crate `zeconnect`) |
 | `ffi/` | task-level uniffi binding (crate `zeconnect_ffi`) and `tools/build-native.sh` |
 | `mailbox/` | mailbox directory server (crate `zeconnect_mailbox`, binary `zeconnect-mailbox`) |

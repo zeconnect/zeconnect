@@ -1,34 +1,70 @@
 #!/usr/bin/env bash
-# Runs the ProVerif model and two controls; exits non-zero on any unexpected result.
-#   connect.pv          every query true except the six reachability controls
-#   offer channel public  secrecy and authentication fail
-#   wallet ephemeral leaked after the session  pre-rekey secrets fail, the rekeyed secret holds
-#   accept copy with a fresh ciphertext  the rekeyed roots no longer agree
+# Runs the ProVerif models and their controls; exits non-zero on any unexpected result.
+#   connect.pv          every query true except the reachability controls
+#   offer channel public  secrecy and authentication fail (rekey cut, below)
+#   wallet ephemeral leaked after the session  pre-rekey secrets fail, the rekeyed secrets hold
+#   accept copy with a fresh ciphertext (A's, W's)  the rekeyed roots no longer agree
 #   wallet state leaked after the switch  what §5.3 keeps (new root, the old
 #       epoch's receive chain past the frames read, the request code key):
-#       old-epoch traffic stays secret; the rekeyed secret and the code do not
+#       old-epoch traffic stays secret; the rekeyed secrets and the code do not
 #   wallet state leaked with the old root  old-epoch traffic is exposed
 #   offer channel public, code without pkA and pkE  equal codes no longer mean
-#       one root: the code must bind the keys, not only the nonces
+#       one root: the code must bind the keys, not only the nonces (rekey cut)
+#   no tie rule (W takes A's offer with its own outstanding)  crossing
+#       offers leave the two sides on different roots
+#   Revoke sealed on the new epoch  a W that has not switched never opens it
+#   hellos read outside the sealed payloads  neither side's view of the
+#       peer's hello is authenticated
+# The connect.pv runs go in parallel, PROVERIF_JOBS at a time (default 4).
 set -u
 cd "$(dirname "$0")"
 PV=${PROVERIF:-proverif}
+JOBS=${PROVERIF_JOBS:-4}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 
-sed 's/^free oob: channel \[private\]\./free oob: channel./' connect.pv > "$tmp/offer_public.pv"
-sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, skE))./' connect.pv > "$tmp/leak_ske.pv"
-sed 's/^\(  out(c, aenc(kdf2(kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), l_msg), t_rekey_accept, \)kemct(pkR, rR)));$/  new rR2: bitstring;\
-\1kemct(pkR, rR2)));/' connect.pv > "$tmp/fresh_copy.pv"
-sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, root2, kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), kdf2(ck2, l_split)))./' connect.pv > "$tmp/leak_state.pv"
-sed 's/out(c, psk)(\*LEAK_SKE\*)\./out(c, (psk, root2, kdf1(kdf1(kdf1(ckAW, l_msg), l_msg), l_msg), kdf2(ck2, l_split), root))./' connect.pv > "$tmp/leak_old_root.pv"
-sed -e 's/^free oob: channel \[private\]\./free oob: channel./' \
+# the two public-offer controls check the handshake and the first epoch; they
+# stop each side before the rekey, which a public offer makes too costly to saturate
+norekey=(-e 's/if true(\*REKEY_A\*) then/if false then/' -e 's/if true(\*REKEY_W\*) then/if false then/')
+sed -e 's/^free oob: channel \[private\]\./free oob: channel./' "${norekey[@]}" connect.pv > "$tmp/offer_public.pv"
+[ "$(grep -c '^  if false then$' "$tmp/offer_public.pv")" = 2 ] || { echo "control offer_public.pv: edit did not apply"; fail=1; }
+sed 's/out(c, psk)(\*LEAK_SKE\*)/out(c, (psk, skE))/' connect.pv > "$tmp/leak_ske.pv"
+sed 's/^\(.*\)kemct(pkR, rR)))(\*COPY_A\*);$/    new rR2: bitstring;\1kemct(pkR, rR2)));/' connect.pv > "$tmp/fresh_copy.pv"
+sed 's/^\(.*\)kemct(pkO, rW)))(\*COPY_W\*);$/    new rW2: bitstring;\1kemct(pkO, rW2)));/' connect.pv > "$tmp/fresh_copy_w.pv"
+sed 's/out(c, psk)(\*LEAK_SKE\*)/out(c, (psk, root2, nx(nx(nx(ckAW))), kdf2(ck2, l_split)))/' connect.pv > "$tmp/leak_state.pv"
+sed 's/out(c, psk)(\*LEAK_SKE\*)/out(c, (psk, root2, nx(nx(nx(ckAW))), kdf2(ck2, l_split), root))/' connect.pv > "$tmp/leak_old_root.pv"
+sed -e 's/^free oob: channel \[private\]\./free oob: channel./' "${norekey[@]}" \
   -e 's/H((l_sas, pk(skA), pkE, nA, nW))/H((l_sas, nA, nW))/' \
   -e 's/H((l_sas, pkA, pk(skE), nA, nW))/H((l_sas, nA, nW))/' connect.pv > "$tmp/code_no_keys.pv"
 [ "$(grep -c 'H((l_sas, nA, nW))' "$tmp/code_no_keys.pv")" = 2 ] || { echo "control code_no_keys.pv: edit did not apply"; fail=1; }
-for f in "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/leak_state.pv" "$tmp/leak_old_root.pv"; do
+[ "$(grep -c '^  if false then$' "$tmp/code_no_keys.pv")" = 2 ] || { echo "control code_no_keys.pv: rekey cut did not apply"; fail=1; }
+sed 's/if woff = false(\*TIE\*) then/if true then/' connect.pv > "$tmp/no_tie.pv"
+sed 's/pick(aoff, mk(cAW7), mk(cAW5))(\*REVOKE_KEY\*)/mk(kdf1(root2, l_epoch))/' connect.pv > "$tmp/revoke_new.pv"
+sed -e 's/^  let (hcaps: bitstring, hret: bool) = wh in(\*WH_A\*)$/  in(c, (hcaps: bitstring, hret: bool));/' \
+  -e 's/^  let (gz: bitstring, gl: bitstring) = ah in(\*AH_W\*)$/  in(c, (gz: bitstring, gl: bitstring));/' connect.pv > "$tmp/hello_clear.pv"
+[ "$(grep -cE '^  in\(c, \((hcaps|gz): bitstring' "$tmp/hello_clear.pv")" = 2 ] || { echo "control hello_clear.pv: edit did not apply"; fail=1; }
+for f in "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/fresh_copy_w.pv" "$tmp/leak_state.pv" \
+  "$tmp/leak_old_root.pv" "$tmp/no_tie.pv" "$tmp/revoke_new.pv"; do
   cmp -s connect.pv "$f" && { echo "control $(basename "$f"): edit did not apply"; fail=1; }
 done
+
+# keep REGEX FILE: drops from FILE every query declaration whose text does not
+# match REGEX, so that a control proves only what it is checked for
+keep() {
+  awk -v keep="$1" '/^query / { inq = 1; q = "" }
+    inq { q = q $0 "\n"; if ($0 ~ /\.$/) { inq = 0; if (q ~ keep) printf "%s", q }; next }
+    { print }' "$2" > "$2.k" && mv "$2.k" "$2"
+}
+keep 'secret_req|secret_ans|secret_code|WAccepted|AGotMsg1|AGotAns|WShows' "$tmp/offer_public.pv"
+keep 'AShows' "$tmp/code_no_keys.pv"
+keep 'attacker' "$tmp/leak_ske.pv"
+keep 'attacker' "$tmp/leak_state.pv"
+keep 'attacker' "$tmp/leak_old_root.pv"
+keep 'ARekeyed|WReadCopy' "$tmp/fresh_copy.pv"
+keep 'WAccRekeyed|AReadAcc' "$tmp/fresh_copy_w.pv"
+keep 'WRoot2' "$tmp/no_tie.pv"
+keep 'WGotRevoke' "$tmp/revoke_new.pv"
+keep 'Hello' "$tmp/hello_clear.pv"
 
 nmain=0
 expect() { # file query-substring expected(true|false)
@@ -39,33 +75,63 @@ expect() { # file query-substring expected(true|false)
   else echo "FAIL $(basename "$1") :: $2 expected $3 got '${got:-missing}'"; fail=1; fi
 }
 
-for f in connect.pv "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/leak_state.pv" "$tmp/leak_old_root.pv" "$tmp/code_no_keys.pv"; do
-  "$PV" "$f" > "$f.out" 2>&1 || { echo "proverif failed on $f"; tail -5 "$f.out"; fail=1; }
-done
+# runs proverif on every file named, JOBS at a time; a failed run is reported
+pv_all() {
+  local f
+  for f in "$@"; do printf '%s\n' "$f"; done |
+    xargs -P "$JOBS" -I{} sh -c '"$0" "$1" > "$1.out" 2>&1 || echo "proverif failed on $1"' "$PV" {} > "$tmp/pv_errors" ||
+    { echo "proverif runs did not all complete"; fail=1; }
+  if [ -s "$tmp/pv_errors" ]; then
+    cat "$tmp/pv_errors"
+    for f in $(sed 's/^proverif failed on //' "$tmp/pv_errors"); do tail -5 "$f.out"; done
+    fail=1
+  fi
+}
+
+pv_all connect.pv "$tmp/offer_public.pv" "$tmp/leak_ske.pv" "$tmp/fresh_copy.pv" "$tmp/fresh_copy_w.pv" \
+  "$tmp/leak_state.pv" "$tmp/leak_old_root.pv" "$tmp/code_no_keys.pv" "$tmp/no_tie.pv" "$tmp/revoke_new.pv" \
+  "$tmp/hello_clear.pv"
 
 M=connect.pv
 expect $M "attacker_p1(secret_req[])" true
 expect $M "attacker_p1(secret_res[])" true
 expect $M "attacker_p1(secret_rk[])" true
+expect $M "attacker_p1(secret_rkw[])" true
 expect $M "attacker_p1(secret_ans[])" true
 expect $M "attacker_p1(secret_code[])" true
 expect $M "inj-event(WAccepted(o,r)) ==> inj-event(AAccepted(o,r))" true
 expect $M "event(AAccepted(o,r)) ==> event(AOfferSent(o))" true
 expect $M "inj-event(AGotMsg1(o,r)) ==> inj-event(WSentMsg1(o,r))" true
+expect $M "event(AGotHello(o,x,h,b)) ==> event(WSentHello(o,x,h,b))" true
+expect $M "event(WGotHello(r,z,l)) ==> event(ASentHello(r,z,l))" true
 expect $M "inj-event(WGotReq(r,m)) ==> inj-event(ASentReq(r,m))" true
 expect $M "inj-event(AGotRes(r,m)) ==> inj-event(WSentRes(r,m))" true
 expect $M "inj-event(WGotQuery(r,q,x)) ==> inj-event(ASentQuery(r,q,x))" true
 expect $M "inj-event(AGotAns(r,q,a)) ==> inj-event(WSentAns(r,q,a))" true
-expect $M "event(WRekeyed(r,r2_1)) ==> event(ARekeyed(r,r2_1))" true
 expect $M "event(WCode(r,x,k)) ==> event(ACode(r,x,k))" true
+expect $M "event(WRekeyed(r,n)) ==> event(ARekeyed(r,n))" true
+expect $M "event(AOffRekeyed(r,n)) ==> event(WAccRekeyed(r,n))" true
+expect $M "event(ARoot2(r,n)) && event(WRoot2(r,n2)) ==> n = n2" true
+expect $M "inj-event(WGotRk(n,m)) ==> inj-event(ASentRk(n,m))" true
+expect $M "inj-event(AGotRkW(n,m)) ==> inj-event(WSentRkW(n,m))" true
+expect $M "event(WGotRevoke(r,b)) ==> event(ASentRevoke(r))" true
 expect $M "event(AShows(o,r,s)) && event(WShows(o2,r2_1,s)) ==> r = r2_1" true
 expect $M "not event(WShows(o,r,s))" false
 expect $M "not event(AGotRes(r,m))" false
 expect $M "not event(AGotAns(r,q,a))" false
-expect $M "not event(WRekeyed(r,r2_1))" false
+expect $M "not event(WRekeyed(r,n))" false
 expect $M "not event(WCode(r,x,k))" false
 expect $M "not event(AReadCopy(false))" false
 expect $M "not event(WReadCopy(false))" false
+expect $M "not event(AGotHello(o,x,h,b))" false
+expect $M "not event(WGotHello(r,z,l))" false
+expect $M "not event(AOffRekeyed(r,n))" false
+expect $M "not event(AReadAcc(true,false))" false
+expect $M "not (event(AAccOffering(r,n,true)) && event(WRekeyed(r,n)))" false
+expect $M "not event(WGotRk(n,m))" false
+expect $M "not event(AGotRkW(n,m))" false
+expect $M "not event(WGotRevoke(r,false))" false
+expect $M "not event(WGotRevoke(r,true))" false
 
 # every query of the model has an expectation above
 nq=$(grep -c "^RESULT" connect.pv.out || true)
@@ -73,12 +139,13 @@ if [ "$nq" -ne "$nmain" ]; then echo "FAIL connect.pv: $nq queries, $nmain expec
 else echo "ok   connect.pv: all $nq queries checked"; fi
 
 O="$tmp/offer_public.pv"
-expect "$O" "attacker_p1(secret_req[])" false
+# with the rekey cut the model has no phase 1, so secrecy prints without _p1
+expect "$O" "not attacker(secret_req[])" false
 expect "$O" "inj-event(WAccepted(o,r)) ==> inj-event(AAccepted(o,r))" false
 expect "$O" "inj-event(AGotMsg1(o,r)) ==> inj-event(WSentMsg1(o,r))" false
-expect "$O" "attacker_p1(secret_ans[])" false
+expect "$O" "not attacker(secret_ans[])" false
 expect "$O" "inj-event(AGotAns(r,q,a)) ==> inj-event(WSentAns(r,q,a))" false
-expect "$O" "attacker_p1(secret_code[])" false
+expect "$O" "not attacker(secret_code[])" false
 # a seen offer: equal codes still mean one root (§4.5)
 expect "$O" "event(AShows(o,r,s)) && event(WShows(o2,r2_1,s)) ==> r = r2_1" true
 expect "$O" "not event(WShows(o,r,s))" false
@@ -91,22 +158,41 @@ expect "$L" "attacker_p1(secret_req[])" false
 expect "$L" "attacker_p1(secret_ans[])" false
 expect "$L" "attacker_p1(secret_code[])" false
 expect "$L" "attacker_p1(secret_rk[])" true
+expect "$L" "attacker_p1(secret_rkw[])" true
 
 F="$tmp/fresh_copy.pv"
-expect "$F" "event(WRekeyed(r,r2_1)) ==> event(ARekeyed(r,r2_1))" false
+expect "$F" "event(WRekeyed(r,n)) ==> event(ARekeyed(r,n))" false
 expect "$F" "not event(WReadCopy(false))" false
+
+F="$tmp/fresh_copy_w.pv"
+expect "$F" "event(AOffRekeyed(r,n)) ==> event(WAccRekeyed(r,n))" false
+expect "$F" "not event(AReadAcc(true,false))" false
 
 S="$tmp/leak_state.pv"
 expect "$S" "attacker_p1(secret_req[])" true
 expect "$S" "attacker_p1(secret_res[])" true
 expect "$S" "attacker_p1(secret_ans[])" true
 expect "$S" "attacker_p1(secret_rk[])" false
+expect "$S" "attacker_p1(secret_rkw[])" false
 expect "$S" "attacker_p1(secret_code[])" false
 
 R="$tmp/leak_old_root.pv"
 expect "$R" "attacker_p1(secret_req[])" false
 expect "$R" "attacker_p1(secret_res[])" false
 expect "$R" "attacker_p1(secret_ans[])" false
+
+T="$tmp/no_tie.pv"
+expect "$T" "event(ARoot2(r,n)) && event(WRoot2(r,n2)) ==> n = n2" false
+
+V="$tmp/revoke_new.pv"
+expect "$V" "not event(WGotRevoke(r,false))" true
+expect "$V" "not event(WGotRevoke(r,true))" false
+expect "$V" "event(WGotRevoke(r,b)) ==> event(ASentRevoke(r))" true
+
+C="$tmp/hello_clear.pv"
+expect "$C" "event(AGotHello(o,x,h,b)) ==> event(WSentHello(o,x,h,b))" false
+expect "$C" "event(WGotHello(r,z,l)) ==> event(ASentHello(r,z,l))" false
+expect "$C" "not event(AGotHello(o,x,h,b))" false
 
 # handoff.pv (§2.2) and four controls:
 #   offer channel public        A confirms a session W never approved
