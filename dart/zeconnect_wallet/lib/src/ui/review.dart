@@ -415,7 +415,7 @@ class _SwapReviewState extends _ReviewState<ZeconnectSwapReview, PreparedSwap> {
             // The label is the app's claim: beside the recipient, never
             // instead of it (SWAP §2 rule 4).
             if (r.label.isNotEmpty) _Row(label: s.namedBy(appName), value: r.label, valueKey: ZeconnectKeys.swapLabel),
-            _Row(label: s.recipient, value: r.recipient, valueKey: ZeconnectKeys.swapRecipient, long: true),
+            _Row(label: s.recipient, value: shownRecipient(r.recipient), valueKey: ZeconnectKeys.swapRecipient, long: true),
             _Row(label: s.asset, value: r.asset, valueKey: ZeconnectKeys.swapAsset, long: true),
             _Row(label: s.youSend, value: ui.formatZat(r.zat), valueKey: ZeconnectKeys.swapZat, strong: true),
           ]),
@@ -664,5 +664,19 @@ class _StatusScaffold extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// The CAIP-10 [recipient] as the wallet pays it, `%XX` escapes decoded
+/// (SWAP §2 rule 3), when every decoded character is printable ASCII; else
+/// as written, so no decoded character can change how the line reads.
+String shownRecipient(String recipient) {
+  try {
+    final decoded = Uri.decodeComponent(recipient);
+    return decoded.codeUnits.every((c) => c >= 0x21 && c <= 0x7E) ? decoded : recipient;
+  } on ArgumentError {
+    return recipient;
+  } on FormatException {
+    return recipient;
   }
 }

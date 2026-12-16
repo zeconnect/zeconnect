@@ -261,9 +261,15 @@ class ZeconnectHandoff {
 
 /// The Android approval's name for launching package [pkg] (CONNECT §2.2,
 /// "the label and package"): "Label (package)", or the package alone when
-/// [label] is absent, blank or the package itself.
+/// [label] is absent, blank or the package itself. Line breaks and other
+/// white space in the label read as one space, and invisible formatting
+/// characters (direction marks and overrides, zero-width characters) are
+/// dropped, so the label cannot move or hide the package.
 String launcherName(String? label, String pkg) {
-  final l = label?.trim() ?? '';
+  final l = (label ?? '')
+      .replaceAll(RegExp(r'[\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
   return l.isEmpty || l == pkg ? pkg : '$l ($pkg)';
 }
 

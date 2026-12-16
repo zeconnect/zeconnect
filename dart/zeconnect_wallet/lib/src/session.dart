@@ -167,6 +167,10 @@ class ZeconnectSession extends ChangeNotifier {
   /// Answers sent without a record because the store refused the write,
   /// by request id hex: read by status queries in this process only.
   final Map<String, RequestRecord> _unrecorded = {};
+
+  /// Payments under way, by request id hex: a second approval of the same
+  /// request while one runs waits for its answer and signs nothing.
+  final Map<String, Future<Answer>> _paying = {};
   int _reviewsOpen = 0;
   bool _disposed = false;
 
@@ -426,8 +430,11 @@ class ZeconnectSession extends ChangeNotifier {
   /// answer is notBuilt. A [send] that throws may have signed: the answer
   /// is builtUnsent (§6.3, in doubt). [send] runs at most once per request:
   /// a request already recorded, or answered unrecorded in this process, is
-  /// answered again from that record and [release] runs. An outcome whose
-  /// record cannot be written is still answered, unrecorded.
+  /// answered again from that record and [release] runs, and an approval
+  /// made while one is under way waits for its answer. When the store
+  /// cannot be read nothing is signed and the answer is builtUnsent, in
+  /// doubt. An outcome whose record cannot be written is still answered,
+  /// unrecorded.
   Future<Answer> payAndAnswer(
     Uint8List requestId,
     Future<SendResult> Function() send, {
@@ -450,6 +457,25 @@ class ZeconnectSession extends ChangeNotifier {
     Future<SendResult> Function() send, {
     Future<void> Function()? release,
     SwapDeposit? deposit,
+  }) {
+    final key = hexOf(requestId);
+    final running = _paying[key];
+    if (running != null) {
+      return running.then((a) async {
+        await release?.call();
+        return a;
+      });
+    }
+    final paying = _payOnce(requestId, send, release: release, deposit: deposit);
+    _paying[key] = paying;
+    return paying.whenComplete(() => _paying.remove(key));
+  }
+
+  Future<Answer> _payOnce(
+    Uint8List requestId,
+    Future<SendResult> Function() send, {
+    Future<void> Function()? release,
+    SwapDeposit? deposit,
   }) async {
     final c = _connector!;
     Future<Outcome<void>> send_(Answer a, SwapDeposit? d) =>
@@ -457,12 +483,26 @@ class ZeconnectSession extends ChangeNotifier {
 
     // A request whose signing began is never signed again: its recorded
     // answer is what the app hears (§6.3, no remedy for an overpayment).
-    final held = _unrecorded[hexOf(requestId)] ?? await _storedRecord(requestId);
+    final RequestRecord? held;
+    try {
+      held = _unrecorded[hexOf(requestId)] ?? (await records.load())[requestId];
+    } on Object catch (e) {
+      // An unreadable store may hold a signing record: nothing is signed,
+      // and the app hears in doubt rather than notBuilt (§6.3).
+      await release?.call();
+      final a = BuiltUnsent(reason: clipReason('The wallet could not read its records: $e'));
+      _unrecorded[hexOf(requestId)] = recordFor(a);
+      if (deposit == null) await send_(a, null);
+      return a;
+    }
     if (held != null) {
       await release?.call();
       final a = answerFromRecord(held);
       final built = a is Broadcast || a is BuiltUnsent;
-      await send_(a, built ? held.deposit ?? deposit : null);
+      // A built swap answer needs the deposit recorded with it; without one
+      // the request stays queued, as at a restart (recoverAnswered).
+      if (deposit != null && built && held.deposit == null) return a;
+      await send_(a, built ? held.deposit : null);
       return a;
     }
     // A deposit the result cannot carry would leave a signed deposit with no
@@ -507,16 +547,6 @@ class ZeconnectSession extends ChangeNotifier {
     return a;
   }
 
-  /// The stored record of [requestId]; null when there is none or the store
-  /// cannot be read. [RecordStore.put] reads the store first, so the
-  /// signing record that follows an unreadable store is refused as well.
-  Future<RequestRecord?> _storedRecord(Uint8List requestId) async {
-    try {
-      return (await records.load())[requestId];
-    } on Object {
-      return null;
-    }
-  }
 
   Future<Map<String, HistoryTx>> _history() async {
     final acct = account;

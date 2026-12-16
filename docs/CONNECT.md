@@ -779,8 +779,9 @@ when it is W's, A's own offers lose the tie, so neither side rekeys again.
 Every copy carries one key, so an accept of any copy gives the offerer the
 root the accepter derived. The peer acts on the first copy it opens, by the
 rules above; any later copy was sealed under the epoch the peer has since
-left, so it opens under the previous epoch's keys and is ignored, or it no
-longer opens at all once that epoch's receive chain is deleted. Crossing
+left, so it opens under the previous epoch's keys and is ignored (or
+answered, as **Re-sent accept** provides), or it no longer opens at all
+once that epoch's receive chain is deleted. Crossing
 offers, first copies or re-sent ones, are settled by the tie rule.
 
 ```

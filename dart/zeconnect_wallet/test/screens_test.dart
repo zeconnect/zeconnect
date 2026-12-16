@@ -751,13 +751,37 @@ void main() {
   });
 
   group('Review swap payment', () {
-    Future<(TestApp, Uint8List)> swapReview(WidgetTester t, ZeconnectSession z, Wallet ui) async {
+    Future<(TestApp, Uint8List)> swapReview(WidgetTester t, ZeconnectSession z, Wallet ui,
+        {SwapPaymentSpec spec = usdc}) async {
       final app = await paired(t, z, ui);
-      final id = (await t.runAsync(() => app.requestSwap(usdc)))!;
+      final id = (await t.runAsync(() => app.requestSwap(spec)))!;
       await drive(t, () => find.byKey(ZeconnectKeys.swapReview(hexOf(id))).evaluate().isNotEmpty, poll: z);
       await drive(t, () => !find.text('Getting a quote…').evaluate().isNotEmpty);
       return (app, id);
     }
+
+    testWidgets('the recipient reads as the address paid, escapes decoded (SWAP §2 rule 3)', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..quoteExpiresAt = DateTime.now().add(const Duration(minutes: 10));
+      const near = SwapPaymentSpec(
+          zat: 718453,
+          asset: 'near:mainnet/nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1',
+          recipient: 'alice%5Fbob.near',
+          label: '');
+      final (app, _) = await swapReview(t, z, ui, spec: near);
+      expect(textOf(t, ZeconnectKeys.swapRecipient), 'alice_bob.near');
+      await end(t, z, app);
+    });
+
+    test('shownRecipient decodes only to printable ASCII', () {
+      expect(shownRecipient('alice%5Fbob.near'), 'alice_bob.near');
+      expect(shownRecipient('0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2'), '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2');
+      // a decoded space, line break, direction override or non-ASCII letter
+      // would change how the line reads: shown as written
+      for (final raw in ['a%20b', 'a%0Ab', 'a%E2%80%AEb', 'caf%C3%A9']) {
+        expect(shownRecipient(raw), raw);
+      }
+    });
 
     testWidgets('shows what SWAP §2 rule 6 lists; approving pays the deposit and answers with it', (t) async {
       final z = newSession(t);

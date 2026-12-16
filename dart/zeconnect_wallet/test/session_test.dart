@@ -26,8 +26,14 @@ class Secrets implements SecretStrings {
   /// Every write whose key this accepts throws, as a locked store does.
   bool Function(String key)? failWrite;
 
+  /// Every read whose key this accepts throws, as an unreadable store does.
+  bool Function(String key)? failRead;
+
   @override
-  Future<String?> read(String key) async => m[key];
+  Future<String?> read(String key) async {
+    if (failRead?.call(key) ?? false) throw StateError('store unreadable');
+    return m[key];
+  }
   @override
   Future<void> write(String key, String value) async {
     if (failWrite?.call(key) ?? false) throw StateError('store locked');
@@ -514,6 +520,74 @@ void main() {
     });
     expect(swapSends, 1);
     expect(again, isA<Broadcast>());
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('two approvals of one request at once sign it once; both read its answer', () async {
+    final s = Secrets();
+    final z = session(s);
+    final app = await paired(z);
+    final r = await request(app, 1000);
+    await until(z, () => z.connector!.requests.length == 1);
+    var sends = 0, released = 0;
+    Future<Answer> approve() => z.payAndAnswer(r, () async {
+          sends++;
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          return (end: SendEnd.broadcast, txid: explorer, reason: '');
+        }, release: () async => released++);
+    final both = await Future.wait([approve(), approve()]);
+    expect((sends, released), (1, 1));
+    expect(both.map((a) => a is Broadcast ? hexOf(a.txid) : '$a'), [explorer, explorer]);
+    expect((await result(app)).status, ResultStatus.broadcast);
+    // once it is done, a third approval is answered from the record
+    expect(await approve(), isA<Broadcast>());
+    expect(sends, 1);
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('an unreadable store: nothing is signed and the app hears in doubt', () async {
+    final s = Secrets();
+    final z = session(s);
+    final app = await paired(z);
+    final r = await request(app, 1000);
+    await until(z, () => z.connector!.requests.length == 1);
+    // signing had begun before the store became unreadable
+    await z.records.put(r, const RequestRecord(RecordState.signing));
+    s.failRead = (k) => k == const SessionKeys().records;
+    var sent = false, released = false;
+    final a = await z.payAndAnswer(r, () async {
+      sent = true;
+      return (end: SendEnd.broadcast, txid: explorer, reason: '');
+    }, release: () async => released = true);
+    s.failRead = null;
+    expect((sent, released), (false, true));
+    expect(a, isA<BuiltUnsent>());
+    expect((await result(app)).status, ResultStatus.builtUnsent);
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a built swap record without its deposit is not answered with another', () async {
+    const usdc = SwapPaymentSpec(
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+    const fresh = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
+    final s = Secrets();
+    final z = session(s);
+    final app = await paired(z);
+    final r = await app.requestSwap(usdc);
+    await until(z, () => z.connector!.swapRequests.length == 1);
+    await z.records.put(r, RequestRecord(RecordState.broadcast, txid: explorer));
+    var sent = false;
+    final a = await z.paySwapAndAnswer(r, fresh, () async {
+      sent = true;
+      return (end: SendEnd.broadcast, txid: explorer, reason: '');
+    });
+    expect((sent, a is Broadcast), (false, true));
+    // left queued for the person, as a restart leaves it
+    expect(z.connector!.swapRequests, hasLength(1));
+    expect(await app.nextEvent(tries: 20), isNull);
     z.dispose();
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));

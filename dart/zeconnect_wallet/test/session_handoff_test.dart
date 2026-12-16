@@ -266,5 +266,10 @@ void main() {
     expect(launcherName(null, appPackage), appPackage);
     expect(launcherName('  ', appPackage), appPackage);
     expect(launcherName(appPackage, appPackage), appPackage);
+    // a line break cannot push the package out of sight, a direction
+    // override cannot reorder it, and an invisible label is no label
+    expect(launcherName('Example\nApp', appPackage), 'Example App (org.example.app)');
+    expect(launcherName('Vizor\u202E', 'com.evil.app'), 'Vizor (com.evil.app)');
+    expect(launcherName('\u200B\u2066', appPackage), appPackage);
   });
 }
