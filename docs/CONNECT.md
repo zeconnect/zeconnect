@@ -1005,9 +1005,11 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    separately and treats the set as paid only when each is.
 11. **Duplicate rule.** A request id is used once in a session. W keeps one
    record of the last 1024 request ids it received (0x10 and 0x16) or
-   answered 6 for (§6.4), and MUST refuse a request whose id is in it; the refused request is never shown. An id that has left the record
-   is not refused by this rule; A draws request ids at random (16 bytes),
-   so only a sender repeating an id reaches it.
+   answered 6 for (§6.4), and MUST refuse a request whose id is in it or
+   is pending (rule 12); the refused request is never shown. An id that has
+   left the record and is not pending is not refused by this rule; A draws
+   request ids at random (16 bytes), so only a sender repeating an id
+   reaches it.
 12. **Pending limit.** At most 1024 requests (0x10 and 0x16 together) are
    pending — sent or received without a result. A MUST refuse to send a
    request while 1024 of its own are pending, and W MUST refuse a request

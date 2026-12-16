@@ -734,7 +734,7 @@ impl Session {
                 let request_id: [u8; 16] = r.array()?;
                 let uri = r.str16(1, crate::payment::MAX_URI_LEN)?;
                 r.finish()?;
-                if self.seen.contains(&request_id) {
+                if self.seen.contains(&request_id) || self.pending.contains(&request_id) {
                     return Err(Error::Malformed("duplicate request id"));
                 }
                 if self.pending.len() >= SEEN_CAP {
@@ -763,7 +763,7 @@ impl Session {
                     return Err(Error::SwapsUnsupported);
                 }
                 let req = SwapPaymentRequest::decode(&body, self.app_hello.max_zat)?;
-                if self.seen.contains(&req.request_id) {
+                if self.seen.contains(&req.request_id) || self.pending.contains(&req.request_id) {
                     return Err(Error::Malformed("duplicate request id"));
                 }
                 if self.pending.len() >= SEEN_CAP {

@@ -2374,6 +2374,75 @@ fn duplicate_rule_covers_the_last_seen_cap_ids() {
     assert_eq!(send(&mut a, &mut w, 4).err(), Some(Error::Malformed("duplicate request id")));
 }
 
+/// Seals a payment request (0x10) with id `rid` from `a`.
+fn payment_body(rid: [u8; 16]) -> Vec<u8> {
+    let uri = crate::payment::build_request(&[spec(1, 5)], Network::Test, 1_000_000, false, true, 0).unwrap();
+    let mut b = rid.to_vec();
+    b.extend_from_slice(&(uri.len() as u16).to_be_bytes());
+    b.extend_from_slice(uri.as_bytes());
+    b
+}
+
+/// Sends SEEN_CAP payment requests with fresh ids from `a`, each answered
+/// by `w`, which pushes every earlier id out of W's record.
+fn churn_seen(a: &mut Session, w: &mut Session) {
+    use crate::session::SEEN_CAP;
+    for n in 0..SEEN_CAP as u32 {
+        let mut rid = [0u8; 16];
+        rid[12..].copy_from_slice(&n.to_be_bytes());
+        let f = a.seal(T_PAYMENT_REQUEST, &payment_body(rid)).unwrap();
+        assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
+        w.send_result(&broadcast(rid)).unwrap();
+    }
+}
+
+/// §6.2 rule 11: W refuses a request whose id is still pending, also once
+/// the id has left the record of the last SEEN_CAP; an id that left the
+/// record and was answered is taken again. The state stays loadable.
+#[test]
+fn duplicate_rule_refuses_an_id_still_pending() {
+    let dup = Some(Error::Malformed("duplicate request id"));
+    let x = [0xEE; 16];
+    let swap = |a: &mut Session| {
+        let body = SwapPaymentRequest { request_id: x, ..swap_req(1000) }.encode(ah().max_zat).unwrap();
+        a.seal(T_SWAP_PAYMENT_REQUEST, &body).unwrap()
+    };
+    let reload = |w: &Session| Session::from_bytes(&w.to_bytes().unwrap()).unwrap();
+    // original: a swap request pending while SEEN_CAP others pass, then re-sent
+    let (mut a, mut w) = swap_pair(105);
+    let f = swap(&mut a);
+    assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::SwapPaymentRequest(_))));
+    churn_seen(&mut a, &mut w);
+    let f = swap(&mut a);
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), dup);
+    // the same id as a payment request
+    let f = a.seal(T_PAYMENT_REQUEST, &payment_body(x)).unwrap();
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), dup);
+    assert_eq!(w.pending_requests(), &[x]);
+    let mut w = reload(&w);
+    // legit: answered and out of the record, the id is taken again
+    w.send_swap_result(&swap_sent(x)).unwrap();
+    let f = swap(&mut a);
+    assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::SwapPaymentRequest(_))));
+    assert_eq!(reload(&w).pending_requests(), &[x]);
+
+    // variant: a payment request pending while SEEN_CAP others pass
+    let (mut a, mut w) = swap_pair(106);
+    let f = a.seal(T_PAYMENT_REQUEST, &payment_body(x)).unwrap();
+    assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
+    churn_seen(&mut a, &mut w);
+    let f = a.seal(T_PAYMENT_REQUEST, &payment_body(x)).unwrap();
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), dup);
+    let f = swap(&mut a);
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), dup);
+    assert_eq!(w.pending_requests(), &[x]);
+    let mut w = reload(&w);
+    w.send_result(&broadcast(x)).unwrap();
+    let f = a.seal(T_PAYMENT_REQUEST, &payment_body(x)).unwrap();
+    assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
+    assert_eq!(reload(&w).pending_requests(), &[x]);
+}
+
 /// §2: W refuses an offer expiring more than 600 s after its own clock, and
 /// takes one from an app whose clock runs up to 300 s ahead.
 #[test]
