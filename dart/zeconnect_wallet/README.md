@@ -17,8 +17,8 @@ opening and polling, pausing while the wallet is locked, the §2.2 wake,
 which request to show next, and a record of every answer so that a status
 query or a restart reads what was decided. The wallet supplies its hello,
 its secure storage, its history and its send. This is the whole
-integration apart from the screens
-([`example/wallet_session.dart`](example/wallet_session.dart)):
+integration apart from the screens and same-device handoff
+([`example/lib/wallet_session.dart`](example/lib/wallet_session.dart)):
 
 ```dart
 import 'package:flutter/widgets.dart';
@@ -80,6 +80,88 @@ when it unlocks; `session.pollOnWake()` when it comes to the front. Show
 `reviewClosed` around it. Sections 1–3 below build and load the native
 library; sections 4–10 describe the [`WalletConnector`](lib/src/connector.dart)
 the session is built on, for a wallet that wants to drive it directly.
+
+## Same-device handoff
+
+An app on the same phone hands the wallet its offer instead of showing a
+QR code, and the two take turns until the person approves the app on the
+wallet, with no code to compare (CONNECT §2.1, §2.2). The package carries
+the platform side; the wallet writes no Kotlin, Swift or channel code
+([`example/lib/handoff.dart`](example/lib/handoff.dart)):
+
+```dart
+import 'package:zeconnect_wallet/zeconnect_wallet.dart';
+
+/// Your Universal Link prefix, as you publish it to apps (iOS).
+const myLinkPrefix = 'https://wallet.example/zeconnect/pair';
+
+/// Offers and wakes from apps on this phone, and the wakes and returns
+/// that go back to them, for [session]. Open your connect screen on each
+/// event.
+SessionHandoff startHandoff(ZeconnectSession session, void Function(HandoffEvent) openConnect) {
+  final handoff = SessionHandoff(session);
+  handoff.events.listen(openConnect);
+  return handoff;
+}
+
+/// iOS: each Universal Link your app receives. False when it is not a
+/// handoff link: route it as before.
+bool onLink(String link) => ZeconnectHandoff.instance.receiveLink(link, linkPrefix: myLinkPrefix);
+
+/// The connect screen, for a [HandoffOffer]: pair, then on the person's
+/// approval confirm, which returns to the app.
+Future<void> connect(SessionHandoff handoff, HandoffOffer offer, String account) async {
+  await handoff.pair(offer);
+  // Once session.connector!.phase is WalletPhase.confirming: when
+  // connector.handoff is set, show connector.app!.appName and
+  // await handoff.returnTarget() with Approve and Reject; otherwise show
+  // connector.confirmationCode. On Approve, or a matching code:
+  await handoff.confirm(account);
+}
+```
+
+[`SessionHandoff`](lib/src/handoff_channel.dart) passes offers and refused
+handoffs to `events`, the wake of message 1 to the app as soon as it is
+set, and a wake from the app to the session; `confirm` confirms the
+pairing and returns to the app. A refused handoff arrives only while
+nothing is paired or pairing; a wake or return that reaches no app drops
+the pairing (a `HandoffRefusal`, or `Refused` with `HandoffUndelivered`).
+Declare `handoffReturn: true` in your WalletHello.
+
+Android: nothing to add. The package's manifest, merged into your app's,
+declares an exported activity for `zeconnect.action.PAIR` and a `<queries>`
+entry for `zeconnect.action.RETURN`. The activity hands only the
+`zeconnect.extra.OFFER` String to Dart, with the launching package when
+the app shared its identity (`Activity.getLaunchedFromPackage()`, Android
+14 and later), and brings your app's task to the front; it holds the
+newest intent in memory until `events` is first listened to. Without a
+launching package the pairing compares codes. Any installed app can start
+an exported activity, so the extra is untrusted input: it is checked
+with the offer-text rule of §2 before the core reads it, and again by the
+core. To leave handoff out of a build, remove the
+activity in your manifest:
+
+```xml
+<activity android:name="io.github.zeconnect.wallet.ZeconnectPairActivity" tools:node="remove" />
+```
+
+iOS: claim your link prefix. Add `applinks:<host>` to your Associated
+Domains entitlement and serve
+`https://<host>/.well-known/apple-app-site-association` (https, no
+redirects) listing your app id with a component matching the path, for
+example:
+
+```json
+{"applinks":{"details":[{"appIDs":["TEAMID.your.bundle.id"],
+  "components":[{"/":"/zeconnect/pair","comment":"zeconnect handoff; the offer is in the fragment"}]}]}}
+```
+
+Pass every Universal Link your app receives, from whichever link package
+it uses, to `receiveLink`: it takes exactly your prefix followed by `#`
+and leaves every other link to you. The page at the path, reached when
+your wallet is not installed, should say so and must run no script that
+reads the fragment. Returns and wakes are opened with `universalLinksOnly`,
+so iOS never hands them to a browser. iOS 15 or later.
 
 ## 1. Build the binding and the native libraries
 
@@ -293,14 +375,16 @@ Nothing is written to the store before `confirm()`.
 
 ### Same-device handoff
 
-An app on the same phone can hand you its offer instead of showing a QR
-code (CONNECT §2.1). Read it with these helpers, which refuse anything
-that is not exactly an offer text (`HandoffRefused.reason` is safe to
-show), then pair as above:
+With a `ZeconnectSession`, use `SessionHandoff` (see Same-device handoff
+above). Driving a connector directly, take offers and wakes from
+`ZeconnectHandoff.instance.events` (or, for an intent or link your own
+code receives, these helpers, which refuse anything that is not exactly
+an offer text; `HandoffRefused.reason` is safe to show), then pair as
+above:
 
 ```dart
-// Android: an activity filtering zeconnectPairAction ('zeconnect.action.PAIR')
-// with category DEFAULT; pass intent.getStringExtra(zeconnectOfferExtra).
+// Android: the zeconnectOfferExtra ('zeconnect.extra.OFFER') String of a
+// zeconnectPairAction ('zeconnect.action.PAIR') intent.
 final text = offerFromIntentExtra(extraFromNative); // null -> refused
 
 // iOS: your Universal Link prefix, as you publish it to apps.
@@ -308,24 +392,9 @@ const myLinkPrefix = 'https://wallet.example/zeconnect/pair';
 final text2 = offerFromLink(incomingLink, myLinkPrefix);
 ```
 
-Android: the activity must be `exported="true"` for another app to start
-it, so any app can send the action; never trust the extra beyond these
-checks and the core's. Starting the handshake on arrival is allowed; the
-confirmation code is the person's consent, and the sender, holding the
-offer, reads your WalletHello before then.
-
-iOS: add `applinks:<host>` to your Associated Domains entitlement and
-serve `https://<host>/.well-known/apple-app-site-association` (https, no
-redirects) listing your app id with a component matching the path, for
-example:
-
-```json
-{"applinks":{"details":[{"appIDs":["TEAMID.your.bundle.id"],
-  "components":[{"/":"/zeconnect/pair","comment":"zeconnect handoff; the offer is in the fragment"}]}]}}
-```
-
-The page at the path, reached when your wallet is not installed, should
-say so and must run no script that reads the fragment.
+Starting the handshake on arrival is allowed; the confirmation code is the
+person's consent, and the sender, holding the offer, reads your
+WalletHello before then.
 
 ### Approving without a code
 
@@ -335,8 +404,8 @@ your WalletHello and say how the offer arrived:
 
 ```dart
 // iOS: canReturn is always true for a Universal Link.
-// Android: true only when Activity.getLaunchedFromPackage() is non-null.
-await connector.pairFromOfferText(text, handedOver: true, canReturn: launcher != null);
+// Android: true only when the offer's launchedFrom is non-null.
+await connector.pairFromOfferText(offer.text, handedOver: true, canReturn: offer.launchedFrom != null);
 ```
 
 The two apps then take turns in the foreground, so neither needs the
@@ -347,18 +416,15 @@ reaches you, or the person switches back to you, call `onForeground()`:
 
 ```dart
 final wake = connector.takeWake();
-if (wake != null) {
-  // iOS: open wake.link only as a Universal Link (universalLinksOnly);
-  //      if iOS opens no app, call connector.reject().
-  // Android: explicit intent, action 'zeconnect.action.RETURN', package =
-  //      the launching package, extra 'zeconnect.extra.RETURN' = wake.text.
+if (wake != null &&
+    !await ZeconnectHandoff.instance.deliverWake(wake, toPackage: offer.launchedFrom)) {
+  await connector.reject(); // no app took it
 }
 
 // The app wakes you with the same intent or link as its offer, carrying
-// wakeText ('zeconnect1w') in place of the offer text:
-if (isWakeExtra(extraFromNative) || isWakeLink(incomingLink, myLinkPrefix)) {
-  await connector.onForeground();
-}
+// wakeText ('zeconnect1w') in place of the offer text: a WakeReceived on
+// ZeconnectHandoff.instance.events.
+await connector.onForeground();
 // and on AppLifecycleState.resumed:
 await connector.onForeground();
 ```
@@ -370,7 +436,7 @@ reads nothing more.
 Once `phase` is `confirming`, `connector.handoff` says which screen to show.
 When it is set, show `connector.app!.appName` and the return target (iOS:
 the host of `connector.app!.returnLink`; Android: the launching package's
-label) with Approve and Reject, and no code. Show the time left on the
+label, `ZeconnectHandoff.instance.appLabel(package)`) with Approve and Reject, and no code. Show the time left on the
 Approve button: `connector.approveSecondsLeft` counts down from
 `approveTimeout` (120 s by default) after the offer was read, never past
 the offer's expiry, and past
@@ -382,12 +448,17 @@ the app. `confirm()` persists the session and returns the
 ```dart
 final o = await connector.confirm();
 if (o case Done(value: final ret?)) {
-  // iOS: open ret.link only as a Universal Link (universalLinksOnly);
-  //      if iOS opens no app, call connector.revoke().
-  // Android: explicit intent, action 'zeconnect.action.RETURN', package =
-  //      the launching package, extra 'zeconnect.extra.RETURN' = ret.retText.
+  if (!await ZeconnectHandoff.instance.deliverReturn(ret, toPackage: offer.launchedFrom)) {
+    await connector.revoke(); // no app took it
+  }
 }
 ```
+
+`deliverWake` and `deliverReturn` open the link with `universalLinksOnly`
+on iOS, and on Android start the explicit intent `zeconnect.action.RETURN`
+with the text in `zeconnect.extra.RETURN` to the launching package. They
+send only a return text or `wakeText`, and on iOS only an https link whose
+fragment is that text.
 
 A second handed-over offer that arrives before the first is confirmed,
 at any point from its arrival to the approval, is refused with `ConcurrentOffers`, and the first is dropped with it: tell the
@@ -646,6 +717,14 @@ from a `DEV_RELAY=1` build for the `http://` mailbox.
 (cd ../../ffi && cargo build --features dev-relay)
 (cd ../../mailbox && cargo build)
 ../../ffi/tools/build-native.sh package
-flutter test     # real mailbox on 127.0.0.1:18795 (--dart-define=ZECONNECT_TEST_PORT=<port>), real core
+flutter test     # real mailbox on 127.0.0.1:18791..18798 (ZECONNECT_*_TEST_PORT defines), real core
 flutter analyze
+```
+
+The Android and iOS code builds into [`example/`](example):
+
+```sh
+(cd example && flutter build apk --debug)
+(cd example/android && ./gradlew :zeconnect_wallet:testDebugUnitTest)
+(cd example && flutter build ios --simulator --no-codesign)
 ```

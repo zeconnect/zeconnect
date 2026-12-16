@@ -1,0 +1,357 @@
+/// Same-device handoff through the platform (docs/CONNECT.md §2.1, §2.2):
+/// the offers and wakes other apps on this phone hand the wallet, and the
+/// wakes and returns the wallet hands back.
+///
+/// Android: this package's manifest declares the exported activity for
+/// [zeconnectPairAction]; it passes only the [zeconnectOfferExtra] String
+/// and the launching package to Dart, and brings the wallet's own task to
+/// the front. iOS: the wallet passes each Universal Link it receives to
+/// [ZeconnectHandoff.receiveLink].
+library;
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import 'connector.dart' show Done, HandoffWake, Outcome, Refused, WalletPhase;
+import 'ffi/zeconnect_ffi.dart' show HandoffReturn;
+import 'handoff.dart';
+import 'session.dart';
+
+/// The method channel between [ZeconnectHandoff] and this package's
+/// Android and iOS code.
+@visibleForTesting
+const handoffChannelName = 'zeconnect_wallet/handoff';
+
+/// Something another app on this phone handed the wallet.
+sealed class HandoffEvent {
+  const HandoffEvent();
+}
+
+/// An offer handed over (§2.1). Pair with it by
+/// [SessionHandoff.pair], or `session.pair(text, handedOver: true,
+/// returnPackage: launchedFrom)`.
+final class HandoffOffer extends HandoffEvent {
+  const HandoffOffer(this.text, {this.launchedFrom});
+
+  /// The offer text, checked with [checkOfferText].
+  final String text;
+
+  /// Android: the package that started the PAIR intent, when that app
+  /// shared its identity (`Activity.getLaunchedFromPackage()`, Android 14
+  /// and later; §2.2). The wallet returns to it. Null otherwise, and always
+  /// on iOS, where the return goes to the app's return link.
+  final String? launchedFrom;
+
+  @override
+  String toString() => 'HandoffOffer(launchedFrom: $launchedFrom)';
+}
+
+/// A wake (§2.2): the app stored its handshake frame and hands the wallet
+/// its turn. It carries nothing and anyone can send one.
+final class WakeReceived extends HandoffEvent {
+  const WakeReceived();
+}
+
+/// A handoff that carried no valid offer, or a wake or return that could
+/// not be delivered. [reason] is for the wallet's screen and names no part
+/// of the input.
+final class HandoffRefusal extends HandoffEvent {
+  const HandoffRefusal(this.reason);
+  final String reason;
+
+  @override
+  String toString() => 'HandoffRefusal($reason)';
+}
+
+/// The app a wake or return was meant for could not be reached: iOS opened
+/// no app for its return link, or on Android no activity of the launching
+/// package takes `zeconnect.action.RETURN`. The pairing is dropped (§2.2).
+class HandoffUndelivered implements Exception {
+  const HandoffUndelivered();
+  String get reason => 'The app could not be reached. Try connecting again from the app.';
+  @override
+  String toString() => 'HandoffUndelivered: $reason';
+}
+
+/// The return text of §2.2: `zeconnect1r:` and the base64url of 32 bytes.
+final _returnText = RegExp(r'^zeconnect1r:[A-Za-z0-9_-]{43}$');
+
+/// Whether [text] may be handed back to an app: a return text or the wake.
+bool _deliverable(String text) => text == wakeText || _returnText.hasMatch(text);
+
+/// A stream that holds its newest event while nobody listens and gives it
+/// to the next listener: an offer is a one-time pairing secret, so only
+/// one is ever held, in memory only.
+class _Latest<T> {
+  _Latest({void Function()? onFirstListen}) : _onFirstListen = onFirstListen {
+    _c = StreamController<T>.broadcast(onListen: _onListen);
+  }
+
+  late final StreamController<T> _c;
+  final void Function()? _onFirstListen;
+  T? _held;
+  bool _listened = false;
+
+  Stream<T> get stream => _c.stream;
+
+  void add(T e) {
+    if (_c.hasListener) {
+      _c.add(e);
+    } else {
+      _held = e;
+    }
+  }
+
+  void _onListen() {
+    final h = _held;
+    _held = null;
+    if (h != null) _c.add(h);
+    if (!_listened) {
+      _listened = true;
+      _onFirstListen?.call();
+    }
+  }
+
+  Future<void> close() => _c.close();
+}
+
+/// The platform side of same-device handoff. Use [instance].
+class ZeconnectHandoff {
+  /// [channel] is for tests.
+  ZeconnectHandoff({@visibleForTesting MethodChannel? channel})
+      : _channel = channel ?? const MethodChannel(handoffChannelName) {
+    _events = _Latest<HandoffEvent>(onFirstListen: _ready);
+  }
+
+  static final ZeconnectHandoff instance = ZeconnectHandoff();
+
+  final MethodChannel _channel;
+  late final _Latest<HandoffEvent> _events;
+
+  static bool get _android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  static bool get _ios => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// Every offer, wake and refusal, in order of arrival. The Android side
+  /// holds an intent until this stream is first listened to; while nobody
+  /// listens, the newest event is held for the next listener.
+  Stream<HandoffEvent> get events => _events.stream;
+
+  Future<void> _ready() async {
+    if (!_android) return;
+    _channel.setMethodCallHandler(_onCall);
+    try {
+      await _channel.invokeMethod<void>('ready');
+    } on MissingPluginException {
+      // An engine without this package's plugin never delivers an intent.
+    }
+  }
+
+  Future<Object?> _onCall(MethodCall call) async {
+    if (call.method != 'onPair') {
+      throw MissingPluginException('Unknown method ${call.method}');
+    }
+    final args = call.arguments;
+    final extra = args is Map ? args['extra'] : null;
+    final from = args is Map ? args['from'] : null;
+    receiveExtra(extra, launchedFrom: from is String && from.isNotEmpty ? from : null);
+    return null;
+  }
+
+  /// The [zeconnectOfferExtra] extra of a PAIR intent as the platform
+  /// delivered it (null when absent), and the package that started the
+  /// intent. This package's Android side calls it; a wallet that receives
+  /// the intent in its own code may too.
+  void receiveExtra(Object? extra, {String? launchedFrom}) {
+    if (isWakeExtra(extra)) {
+      _events.add(const WakeReceived());
+      return;
+    }
+    _events.add(_read(() => HandoffOffer(offerFromIntentExtra(extra), launchedFrom: launchedFrom)));
+  }
+
+  /// A Universal Link the wallet received. True when it is a handoff link,
+  /// exactly [linkPrefix] or [linkPrefix] then `#`: it is then an event on
+  /// [events] (a refusal unless the fragment is exactly an offer text or
+  /// the wake). False for any other link, which the wallet routes as
+  /// before. Throws [ArgumentError] when [linkPrefix] is not a link prefix
+  /// of §2.1.
+  bool receiveLink(String url, {required String linkPrefix}) {
+    try {
+      checkLinkPrefix(linkPrefix);
+    } on HandoffRefused {
+      throw ArgumentError.value(linkPrefix, 'linkPrefix', 'not a link prefix of CONNECT §2.1');
+    }
+    if (url != linkPrefix && !url.startsWith('$linkPrefix#')) return false;
+    if (isWakeLink(url, linkPrefix)) {
+      _events.add(const WakeReceived());
+    } else {
+      _events.add(_read(() => HandoffOffer(offerFromLink(url, linkPrefix))));
+    }
+    return true;
+  }
+
+  HandoffEvent _read(HandoffOffer Function() read) {
+    try {
+      return read();
+    } on HandoffRefused catch (e) {
+      return HandoffRefusal(e.reason);
+    }
+  }
+
+  /// Hands [ret] back to the app after the person approved (§2.2): on iOS
+  /// opens [HandoffReturn.link] as a Universal Link only; on Android sends
+  /// [HandoffReturn.retText] to [toPackage], the offer's
+  /// [HandoffOffer.launchedFrom]. True when an app took it.
+  Future<bool> deliverReturn(HandoffReturn ret, {String? toPackage}) =>
+      _deliver(ret.link, ret.retText, toPackage);
+
+  /// Hands the app its turn (§2.2), as [deliverReturn] does.
+  Future<bool> deliverWake(HandoffWake wake, {String? toPackage}) =>
+      _deliver(wake.link, wake.text, toPackage);
+
+  Future<bool> _deliver(String link, String text, String? toPackage) async {
+    if (!_deliverable(text)) return false;
+    try {
+      if (_ios) {
+        // Only an https link whose fragment is the text: the fragment
+        // never reaches a server, and iOS opens it in no browser.
+        final uri = Uri.tryParse(link);
+        if (uri == null ||
+            uri.scheme != 'https' ||
+            uri.host.isEmpty ||
+            uri.userInfo.isNotEmpty ||
+            !link.endsWith('#$text') ||
+            uri.fragment != text) {
+          return false;
+        }
+        return await _channel.invokeMethod<bool>('openUniversalLink', {'url': link}) ?? false;
+      }
+      if (_android) {
+        if (toPackage == null || toPackage.isEmpty) return false;
+        return await _channel.invokeMethod<bool>('returnTo', {'package': toPackage, 'text': text}) ?? false;
+      }
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+    return false;
+  }
+
+  /// Android: [package]'s label on this device, for the approval screen
+  /// (§2.2). Null when it cannot be read, and on other platforms.
+  Future<String?> appLabel(String package) async {
+    if (!_android) return null;
+    try {
+      final l = await _channel.invokeMethod<Object?>('appLabel', {'package': package});
+      return l is String && l.isNotEmpty ? l : null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+}
+
+/// Same-device handoff for one [ZeconnectSession]: a wake reads the
+/// mailbox, the wake of message 1 goes to the app at once, and [confirm]
+/// returns to the app. Offers and refusals arrive on [events] for the
+/// wallet's connect screen.
+class SessionHandoff {
+  SessionHandoff(this.session, {ZeconnectHandoff? handoff})
+      : handoff = handoff ?? ZeconnectHandoff.instance {
+    session.addListener(_sendWake);
+    _sub = this.handoff.events.listen(_onEvent);
+  }
+
+  final ZeconnectSession session;
+  final ZeconnectHandoff handoff;
+  final _out = _Latest<HandoffEvent>();
+  late final StreamSubscription<HandoffEvent> _sub;
+  bool _waking = false;
+
+  /// [HandoffOffer]s, [HandoffRefusal]s, and a [WakeReceived] that moved
+  /// a pairing in progress on (its screen shows the approval next). A wake
+  /// while paired reads the mailbox ([ZeconnectSession.pollOnWake]) and is
+  /// not passed on. A handoff refused while a pairing is open or in
+  /// progress is no pairing attempt and is dropped. While nobody listens
+  /// the newest is held.
+  Stream<HandoffEvent> get events => _out.stream;
+
+  Future<void> _onEvent(HandoffEvent e) async {
+    if (e is HandoffOffer) {
+      _out.add(e);
+      return;
+    }
+    if (e is HandoffRefusal) {
+      final phase = session.connector?.phase;
+      if (phase == null || phase == WalletPhase.idle) _out.add(e);
+      return;
+    }
+    final c = session.connector;
+    if (c != null && c.phase == WalletPhase.handshaking) {
+      await c.onForeground();
+      _out.add(e);
+      return;
+    }
+    await session.pollOnWake();
+  }
+
+  /// Starts pairing from a handed-over [offer]; with the launching package
+  /// on Android, or always on iOS, the person approves without a code.
+  Future<Outcome<String>> pair(HandoffOffer offer) =>
+      session.pair(offer.text, handedOver: true, returnPackage: offer.launchedFrom);
+
+  /// What the approval screen names as the app returned to (§2.2): the
+  /// host of the app's return link on iOS, the launching package's label
+  /// (else the package) on Android. Null outside a pairing of §2.2.
+  Future<String?> returnTarget() async {
+    final c = session.connector;
+    if (c == null || !c.handoff) return null;
+    final pkg = session.returnPackage;
+    if (pkg != null) return await handoff.appLabel(pkg) ?? pkg;
+    final link = c.app?.returnLink;
+    return link == null ? null : Uri.tryParse(link)?.host;
+  }
+
+  /// The person confirmed the code, or approved the app: confirms the
+  /// pairing for [account] and, in a pairing of §2.2, returns to the app.
+  /// When the return cannot be delivered the pairing is removed and the
+  /// outcome is [Refused] with [HandoffUndelivered].
+  Future<Outcome<HandoffReturn?>> confirm(String account) async {
+    final pkg = session.returnPackage;
+    final o = await session.confirm(account);
+    if (o case Done(value: final ret?)) {
+      if (!await handoff.deliverReturn(ret, toPackage: pkg)) {
+        await session.disconnect();
+        return const Refused(HandoffUndelivered());
+      }
+    }
+    return o;
+  }
+
+  /// §2.2 turns: once message 1 is stored the app is woken. A wake that
+  /// cannot be delivered ends the pairing, and a [HandoffRefusal] says so.
+  Future<void> _sendWake() async {
+    final c = session.connector;
+    if (_waking || c == null || c.wake == null) return;
+    _waking = true;
+    try {
+      final wake = c.takeWake()!;
+      if (!await handoff.deliverWake(wake, toPackage: session.returnPackage)) {
+        await session.reject();
+        _out.add(HandoffRefusal(const HandoffUndelivered().reason));
+      }
+    } finally {
+      _waking = false;
+    }
+  }
+
+  Future<void> dispose() async {
+    session.removeListener(_sendWake);
+    await _sub.cancel();
+    await _out.close();
+  }
+}

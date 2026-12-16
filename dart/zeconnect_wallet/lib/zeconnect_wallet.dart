@@ -37,6 +37,7 @@ export 'src/ffi/zeconnect_ffi.dart'
         buildInfo,
         WalletHello;
 export 'src/handoff.dart';
+export 'src/handoff_channel.dart' hide handoffChannelName;
 export 'src/mailbox.dart' show MailboxException;
 export 'src/native.dart';
 export 'src/records.dart';

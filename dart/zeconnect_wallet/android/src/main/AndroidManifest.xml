@@ -1,0 +1,31 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- zeconnect same-device approval (CONNECT §2.2): an app that takes the
+         return action is visible to resolve the return intent and to read
+         its label. -->
+    <queries>
+        <intent>
+            <action android:name="zeconnect.action.RETURN" />
+        </intent>
+    </queries>
+    <application>
+        <!-- zeconnect same-device pairing (CONNECT §2.1): another app starts
+             this with setPackage(<the wallet>), the action
+             zeconnect.action.PAIR and the offer in the String extra
+             zeconnect.extra.OFFER. Exported because an intent from another
+             app needs it, so any installed app can send it: the activity
+             hands only that String to Dart, which checks it with the
+             offer-text rule before the core reads it. -->
+        <activity
+            android:name="io.github.zeconnect.wallet.ZeconnectPairActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="zeconnect.action.PAIR" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
