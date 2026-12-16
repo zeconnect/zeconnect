@@ -209,6 +209,19 @@ Answer answerFromRecord(RequestRecord rec) => switch (rec.state) {
           : Broadcast(txidBytes(rec.txid)!),
     };
 
+/// Why [d] cannot travel with a built swap answer, or null when it can
+/// (SWAP §2: provider 1..=64 bytes, deposit address 1..=128, memo and
+/// reference 0..=128, each printable ASCII `0x21..=0x7E`).
+String? swapDepositProblem(SwapDeposit d) {
+  bool ok(String s, int min, int max) =>
+      s.length >= min && s.length <= max && s.codeUnits.every((c) => c >= 0x21 && c <= 0x7E);
+  if (!ok(d.provider, 1, 64)) return 'The swap provider name cannot be reported to the app.';
+  if (!ok(d.depositAddress, 1, 128)) return 'The deposit address cannot be reported to the app.';
+  if (!ok(d.depositMemo, 0, 128)) return 'The deposit memo cannot be reported to the app.';
+  if (!ok(d.reference, 0, 128)) return 'The swap reference cannot be reported to the app.';
+  return null;
+}
+
 /// One transaction in the paying account's history, keyed elsewhere by its
 /// id in explorer byte order (lower-case hex).
 final class HistoryTx {
@@ -285,9 +298,30 @@ List<TxReport> txReports(
   ];
 }
 
-/// §6.3 bounds a reason at 200 bytes of UTF-8; [s] cut on a character
-/// boundary.
+/// Whether CONNECT §6.2 rule 8 bars code point [c] from text a party
+/// shows: a control character (Cc), a line or paragraph separator, a
+/// bidirectional embedding, override or isolate, or an invisible character
+/// (core `check_shown_text`).
+bool _barredFromShownText(int c) =>
+    c <= 0x1F ||
+    (c >= 0x7F && c <= 0x9F) ||
+    c == 0xAD ||
+    c == 0x180E ||
+    c == 0x200B ||
+    (c >= 0x2028 && c <= 0x202E) ||
+    (c >= 0x2060 && c <= 0x2064) ||
+    (c >= 0x2066 && c <= 0x2069) ||
+    c == 0xFEFF ||
+    (c >= 0xFFF9 && c <= 0xFFFB) ||
+    (c >= 0xE0000 && c <= 0xE007F);
+
+/// [s] as a §6.3 reason: every character rule 8 bars from shown text
+/// becomes a space (the core refuses a result carrying one), then the text
+/// is cut to 200 bytes of UTF-8 on a character boundary.
 String clipReason(String s) {
+  if (s.runes.any(_barredFromShownText)) {
+    s = String.fromCharCodes(s.runes.map((c) => _barredFromShownText(c) ? 0x20 : c));
+  }
   final b = utf8.encode(s);
   if (b.length <= 200) return s;
   var n = 200;

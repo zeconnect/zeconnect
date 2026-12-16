@@ -85,6 +85,44 @@ void main() {
       final a = answerForSend(SendEnd.beforeSigning, reason: 'é' * 150) as NotBuilt;
       expect(a.reason.length, 100); // 2 bytes each
     });
+    test('every character barred from shown text becomes a space; marks scripts need stay', () {
+      const barred = [
+        0x00, 0x0A, 0x1F, 0x7F, 0x85, 0x9F, 0xAD, 0x180E, 0x200B, 0x2028, 0x2029, //
+        0x202A, 0x202E, 0x2060, 0x2064, 0x2066, 0x2069, 0xFEFF, 0xFFF9, 0xFFFB, 0xE0000, 0xE007F,
+      ];
+      for (final c in barred) {
+        expect(clipReason('a${String.fromCharCode(c)}b'), 'a b', reason: c.toRadixString(16));
+      }
+      const kept = 'ab\u061C\u200C\u200D\u200E\u200F\u00A0\u2065\u2070é😀';
+      expect(clipReason(kept), kept);
+    });
+  });
+
+  group('swapDepositProblem (SWAP §2)', () {
+    const addr = 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe';
+    test('the bounds the result carries pass', () {
+      expect(swapDepositProblem(const SwapDeposit(provider: 'p', depositAddress: addr)), isNull);
+      expect(
+          swapDepositProblem(SwapDeposit(
+              provider: 'p' * 64, depositAddress: 'a' * 128, depositMemo: 'm' * 128, reference: 'r' * 128)),
+          isNull);
+    });
+    test('empty, too long, a space or non-ASCII in any field is refused', () {
+      for (final d in [
+        const SwapDeposit(provider: '', depositAddress: addr),
+        SwapDeposit(provider: 'p' * 65, depositAddress: addr),
+        const SwapDeposit(provider: 'near intents', depositAddress: addr),
+        const SwapDeposit(provider: 'p', depositAddress: ''),
+        SwapDeposit(provider: 'p', depositAddress: 'a' * 129),
+        const SwapDeposit(provider: 'p', depositAddress: '$addr\n'),
+        SwapDeposit(provider: 'p', depositAddress: addr, depositMemo: 'm' * 129),
+        const SwapDeposit(provider: 'p', depositAddress: addr, depositMemo: 'é'),
+        SwapDeposit(provider: 'p', depositAddress: addr, reference: 'r' * 129),
+        const SwapDeposit(provider: 'p', depositAddress: addr, reference: 'a\u007F'),
+      ]) {
+        expect(swapDepositProblem(d), isNotNull, reason: '${d.provider} ${d.depositAddress} ${d.depositMemo} ${d.reference}');
+      }
+    });
   });
 
   group('records', () {

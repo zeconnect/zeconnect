@@ -354,6 +354,61 @@ void main() {
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a reason with a line break or a hidden character still reaches the app, cleaned', () async {
+    final z = session(Secrets());
+    final app = await paired(z);
+    final r1 = await request(app, 1000);
+    final r2 = await request(app, 1001);
+    await until(z, () => z.connector!.requests.length == 2);
+    final a1 = await z.payAndAnswer(r1, () async => throw StateError('disk\nfull'));
+    expect(a1, isA<BuiltUnsent>());
+    final got1 = await result(app);
+    expect((got1.status, got1.reason), (ResultStatus.builtUnsent, 'The wallet stopped while sending: Bad state: disk full'));
+    final a2 = await z.payAndAnswer(r2, () async => (end: SendEnd.beforeSigning, txid: null, reason: 'no\u202Efunds\u0007'));
+    expect(a2, isA<NotBuilt>());
+    final got2 = await result(app);
+    expect((got2.status, got2.reason), (ResultStatus.notBuilt, 'no funds '));
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a swap deposit the result cannot carry is refused before anything is signed', () async {
+    const usdc = SwapPaymentSpec(
+        zat: 718453, asset: 'USDC', chain: 'base', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: '');
+    final z = session(Secrets());
+    final app = await paired(z);
+    final bad = [
+      const SwapDeposit(provider: 'near intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe'),
+      const SwapDeposit(provider: 'near-intents', depositAddress: ''),
+      SwapDeposit(provider: 'near-intents', depositAddress: 't1' * 65),
+      const SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe', depositMemo: 'é'),
+      SwapDeposit(provider: 'p' * 65, depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe'),
+      SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe', reference: 'r' * 129),
+    ];
+    final ids = [for (final _ in bad) await app.requestSwap(usdc)];
+    final good = await app.requestSwap(usdc);
+    await until(z, () => z.connector!.swapRequests.length == bad.length + 1);
+    for (final (i, d) in bad.indexed) {
+      var sent = false, released = false;
+      final a = await z.paySwapAndAnswer(ids[i], d, () async {
+        sent = true;
+        return (end: SendEnd.broadcast, txid: explorer, reason: '');
+      }, release: () async => released = true);
+      expect((sent, released), (false, true), reason: 'deposit $i');
+      expect(a, isA<NotBuilt>(), reason: 'deposit $i');
+      final ev = await app.nextEvent(tries: 200) as EventSwapPaymentResult;
+      expect(ev.result.status, ResultStatus.notBuilt, reason: 'deposit $i');
+    }
+    // The longest fields the result carries still pass.
+    final edge = SwapDeposit(provider: 'p' * 64, depositAddress: 'a' * 128, depositMemo: 'm' * 128, reference: 'r' * 128);
+    final ok = await z.paySwapAndAnswer(good, edge, () async => (end: SendEnd.broadcast, txid: explorer, reason: ''));
+    expect(ok, isA<Broadcast>());
+    final ev = await app.nextEvent(tries: 200) as EventSwapPaymentResult;
+    expect((ev.result.status, ev.result.depositAddress), (ResultStatus.broadcast, 'a' * 128));
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a notBuilt sent unrecorded reads notBuilt to a status query in this process', () async {
     final s = Secrets();
     final z = session(s);

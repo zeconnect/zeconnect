@@ -1,0 +1,696 @@
+// The screens over a real ZeconnectSession, the real core and the real
+// mailbox; the app side is played by TestApp through the same binding. The
+// wallet's own hooks are the Wallet below.
+//
+// Real I/O runs in tester.runAsync; what the wallet's session does in the
+// test zone runs on tester.pump, so every wait below alternates the two.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zeconnect_wallet/testing.dart';
+import 'package:zeconnect_wallet/zeconnect_wallet.dart';
+
+import 'session_test.dart' show Ledger, Secrets, explorer, hello;
+import 'support.dart';
+
+const port = int.fromEnvironment('ZECONNECT_SCREENS_TEST_PORT', defaultValue: 18799);
+const returnLink = 'https://app.example/zeconnect/return';
+const deposit = SwapDeposit(provider: 'provider-one', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
+const usdc = SwapPaymentSpec(
+    zat: 718453, asset: 'USDC', chain: 'base', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+
+/// A store whose deletes can be refused, as a locked one refuses them.
+class LockedSecrets extends Secrets {
+  bool failDelete = false;
+  @override
+  Future<void> delete(String key) async {
+    if (failDelete) throw StateError('store locked');
+    return super.delete(key);
+  }
+}
+
+int wallClock() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+/// The wallet's side: a proposal with a fixed fee, a send that records
+/// what it paid, and deliveries of §2.2 that record what they carried.
+class Wallet extends ZeconnectWalletUi {
+  String? account = 'acct-1';
+
+  /// Thrown from the prepare hooks when set.
+  Object? cannot;
+  SendResult sendResult = (end: SendEnd.broadcast, txid: explorer, reason: '');
+  DateTime? quoteExpiresAt;
+  final sends = <String>[];
+  int released = 0;
+  int prepared = 0;
+  final returns = <AppReturn>[];
+  bool Function(AppReturn r) deliver = (_) => true;
+
+  /// Hold the proposal, or the send, until completed.
+  Completer<void>? prepareGate;
+  Completer<void>? sendGate;
+
+  @override
+  String? get accountId => account;
+
+  @override
+  Future<PreparedPayment> preparePayment(IncomingRequest r, String account) async {
+    prepared++;
+    await prepareGate?.future;
+    if (cannot case final c?) throw c;
+    return PreparedPayment(
+      feeZat: 10000,
+      totalZat: 11000,
+      send: () async {
+        await sendGate?.future;
+        sends.add(r.requestIdHex);
+        return sendResult;
+      },
+      release: () async => released++,
+    );
+  }
+
+  @override
+  Future<PreparedSwap> prepareSwap(IncomingSwapRequest r, String account) async {
+    prepared++;
+    if (cannot case final c?) throw c;
+    return PreparedSwap(
+      deposit: deposit,
+      providerName: 'Provider One',
+      quotedReceive: '7.18 USDC, at least 7.10 USDC',
+      feeZat: 15000,
+      totalZat: 733453,
+      expiresAt: quoteExpiresAt,
+      send: () async {
+        sends.add(r.requestIdHex);
+        return sendResult;
+      },
+      release: () async => released++,
+    );
+  }
+
+  @override
+  Future<bool> returnToApp(AppReturn target) async {
+    returns.add(target);
+    return deliver(target);
+  }
+
+  @override
+  Future<String?> appLabel(String package) async => package == 'org.example.app' ? 'Example App' : null;
+}
+
+void main() {
+  late TestMailbox server;
+
+  setUpAll(() async {
+    loadHostLibrary();
+    server = await startMailbox(port);
+  });
+  tearDownAll(() => server.kill());
+
+  Future<void>? inflight;
+
+  /// Starts a poll of [z] in the test zone unless one is running.
+  void pollNow(ZeconnectSession z) {
+    final c = z.connector;
+    if (inflight != null || c == null) return;
+    inflight = c.poll().whenComplete(() => inflight = null);
+  }
+
+  /// Until [done]: [step] (the app's side) in real time, a poll of [z],
+  /// and a frame.
+  Future<void> drive(WidgetTester t, bool Function() done,
+      {Future<void> Function()? step, ZeconnectSession? poll, int tries = 400}) async {
+    for (var i = 0; i < tries && !done(); i++) {
+      if (step != null) await t.runAsync(step);
+      if (poll != null) pollNow(poll);
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.pump();
+    }
+    expect(done(), isTrue);
+    await t.pump();
+  }
+
+  /// The next event the app reads, or null when none arrives in [tries]
+  /// rounds.
+  Future<Event?> appEvent(WidgetTester t, TestApp app, {int tries = 400}) async {
+    Event? ev;
+    for (var i = 0; i < tries && ev == null; i++) {
+      ev = await t.runAsync<Event?>(() => app.nextEvent(tries: 1));
+      await t.pump();
+    }
+    return ev;
+  }
+
+  Widget host(ZeconnectSession z, Wallet ui, {HandedOverOffer? handoff, bool Function()? canSurface}) {
+    final nav = GlobalKey<NavigatorState>();
+    return MaterialApp(
+      navigatorKey: nav,
+      builder: (context, child) =>
+          ZeconnectRequestSurfacer(session: z, ui: ui, navigatorKey: nav, canSurface: canSurface, child: child!),
+      home: ZeconnectConnectScreen(session: z, ui: ui, handoff: handoff),
+    );
+  }
+
+  /// A session for one test, on a screen tall enough that every row of a
+  /// review is built.
+  ZeconnectSession newSession(WidgetTester t, [Secrets? s]) {
+    t.view.physicalSize = const Size(1000, 4000);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    HttpOverrides.global = null;
+    inflight = null;
+    return ZeconnectSession(hello: hello, secrets: s ?? Secrets(), ledger: Ledger());
+  }
+
+  /// Ends the test's session: the tree first, so no screen outlives it.
+  Future<void> end(WidgetTester t, ZeconnectSession z, TestApp app) async {
+    await t.pumpWidget(const SizedBox());
+    await drive(t, () => inflight == null);
+    z.dispose();
+    app.close();
+    // Requests still out end with the closed client; their timeouts with them.
+    for (var i = 0; i < 20; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.pump();
+    }
+  }
+
+  /// Pairs by pasting the app's code; stops at the code comparison.
+  Future<TestApp> toCode(WidgetTester t, ZeconnectSession z, Wallet ui, {bool Function()? canSurface}) async {
+    final app = TestApp(server.route, wallClock);
+    final offer = (await t.runAsync(() => app.offer()))!;
+    await t.pumpWidget(host(z, ui, canSurface: canSurface));
+    await drive(t, () => z.connector != null);
+    expect(find.byKey(ZeconnectKeys.offerField), findsOneWidget);
+    await t.enterText(find.byKey(ZeconnectKeys.offerField), offer);
+    await t.tap(find.byKey(ZeconnectKeys.pasteConnect));
+    var accepted = false;
+    await drive(t, () => z.connector!.phase == WalletPhase.confirming,
+        step: () async => accepted = accepted || await app.acceptMsg1(), poll: z);
+    await t.pump();
+    return app;
+  }
+
+  /// Pairs by code and confirms.
+  Future<TestApp> paired(WidgetTester t, ZeconnectSession z, Wallet ui, {bool Function()? canSurface}) async {
+    final app = await toCode(t, z, ui, canSurface: canSurface);
+    await t.tap(find.byKey(ZeconnectKeys.confirm));
+    await drive(t, () => z.connector!.phase == WalletPhase.paired);
+    expect(find.byKey(ZeconnectKeys.paired), findsOneWidget);
+    return app;
+  }
+
+  Future<Uint8List> request(WidgetTester t, TestApp app, List<PaymentSpec> payments) async =>
+      (await t.runAsync(() => app.request(payments)))!;
+
+  /// The text of the widget keyed [k], or of the one text inside it.
+  String textOf(WidgetTester t, Key k) {
+    final at = find.byKey(k);
+    final w = t.widget(at);
+    return switch (w) {
+      Text(:final data) => data!,
+      SelectableText(:final data) => data!,
+      _ => t.widget<Text>(find.descendant(of: at, matching: find.byType(Text))).data!,
+    };
+  }
+
+  group('Connect an app', () {
+    testWidgets('the code both sides show is compared, and confirming pairs with the account', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await toCode(t, z, ui);
+      expect(textOf(t, ZeconnectKeys.code), app.code);
+      expect(find.text('Test App shows this code:'), findsOneWidget);
+      await t.tap(find.byKey(ZeconnectKeys.confirm));
+      await drive(t, () => z.connector!.phase == WalletPhase.paired);
+      expect(textOf(t, ZeconnectKeys.paired), 'Connected to Test App');
+      expect(z.account, 'acct-1');
+      await end(t, z, app);
+    });
+
+    testWidgets('the codes differ: the pairing is dropped and the app is told to forget it', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await toCode(t, z, ui);
+      await t.tap(find.byKey(ZeconnectKeys.reject));
+      await drive(t, () => z.connector!.phase == WalletPhase.idle);
+      expect(await appEvent(t, app), isA<EventRevoked>());
+      expect(z.account, isNull);
+      expect(find.byKey(ZeconnectKeys.offerField), findsOneWidget);
+      await end(t, z, app);
+    });
+
+    testWidgets('with no open account, confirming is refused and the codes stay up', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..account = null;
+      final app = await toCode(t, z, ui);
+      await t.tap(find.byKey(ZeconnectKeys.confirm));
+      await t.pump();
+      expect(textOf(t, ZeconnectKeys.error), 'Open an account first.');
+      expect(z.connector!.phase, WalletPhase.confirming);
+      ui.account = 'acct-2';
+      await t.tap(find.byKey(ZeconnectKeys.confirm));
+      await drive(t, () => z.connector!.phase == WalletPhase.paired);
+      expect(z.account, 'acct-2');
+      await end(t, z, app);
+    });
+
+    testWidgets('a code that is not an offer says so', (t) async {
+      final z = newSession(t);
+      await t.pumpWidget(host(z, Wallet()));
+      await drive(t, () => z.connector != null);
+      await t.enterText(find.byKey(ZeconnectKeys.offerField), 'zeconnect1:AAAA');
+      await t.tap(find.byKey(ZeconnectKeys.pasteConnect));
+      await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.error), 'That is not an app connect code.');
+      expect(z.connector!.phase, WalletPhase.idle);
+      await t.pumpWidget(const SizedBox());
+      z.dispose();
+    });
+
+    testWidgets('a refused handoff is shown while nothing is paired', (t) async {
+      final z = newSession(t);
+      await t.pumpWidget(host(z, Wallet(), handoff: HandedOverOffer.fromIntent(42)));
+      await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.error), 'The connect code is not text.');
+      await t.pumpWidget(const SizedBox());
+      z.dispose();
+    });
+  });
+
+  testWidgets('a store that refuses Disconnect says so and leaves the screen usable', (t) async {
+    final s = LockedSecrets();
+    final z = newSession(t, s);
+    final ui = Wallet();
+    final app = await paired(t, z, ui);
+    s.failDelete = true;
+    await t.tap(find.byKey(ZeconnectKeys.disconnect));
+    await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+    expect(textOf(t, ZeconnectKeys.error), 'Bad state: store locked');
+    s.failDelete = false;
+    expect(find.byKey(ZeconnectKeys.offerField), findsOneWidget, reason: 'the session was revoked first');
+    expect(t.widget<OutlinedButton>(find.byKey(ZeconnectKeys.pasteConnect)).onPressed, isNotNull);
+    await end(t, z, app);
+  });
+
+  group('§2.2 approval without a code', () {
+    /// Hands the app's offer over from org.example.app and runs the turns
+    /// to the approval screen; returns the app.
+    Future<TestApp> toApproval(WidgetTester t, ZeconnectSession z, Wallet ui, {String? package = 'org.example.app'}) async {
+      final app = TestApp(server.route, wallClock,
+          hello: const AppHello(appName: 'Test App', maxZat: 2100000000000000, returnLink: returnLink));
+      final offer = (await t.runAsync(() => app.offer()))!;
+      await t.pumpWidget(host(z, ui, handoff: HandedOverOffer(offer, returnPackage: package)));
+      await drive(t, () => ui.returns.isNotEmpty);
+      final wake = ui.returns.single;
+      expect((wake.link, wake.text, wake.package), ('$returnLink#zeconnect1w', 'zeconnect1w', package));
+      var accepted = false;
+      await drive(t, () => accepted, step: () async => accepted = await app.acceptMsg1());
+      // The app woke the wallet: it comes to the front and reads message 2.
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await drive(t, () => z.connector!.phase == WalletPhase.confirming);
+      expect(z.connector!.handoff, isTrue);
+      expect(app.handoff, isTrue);
+      await t.pump();
+      return app;
+    }
+
+    testWidgets('Android: the launching app is named, the time left shown, and approving returns to it', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await toApproval(t, z, ui);
+      expect(find.byKey(ZeconnectKeys.code), findsNothing);
+      expect(textOf(t, ZeconnectKeys.openedFrom), startsWith('Opened from Example App.'));
+      expect(find.textContaining(RegExp(r'^Approve · [12]:\d\d$')), findsOneWidget);
+      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await drive(t, () => z.connector!.phase == WalletPhase.paired && ui.returns.length == 2);
+      final ret = ui.returns.last;
+      expect(ret.package, 'org.example.app');
+      expect(app.confirmReturnText(ret.text), isTrue);
+      expect(app.confirmReturnLink(ret.link), isTrue);
+      expect(z.account, 'acct-1');
+      await end(t, z, app);
+    });
+
+    testWidgets('iOS: the return link host is named as the app', (t) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await toApproval(t, z, ui, package: null);
+      expect(textOf(t, ZeconnectKeys.openedFrom), startsWith('Opened from app.example.'));
+      await end(t, z, app);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    testWidgets('a wake no app takes ends the pairing', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..deliver = (r) => r.text != 'zeconnect1w';
+      final app = TestApp(server.route, wallClock,
+          hello: const AppHello(appName: 'Test App', maxZat: 2100000000000000, returnLink: returnLink));
+      final offer = (await t.runAsync(() => app.offer()))!;
+      await t.pumpWidget(host(z, ui, handoff: HandedOverOffer(offer, returnPackage: 'org.example.app')));
+      await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.error), 'Could not reach the app to connect. Try again from the app.');
+      expect(z.connector!.phase, WalletPhase.idle);
+      await end(t, z, app);
+    });
+
+    testWidgets('a return no app takes disconnects the approved app', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..deliver = (r) => r.text == 'zeconnect1w';
+      final app = await toApproval(t, z, ui);
+      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.error), 'Could not return to the app, so Kit Wallet disconnected it.');
+      expect((z.connector!.phase, z.account), (WalletPhase.idle, null));
+      await end(t, z, app);
+    });
+  });
+
+  group('Review payment', () {
+    testWidgets('a request opens by itself with its payees, code and fee; approving pays and answers broadcast',
+        (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      final id = await request(t, app, [
+        const PaymentSpec(address: orchardUa2, amountZat: 1000, label: 'Ana'),
+        const PaymentSpec(address: sapling4, amountZat: 250000000, label: null),
+      ]);
+      await drive(t, () => find.byKey(ZeconnectKeys.review(hexOf(id))).evaluate().isNotEmpty, poll: z);
+      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.requestCode), (await t.runAsync(() async => app.requestCode(id)))!);
+      expect(textOf(t, ZeconnectKeys.payeeAmount(0)), '0.00001 ZEC');
+      expect(textOf(t, ZeconnectKeys.payeeLabel(0)), 'Ana');
+      expect(textOf(t, ZeconnectKeys.payeeAddress(0)), isNot(orchardUa2), reason: 'shortened');
+      expect(find.byKey(ZeconnectKeys.payeeLabel(1)), findsNothing);
+      expect(textOf(t, ZeconnectKeys.payeeAmount(1)), '2.5 ZEC');
+      await t.tap(find.byKey(ZeconnectKeys.fullAddress(0)));
+      await t.pump();
+      expect(textOf(t, ZeconnectKeys.payeeAddress(0)), orchardUa2);
+      expect(textOf(t, ZeconnectKeys.fee), '0.0001 ZEC');
+      expect(textOf(t, ZeconnectKeys.total), '0.00011 ZEC');
+
+      ui.sendGate = Completer<void>();
+      await t.ensureVisible(find.byKey(ZeconnectKeys.approve));
+      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await drive(t, () => z.connector!.requests.isEmpty || find.text('Sending…').evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.statusTitle), 'Sending…');
+      expect(find.byKey(ZeconnectKeys.done), findsNothing);
+      // Back is refused while sending.
+      await t.binding.handlePopRoute();
+      await t.pump();
+      expect(textOf(t, ZeconnectKeys.statusTitle), 'Sending…');
+      ui.sendGate!.complete();
+      final ev = await appEvent(t, app) as EventPaymentResult;
+      expect((ev.result.status, hexOf(ev.result.txid)), (ResultStatus.broadcast, explorer));
+      expect(ui.sends, [hexOf(id)]);
+      expect(ui.released, 0);
+      await drive(t, () => find.byKey(ZeconnectKeys.answer).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.statusTitle), 'Sent');
+      await t.tap(find.byKey(ZeconnectKeys.done));
+      await t.pumpAndSettle();
+      expect(find.byKey(ZeconnectKeys.paired), findsOneWidget);
+      await end(t, z, app);
+    });
+
+    testWidgets('while the wallet prepares, only Decline acts; declining releases and answers declined', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..prepareGate = Completer<void>();
+      final app = await paired(t, z, ui);
+      final id = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.review(hexOf(id))).evaluate().isNotEmpty, poll: z);
+      final working = t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Working out the fee…'));
+      expect(working.onPressed, isNull);
+      expect(find.byKey(ZeconnectKeys.fee), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(t.widget<OutlinedButton>(find.byKey(ZeconnectKeys.decline)).onPressed, isNotNull);
+      ui.prepareGate!.complete();
+      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty);
+      await t.ensureVisible(find.byKey(ZeconnectKeys.decline));
+      await t.tap(find.byKey(ZeconnectKeys.decline));
+      final ev = await appEvent(t, app) as EventPaymentResult;
+      expect((hexOf(ev.result.requestId), ev.result.status), (hexOf(id), ResultStatus.declined));
+      expect(ui.sends, isEmpty);
+      expect(ui.released, 1);
+      await drive(t, () => find.byKey(ZeconnectKeys.answer).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.statusTitle), 'Declined');
+      await end(t, z, app);
+    });
+
+    testWidgets('a wallet that cannot pay says why, and the app hears notBuilt with that reason', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..cannot = const CannotPay('Not enough funds\nin this account');
+      final app = await paired(t, z, ui);
+      await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.cannot).evaluate().isNotEmpty, poll: z);
+      expect(find.byKey(ZeconnectKeys.approve), findsNothing);
+      expect(textOf(t, ZeconnectKeys.cannot), 'Kit Wallet cannot pay this request: Not enough funds\nin this account');
+      await t.ensureVisible(find.byKey(ZeconnectKeys.notBuilt));
+      await t.tap(find.byKey(ZeconnectKeys.notBuilt));
+      final ev = await appEvent(t, app) as EventPaymentResult;
+      expect((ev.result.status, ev.result.reason), (ResultStatus.notBuilt, 'Not enough funds in this account'));
+      expect(ui.sends, isEmpty);
+
+      // Any other failure of the proposal is sent as its text.
+      ui.cannot = StateError('proposal failed');
+      await t.tap(find.byKey(ZeconnectKeys.done));
+      await t.pumpAndSettle();
+      await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1001, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.cannot).evaluate().isNotEmpty, poll: z);
+      await t.ensureVisible(find.byKey(ZeconnectKeys.notBuilt));
+      await t.tap(find.byKey(ZeconnectKeys.notBuilt));
+      final ev2 = await appEvent(t, app) as EventPaymentResult;
+      expect((ev2.result.status, ev2.result.reason), (ResultStatus.notBuilt, 'Bad state: proposal failed'));
+      await end(t, z, app);
+    });
+
+    testWidgets('leaving the review releases the proposal, answers nothing, and keeps the request listed',
+        (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      final id = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty, poll: z);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.byKey(ZeconnectKeys.review(hexOf(id))), findsNothing);
+      expect(ui.sends, isEmpty);
+      expect(ui.released, 1);
+      expect(z.connector!.requests.map((r) => r.requestIdHex), [hexOf(id)]);
+      expect(z.nextUnsurfaced, isNull, reason: 'not opened again by itself');
+      expect(await appEvent(t, app, tries: 30), isNull);
+
+      // It is reviewed again from the list.
+      await t.tap(find.byKey(ZeconnectKeys.request(hexOf(id))));
+      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty);
+      await t.ensureVisible(find.byKey(ZeconnectKeys.decline));
+      await t.tap(find.byKey(ZeconnectKeys.decline));
+      expect((await appEvent(t, app) as EventPaymentResult).result.status, ResultStatus.declined);
+      expect(ui.released, 2);
+      await end(t, z, app);
+    });
+
+    testWidgets('one review at a time: the next request opens when the first closes', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      final r1 = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      final r2 = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1001, label: null)]);
+      await drive(t, () => z.connector!.requests.length == 2, poll: z);
+      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty);
+      for (var i = 0; i < 20; i++) {
+        pollNow(z);
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await t.pump();
+      }
+      expect(find.byKey(ZeconnectKeys.review(hexOf(r1))), findsOneWidget);
+      expect(find.byKey(ZeconnectKeys.review(hexOf(r2))), findsNothing);
+      await t.ensureVisible(find.byKey(ZeconnectKeys.decline));
+      await t.tap(find.byKey(ZeconnectKeys.decline));
+      await drive(t, () => find.byKey(ZeconnectKeys.done).evaluate().isNotEmpty);
+      await t.tap(find.byKey(ZeconnectKeys.done));
+      await drive(t, () => find.byKey(ZeconnectKeys.review(hexOf(r2))).evaluate().isNotEmpty);
+      expect(find.byKey(ZeconnectKeys.review(hexOf(r1))), findsNothing);
+      await end(t, z, app);
+    });
+
+    testWidgets('a review left while the wallet prepares releases the proposal when it arrives', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..prepareGate = Completer<void>();
+      final app = await paired(t, z, ui);
+      final id = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.review(hexOf(id))).evaluate().isNotEmpty, poll: z);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(ui.released, 0);
+      ui.prepareGate!.complete();
+      await drive(t, () => ui.released == 1);
+      expect(ui.sends, isEmpty);
+      expect(z.connector!.requests.length, 1);
+      await end(t, z, app);
+    });
+
+    testWidgets('a request waits while the wallet says no review may open, and opens when it may', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      var may = true;
+      final app = await paired(t, z, ui, canSurface: () => may);
+      may = false;
+      final id = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => z.connector!.requests.isNotEmpty, poll: z);
+      for (var i = 0; i < 10; i++) {
+        pollNow(z);
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await t.pump();
+      }
+      expect(find.byKey(ZeconnectKeys.review(hexOf(id))), findsNothing);
+      may = true;
+      await drive(t, () => find.byKey(ZeconnectKeys.review(hexOf(id))).evaluate().isNotEmpty, poll: z);
+      await end(t, z, app);
+    });
+
+    testWidgets('coming to the front reads the mailbox, and the request the app sent opens', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      final id = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      for (var i = 0; i < 10; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await t.pump();
+      }
+      expect(z.connector!.requests, isEmpty, reason: 'no poll has run');
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await drive(t, () => find.byKey(ZeconnectKeys.review(hexOf(id))).evaluate().isNotEmpty);
+      await end(t, z, app);
+    });
+
+    testWidgets('a request the app ends under the review sends nothing and releases the proposal', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty, poll: z);
+      await t.runAsync(() => app.revoke());
+      await drive(t, () => find.byKey(ZeconnectKeys.requestGone).evaluate().isNotEmpty, poll: z);
+      expect(ui.sends, isEmpty);
+      expect(ui.released, 1);
+      await t.tap(find.byKey(ZeconnectKeys.done));
+      await t.pumpAndSettle();
+      expect(find.byKey(ZeconnectKeys.endedByApp), findsOneWidget);
+      await end(t, z, app);
+    });
+
+    testWidgets('an answer whose record cannot be written is not sent; the person can try again', (t) async {
+      final s = Secrets();
+      final z = newSession(t, s);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty, poll: z);
+      s.failWrite = (k) => k == const SessionKeys().records;
+      await t.ensureVisible(find.byKey(ZeconnectKeys.decline));
+      await t.tap(find.byKey(ZeconnectKeys.decline));
+      await drive(t, () => find.byKey(ZeconnectKeys.answerFailed).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.answerFailed), 'Bad state: store locked');
+      expect(await appEvent(t, app, tries: 20), isNull);
+      // The proposal is kept: Approve, still offered, pays a live proposal.
+      expect(ui.released, 0);
+      expect(t.widget<FilledButton>(find.byKey(ZeconnectKeys.approve)).onPressed, isNotNull);
+      s.failWrite = null;
+      await t.ensureVisible(find.byKey(ZeconnectKeys.decline));
+      await t.tap(find.byKey(ZeconnectKeys.decline));
+      expect((await appEvent(t, app) as EventPaymentResult).result.status, ResultStatus.declined);
+      expect(ui.released, 1);
+      await end(t, z, app);
+    });
+  });
+
+  group('Review swap payment', () {
+    Future<(TestApp, Uint8List)> swapReview(WidgetTester t, ZeconnectSession z, Wallet ui) async {
+      final app = await paired(t, z, ui);
+      final id = (await t.runAsync(() => app.requestSwap(usdc)))!;
+      await drive(t, () => find.byKey(ZeconnectKeys.swapReview(hexOf(id))).evaluate().isNotEmpty, poll: z);
+      await drive(t, () => !find.text('Getting a quote…').evaluate().isNotEmpty);
+      return (app, id);
+    }
+
+    testWidgets('shows what SWAP §2 rule 6 lists; approving pays the deposit and answers with it', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..quoteExpiresAt = DateTime.now().add(const Duration(minutes: 10));
+      final (app, id) = await swapReview(t, z, ui);
+      expect(textOf(t, ZeconnectKeys.requestCode), (await t.runAsync(() async => app.requestCode(id)))!);
+      expect(textOf(t, ZeconnectKeys.swapLabel), 'Ana');
+      expect(textOf(t, ZeconnectKeys.swapRecipient), usdc.recipient);
+      expect(textOf(t, ZeconnectKeys.swapAsset), 'USDC');
+      expect(textOf(t, ZeconnectKeys.swapChain), 'base');
+      expect(textOf(t, ZeconnectKeys.swapZat), '0.00718453 ZEC');
+      expect(textOf(t, ZeconnectKeys.swapProvider), 'Provider One');
+      expect(textOf(t, ZeconnectKeys.swapQuoted), '7.18 USDC, at least 7.10 USDC');
+      expect(textOf(t, ZeconnectKeys.swapDeposit), deposit.depositAddress);
+      expect(textOf(t, ZeconnectKeys.swapFee), '0.00015 ZEC');
+      expect(textOf(t, ZeconnectKeys.swapTotal), '0.00733453 ZEC');
+      expect(find.byKey(ZeconnectKeys.swapPublic), findsOneWidget);
+      await t.ensureVisible(find.byKey(ZeconnectKeys.swapApprove));
+      await t.tap(find.byKey(ZeconnectKeys.swapApprove));
+      final ev = await appEvent(t, app) as EventSwapPaymentResult;
+      expect((ev.result.status, ev.result.depositAddress, ev.result.provider),
+          (ResultStatus.broadcast, deposit.depositAddress, deposit.provider));
+      expect(ui.sends, [hexOf(id)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.swapAnswer).evaluate().isNotEmpty);
+      await end(t, z, app);
+    });
+
+    testWidgets('declining a swap releases the quote and answers declined, with no deposit', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final (app, _) = await swapReview(t, z, ui);
+      await t.ensureVisible(find.byKey(ZeconnectKeys.swapDecline));
+      await t.tap(find.byKey(ZeconnectKeys.swapDecline));
+      final ev = await appEvent(t, app) as EventSwapPaymentResult;
+      expect((ev.result.status, ev.result.depositAddress), (ResultStatus.declined, ''));
+      expect(ui.sends, isEmpty);
+      expect(ui.released, 1);
+      await end(t, z, app);
+    });
+
+    testWidgets('a quote expired when it arrives is not shown; the app hears notBuilt', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..quoteExpiresAt = DateTime.now().subtract(const Duration(seconds: 1));
+      final (app, _) = await swapReview(t, z, ui);
+      expect(find.byKey(ZeconnectKeys.swapApprove), findsNothing);
+      expect(find.byKey(ZeconnectKeys.swapDeposit), findsNothing);
+      expect(textOf(t, ZeconnectKeys.swapCannot), contains('The quote expired before it could be shown.'));
+      expect(ui.released, 1);
+      await t.ensureVisible(find.byKey(ZeconnectKeys.swapNotBuilt));
+      await t.tap(find.byKey(ZeconnectKeys.swapNotBuilt));
+      final ev = await appEvent(t, app) as EventSwapPaymentResult;
+      expect((ev.result.status, ev.result.reason), (ResultStatus.notBuilt, 'The quote expired before it could be shown.'));
+      expect(ui.sends, isEmpty);
+      await end(t, z, app);
+    });
+
+    testWidgets('a quote that expires while the review is open is not paid on approval', (t) async {
+      final z = newSession(t);
+      final ui = Wallet()..quoteExpiresAt = DateTime.now().add(const Duration(seconds: 3));
+      final (app, _) = await swapReview(t, z, ui);
+      expect(find.byKey(ZeconnectKeys.swapDeposit), findsOneWidget);
+      final by = ui.quoteExpiresAt!;
+      await t.runAsync(() => Future<void>.delayed(by.difference(DateTime.now()) + const Duration(milliseconds: 50)));
+      await t.ensureVisible(find.byKey(ZeconnectKeys.swapApprove));
+      await t.tap(find.byKey(ZeconnectKeys.swapApprove));
+      final ev = await appEvent(t, app) as EventSwapPaymentResult;
+      expect((ev.result.status, ev.result.reason, ev.result.depositAddress),
+          (ResultStatus.notBuilt, 'The quote expired before approval; ask again.', ''));
+      expect(ui.sends, isEmpty);
+      expect(ui.released, 1);
+      await end(t, z, app);
+    });
+  });
+}

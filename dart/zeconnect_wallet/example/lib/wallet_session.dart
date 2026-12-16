@@ -1,11 +1,41 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
 /// What the wallet already has: secure storage, its history, its send.
 abstract class MyWallet implements SecretStrings, WalletLedger {
   String get networkName; // 'main' or 'test'
-  String get accountId;
-  Future<SendResult> send(String zip321Uri);
+  String? get accountId;
+
+  /// One unsigned transaction paying exactly the ZIP 321 request; throws
+  /// CannotPay when the wallet cannot build that transaction.
+  Future<MyProposal> propose(String account, String zip321Uri);
+  Future<SendResult> send(MyProposal p);
+  Future<void> discard(MyProposal p);
+}
+
+abstract class MyProposal {
+  int get feeZat;
+  int get totalZat;
+}
+
+/// The screens' hooks into the wallet.
+class MyWalletUi extends ZeconnectWalletUi {
+  const MyWalletUi(this.wallet);
+  final MyWallet wallet;
+
+  @override
+  String? get accountId => wallet.accountId;
+
+  @override
+  Future<PreparedPayment> preparePayment(IncomingRequest request, String account) async {
+    final p = await wallet.propose(account, request.uri);
+    return PreparedPayment(
+      feeZat: p.feeZat,
+      totalZat: p.totalZat,
+      send: () => wallet.send(p),
+      release: () => wallet.discard(p),
+    );
+  }
 }
 
 ZeconnectSession startZeconnect(MyWallet wallet) {
@@ -21,7 +51,7 @@ ZeconnectSession startZeconnect(MyWallet wallet) {
           queries: true,
           maxPayments: 0,
           swaps: false,
-          handoffReturn: true,
+          handoffReturn: false,
         ),
     },
     secrets: wallet,
@@ -31,21 +61,30 @@ ZeconnectSession startZeconnect(MyWallet wallet) {
   return session;
 }
 
-/// Pairing: the person scanned or was handed a `zeconnect1:` offer.
-Future<void> pair(ZeconnectSession session, MyWallet wallet, String offer) async {
-  await session.pair(offer);
-  // The session notifies its listeners as the handshake runs. Once
-  // session.connector!.phase is WalletPhase.confirming, show
-  // session.connector!.confirmationCode; when the person says it matches
-  // the app's:
-  await session.confirm(wallet.accountId);
-}
+/// The wallet's app: each request the paired app sends opens its review.
+class MyApp extends StatelessWidget {
+  MyApp({super.key, required this.session, required this.wallet});
+  final ZeconnectSession session;
+  final MyWallet wallet;
+  final _navigator = GlobalKey<NavigatorState>();
 
-/// Each request: show it, then pay or decline.
-Future<void> review(ZeconnectSession session, MyWallet wallet, IncomingRequest r, bool approved) async {
-  if (!approved) {
-    await session.answer(r.requestId, const Declined());
-    return;
-  }
-  await session.payAndAnswer(r.requestId, () => wallet.send(r.uri));
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        navigatorKey: _navigator,
+        builder: (context, child) => ZeconnectRequestSurfacer(
+          session: session,
+          ui: MyWalletUi(wallet),
+          navigatorKey: _navigator,
+          child: child!,
+        ),
+        home: Builder(
+          builder: (context) => TextButton(
+            // Settings → Connect an app.
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => ZeconnectConnectScreen(session: session, ui: MyWalletUi(wallet)),
+            )),
+            child: const Text('Connect an app'),
+          ),
+        ),
+      );
 }

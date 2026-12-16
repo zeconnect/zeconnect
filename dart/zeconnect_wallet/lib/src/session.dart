@@ -455,6 +455,15 @@ class ZeconnectSession extends ChangeNotifier {
           : answerSwap(requestId, a, deposit: built ? deposit : null);
     }
 
+    // A deposit the result cannot carry would leave a signed deposit with no
+    // answer the core accepts: refused before anything is recorded or sent.
+    final unreportable = deposit == null ? null : swapDepositProblem(deposit);
+    if (unreportable != null) {
+      await release?.call();
+      final a = NotBuilt(unreportable);
+      await answerSwap(requestId, a);
+      return a;
+    }
     try {
       await records.put(requestId, RequestRecord(RecordState.signing, deposit: deposit));
     } on Object catch (e) {
