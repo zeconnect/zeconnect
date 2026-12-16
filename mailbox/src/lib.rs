@@ -63,10 +63,10 @@ pub const MAX_FRAMES: usize = u32::MAX as usize;
 
 /// The header of a store file sealed under `key`.
 fn header(key: &[u8; 32]) -> [u8; HEADER_LEN] {
-    let check: [u8; 16] = hkdf(b"", key, b"zeconnect/v1/store/check");
+    let check = hkdf::<16>(b"", key, b"zeconnect/v1/store/check");
     let mut h = [0u8; HEADER_LEN];
     h[..16].copy_from_slice(MAGIC);
-    h[16..].copy_from_slice(&check);
+    h[16..].copy_from_slice(&check[..]);
     h
 }
 
@@ -74,7 +74,7 @@ fn header(key: &[u8; 32]) -> [u8; HEADER_LEN] {
 /// so a nonce counter that starts again at zero never repeats a (key,
 /// nonce) pair.
 fn run_key(key: &[u8; 32], run: &[u8; 16]) -> Zeroizing<[u8; 32]> {
-    Zeroizing::new(hkdf(run, key, b"zeconnect/v1/store/slot"))
+    hkdf(run, key, b"zeconnect/v1/store/slot")
 }
 
 fn bad_data(msg: &str) -> io::Error {

@@ -33,7 +33,7 @@ fn sas_of(pk_a: &[u8], pk_e: &[u8], n_a: &[u8], n_w: &[u8]) -> [u8; 32] {
 }
 
 pub fn handshake_id(psk: &[u8; 32], i: u8) -> [u8; 16] {
-    let prk = Zeroizing::new(hkdf_extract(b"zeconnect/v1/mailbox", psk));
+    let prk = hkdf_extract(b"zeconnect/v1/mailbox", psk);
     hkdf_expand(&prk, &[b'h', b's', i])
 }
 
@@ -58,7 +58,7 @@ impl Transcript {
         self.h = sha256(&[&self.h, x]);
     }
     fn mix_key(&mut self, ikm: &[u8]) {
-        let out: Zeroizing<[u8; 64]> = Zeroizing::new(hkdf(&self.ck, ikm, b""));
+        let out: Zeroizing<[u8; 64]> = hkdf(&self.ck, ikm, b"");
         self.ck.copy_from_slice(&out[..32]);
         self.k.copy_from_slice(&out[32..]);
         self.n = 0;
@@ -75,10 +75,13 @@ impl Transcript {
         self.mix_hash(c);
         Ok(pt)
     }
-    /// (root, code key) (§4.4)
-    fn split(&self) -> ([u8; 32], [u8; 32]) {
-        let out: Zeroizing<[u8; 64]> = Zeroizing::new(hkdf(&self.ck, b"", b"zeconnect/v1/split"));
-        (out[..32].try_into().unwrap(), out[32..].try_into().unwrap())
+    /// (root, code key) (§4.4), each wiped when dropped.
+    fn split(&self) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
+        let out: Zeroizing<[u8; 64]> = hkdf(&self.ck, b"", b"zeconnect/v1/split");
+        let (mut root, mut code_key) = (Zeroizing::new([0u8; 32]), Zeroizing::new([0u8; 32]));
+        root.copy_from_slice(&out[..32]);
+        code_key.copy_from_slice(&out[32..]);
+        (root, code_key)
     }
 }
 
@@ -143,10 +146,11 @@ pub fn confirmation_code(sas: &[u8; 32]) -> String {
 
 #[cfg(feature = "fuzzing")]
 pub fn fuzz_msg0_key(psk: &[u8; 32]) -> [u8; 32] {
-    msg0_key(psk)
+    *msg0_key(psk)
 }
 
-pub(crate) fn msg0_key(psk: &[u8; 32]) -> [u8; 32] {
+/// The message 0 key, wiped when dropped.
+pub(crate) fn msg0_key(psk: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     hkdf(b"zeconnect/v1/msg0", psk, b"")
 }
 

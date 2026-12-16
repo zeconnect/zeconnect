@@ -1228,7 +1228,7 @@ fn as_v3_session(s: &Session) -> Session {
 fn request_code_bit_layout() {
     let key = [7u8; 32];
     let rid = [9u8; 16];
-    let out: [u8; 3] = crate::crypto::hkdf(&key, &rid, b"zeconnect/v1/request-code");
+    let out = crate::crypto::hkdf::<3>(&key, &rid, b"zeconnect/v1/request-code");
     let v = (u32::from(out[0]) << 16 | u32::from(out[1]) << 8 | u32::from(out[2])) >> 4;
     let want: String = [(v >> 15) & 31, (v >> 10) & 31, (v >> 5) & 31, v & 31]
         .iter()

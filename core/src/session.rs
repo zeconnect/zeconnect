@@ -68,12 +68,14 @@ impl Chain {
         info.extend_from_slice(&n.to_be_bytes());
         hkdf_expand(&self.mb, &info)
     }
-    /// Returns the key for message `self.n` and advances.
-    fn step(&mut self) -> [u8; 32] {
-        let out: Zeroizing<[u8; 64]> = Zeroizing::new(hkdf(&self.ck, b"", b"zeconnect/v1/msg"));
+    /// Returns the key for message `self.n`, wiped when dropped, and advances.
+    fn step(&mut self) -> Zeroizing<[u8; 32]> {
+        let out: Zeroizing<[u8; 64]> = hkdf(&self.ck, b"", b"zeconnect/v1/msg");
         self.ck.copy_from_slice(&out[..32]);
         self.n += 1;
-        out[32..].try_into().unwrap()
+        let mut mk = Zeroizing::new([0u8; 32]);
+        mk.copy_from_slice(&out[32..]);
+        mk
     }
 }
 
@@ -92,7 +94,7 @@ pub(crate) struct Epoch {
 
 impl Epoch {
     fn new(e: u32, root: &[u8; 32], role: Role) -> Self {
-        let out: Zeroizing<[u8; 128]> = Zeroizing::new(hkdf(root, b"", b"zeconnect/v1/epoch"));
+        let out: Zeroizing<[u8; 128]> = hkdf(root, b"", b"zeconnect/v1/epoch");
         let c = |i: usize| Chain {
             ck: out[i * 32..i * 32 + 32].try_into().unwrap(),
             mb: out[(i + 2) * 32..(i + 3) * 32].try_into().unwrap(),
@@ -123,7 +125,7 @@ impl Epoch {
     fn try_open(&self, id: &[u8; 16], frame: &[u8]) -> Option<(Epoch, Vec<u8>)> {
         let mut next = self.clone();
         if let Some(pos) = next.skipped.iter().position(|(i, _)| i == id) {
-            let (_, mk) = next.skipped.remove(pos);
+            let mk = Zeroizing::new(next.skipped.remove(pos).1);
             let pt = open_frame(&mk, id, frame).ok()?;
             return Some((next, pt));
         }
@@ -131,7 +133,7 @@ impl Epoch {
         for _ in 0..k {
             let skipped_id = next.recv.id(next.e, next.recv.n);
             let mk = next.recv.step();
-            next.skipped.push((skipped_id, mk));
+            next.skipped.push((skipped_id, *mk));
         }
         let mk = next.recv.step();
         let excess = next.skipped.len().saturating_sub(MAX_SKIP as usize);
@@ -171,7 +173,7 @@ fn open_frame(mk: &[u8; 32], id: &[u8; 16], frame: &[u8]) -> Result<Vec<u8>, Err
 /// HKDF(salt = code_key, ikm = request_id, info = "zeconnect/v1/request-code", 3),
 /// most significant first, as four 5-bit indexes into the alphabet.
 pub fn request_code(code_key: &[u8; 32], request_id: &[u8; 16]) -> String {
-    let out: [u8; 3] = hkdf(code_key, request_id, b"zeconnect/v1/request-code");
+    let out: Zeroizing<[u8; 3]> = hkdf(code_key, request_id, b"zeconnect/v1/request-code");
     let v = (u32::from(out[0]) << 16 | u32::from(out[1]) << 8 | u32::from(out[2])) >> 4;
     (0..4).map(|i| REQUEST_CODE_ALPHABET[((v >> (15 - 5 * i)) & 31) as usize] as char).collect()
 }
@@ -266,12 +268,11 @@ pub struct Session {
 impl Session {
     pub(crate) fn new(
         role: Role,
-        root: [u8; 32],
-        code_key: [u8; 32],
+        root: Zeroizing<[u8; 32]>,
+        code_key: Zeroizing<[u8; 32]>,
         wallet_hello: WalletHello,
         app_hello: AppHello,
     ) -> Self {
-        let root = Zeroizing::new(root);
         Session {
             role,
             cur: Epoch::new(0, &root, role),
@@ -285,7 +286,7 @@ impl Session {
             seen: Vec::new(),
             rekey_sk: None,
             rekey_offered: None,
-            code_key: Some(Zeroizing::new(code_key)),
+            code_key: Some(code_key),
             sent_in_epoch: 0,
             epoch_started: None,
             queries: Vec::new(),
@@ -680,7 +681,7 @@ impl Session {
     /// epoch keeps its receive chain, and its send chain only when
     /// `accepted` (this side sent the RekeyAccept and may send copies).
     fn advance_epoch(&mut self, ss: &[u8; 32], accepted: Option<SentAccept>) {
-        let root: Zeroizing<[u8; 32]> = Zeroizing::new(hkdf(&self.root[..], ss, b"zeconnect/v1/rekey"));
+        let root: Zeroizing<[u8; 32]> = hkdf(&self.root[..], ss, b"zeconnect/v1/rekey");
         let next = Epoch::new(self.cur.e + 1, &root, self.role);
         self.root.copy_from_slice(&root[..]);
         let mut old = std::mem::replace(&mut self.cur, next);

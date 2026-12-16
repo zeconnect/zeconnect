@@ -105,8 +105,8 @@ fn main() {
         "hkdf" => {
             let ikm = [5u8; 32];
             secret(&ikm);
-            let okm: [u8; 64] = crypto::hkdf(b"salt", &ikm, b"info");
-            public(&okm);
+            let okm = crypto::hkdf::<64>(b"salt", &ikm, b"info");
+            public(&*okm);
             black_box(okm[0]);
         }
         "control-branch" => {

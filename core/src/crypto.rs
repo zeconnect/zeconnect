@@ -35,16 +35,18 @@ pub fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     libcrux_sha2::sha256(&parts.concat())
 }
 
-pub fn hkdf<const L: usize>(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; L] {
-    let mut out = [0u8; L];
-    libcrux_hkdf::hkdf(libcrux_hkdf::Algorithm::Sha256, &mut out, salt, ikm, info)
+/// HKDF-SHA256 output, wiped when dropped.
+pub fn hkdf<const L: usize>(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; L]> {
+    let mut out = Zeroizing::new([0u8; L]);
+    libcrux_hkdf::hkdf(libcrux_hkdf::Algorithm::Sha256, &mut out[..], salt, ikm, info)
         .expect("HKDF-SHA256 with L <= 8160");
     out
 }
 
-pub fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
-    let mut prk = [0u8; 32];
-    libcrux_hkdf::extract(libcrux_hkdf::Algorithm::Sha256, &mut prk, salt, ikm)
+/// HKDF-Extract SHA-256: the pseudorandom key, wiped when dropped.
+pub fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut prk = Zeroizing::new([0u8; 32]);
+    libcrux_hkdf::extract(libcrux_hkdf::Algorithm::Sha256, &mut prk[..], salt, ikm)
         .expect("HKDF-Extract SHA-256");
     prk
 }
