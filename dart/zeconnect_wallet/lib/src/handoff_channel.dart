@@ -13,6 +13,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 
 import 'connector.dart' show Done, HandoffWake, Outcome, Refused, WalletPhase;
 import 'ffi/zeconnect_ffi.dart' show HandoffReturn;
@@ -54,12 +55,15 @@ final class WakeReceived extends HandoffEvent {
   const WakeReceived();
 }
 
-/// A handoff that carried no valid offer, or a wake or return that could
-/// not be delivered. [reason] is for the wallet's screen and names no part
-/// of the input.
+/// A handoff that carried no valid offer, or a wake that could not be
+/// delivered. [reason] is for the wallet's screen and names no part of the
+/// input.
 final class HandoffRefusal extends HandoffEvent {
-  const HandoffRefusal(this.reason);
+  const HandoffRefusal(this.reason, [this.cause]);
   final String reason;
+
+  /// [HandoffUndelivered] for a wake no app took; null for a refused offer.
+  final Object? cause;
 
   @override
   String toString() => 'HandoffRefusal($reason)';
@@ -255,22 +259,34 @@ class ZeconnectHandoff {
   }
 }
 
-/// Same-device handoff for one [ZeconnectSession]: a wake reads the
-/// mailbox, the wake of message 1 goes to the app at once, and [confirm]
-/// returns to the app. Offers and refusals arrive on [events] for the
-/// wallet's connect screen.
+/// Same-device handoff for one [ZeconnectSession]: a wake, or the wallet
+/// coming to the front, reads the mailbox; the wake of message 1 goes to
+/// the app at once; and [confirm] returns to the app. Offers and refusals
+/// arrive on [events] for the wallet's connect screen.
 class SessionHandoff {
   SessionHandoff(this.session, {ZeconnectHandoff? handoff})
       : handoff = handoff ?? ZeconnectHandoff.instance {
     session.addListener(_sendWake);
     _sub = this.handoff.events.listen(_onEvent);
+    _life = AppLifecycleListener(onResume: () => unawaited(_front()));
   }
 
   final ZeconnectSession session;
   final ZeconnectHandoff handoff;
   final _out = _Latest<HandoffEvent>();
   late final StreamSubscription<HandoffEvent> _sub;
+  late final AppLifecycleListener _life;
   bool _waking = false;
+  int _screens = 0;
+
+  /// Whether a connect screen is reading [events] now.
+  bool get screenOpen => _screens > 0;
+
+  /// A connect screen for this session is mounted, or was unmounted.
+  void screenOpened() => _screens++;
+  void screenClosed() {
+    if (_screens > 0) _screens--;
+  }
 
   /// [HandoffOffer]s, [HandoffRefusal]s, and a [WakeReceived] that moved
   /// a pairing in progress on (its screen shows the approval next). A wake
@@ -290,13 +306,21 @@ class SessionHandoff {
       if (phase == null || phase == WalletPhase.idle) _out.add(e);
       return;
     }
+    if (await _front()) _out.add(e);
+  }
+
+  /// The wallet is in front, by a wake or by the person: a pairing of §2.2
+  /// in progress reads its next frame (§2.2, Turns); a paired session reads
+  /// the mailbox ([ZeconnectSession.pollOnWake]). True for a pairing moved
+  /// on.
+  Future<bool> _front() async {
     final c = session.connector;
     if (c != null && c.phase == WalletPhase.handshaking) {
       await c.onForeground();
-      _out.add(e);
-      return;
+      return true;
     }
     await session.pollOnWake();
+    return false;
   }
 
   /// Starts pairing from a handed-over [offer]; with the launching package
@@ -342,7 +366,8 @@ class SessionHandoff {
       final wake = c.takeWake()!;
       if (!await handoff.deliverWake(wake, toPackage: session.returnPackage)) {
         await session.reject();
-        _out.add(HandoffRefusal(const HandoffUndelivered().reason));
+        const u = HandoffUndelivered();
+        _out.add(HandoffRefusal(u.reason, u));
       }
     } finally {
       _waking = false;
@@ -350,6 +375,7 @@ class SessionHandoff {
   }
 
   Future<void> dispose() async {
+    _life.dispose();
     session.removeListener(_sendWake);
     await _sub.cancel();
     await _out.close();

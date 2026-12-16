@@ -18,10 +18,11 @@ which request to show next, and a record of every answer so that a status
 query or a restart reads what was decided. The screens in
 [`lib/src/ui`](lib/src/ui) run over it: Connect an app
 (`ZeconnectConnectScreen`), Review payment and Review swap payment, opened
-by themselves by `ZeconnectRequestSurfacer`. The wallet supplies its hello,
-its secure storage, its history, and through `ZeconnectWalletUi` its
-account, its proposal and its send. This is the whole integration apart
-from same-device handoff
+by themselves by `ZeconnectRequestSurfacer`, which also opens Connect an
+app when another app on the phone hands over its offer. The wallet
+supplies its hello, its secure storage, its history, and through
+`ZeconnectWalletUi` its account, its proposal and its send. This is the
+whole integration, same-device handoff included, and no Kotlin or Swift
 ([`example/lib/wallet_session.dart`](example/lib/wallet_session.dart)):
 
 ```dart
@@ -78,7 +79,7 @@ ZeconnectSession startZeconnect(MyWallet wallet) {
           queries: true,
           maxPayments: 0,
           swaps: false,
-          handoffReturn: false,
+          handoffReturn: true,
         ),
     },
     secrets: wallet,
@@ -88,7 +89,14 @@ ZeconnectSession startZeconnect(MyWallet wallet) {
   return session;
 }
 
-/// The wallet's app: each request the paired app sends opens its review.
+/// iOS: your Universal Link prefix, as you publish it to apps, and each
+/// Universal Link your app receives. False when it is not a handoff link:
+/// route it as before. Android needs nothing.
+const myLinkPrefix = 'https://wallet.example/zeconnect/pair';
+bool onLink(String link) => ZeconnectHandoff.instance.receiveLink(link, linkPrefix: myLinkPrefix);
+
+/// The wallet's app: each request the paired app sends opens its review,
+/// and each offer an app on this phone hands over opens Connect an app.
 class MyApp extends StatelessWidget {
   MyApp({super.key, required this.session, required this.wallet});
   final ZeconnectSession session;
@@ -107,9 +115,7 @@ class MyApp extends StatelessWidget {
         home: Builder(
           builder: (context) => TextButton(
             // Settings → Connect an app.
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => ZeconnectConnectScreen(session: session, ui: MyWalletUi(wallet)),
-            )),
+            onPressed: () => ZeconnectRequestSurfacer.openConnect(context),
             child: const Text('Connect an app'),
           ),
         ),
@@ -119,11 +125,11 @@ class MyApp extends StatelessWidget {
 
 Call `session.pause()` when the wallet locks and `session.openForRequests()`
 when it unlocks, and return false from the surfacer's `canSurface` while
-locked. Coming to the front reads the mailbox: the surfacer does it while
-paired, and Connect an app during a pairing. A wake (§2.2) brings the
-wallet to the front; one that arrives while the wallet is already in front
-is read with `session.connector?.onForeground()`. The example's hello does
-not set `handoffReturn`: a wallet that sets it implements `returnToApp`.
+locked; an offer handed over meanwhile waits until it turns true. Open
+Connect an app from your own screens with
+`ZeconnectRequestSurfacer.openConnect(context)`. A wake from the app
+(§2.2), or the wallet coming to the front, reads the mailbox: the pairing
+in progress, or the paired app's requests.
 
 The screens draw only from the app's `Theme` (Material widgets, the
 `ColorScheme` and `TextTheme`) and bring no fonts, colours or assets.
@@ -141,7 +147,6 @@ What the hooks of `ZeconnectWalletUi` do:
 | `prepareSwap` | with `swaps` | Takes a quote sending exactly `zat` (SWAP §2 rule 5); returns the `SwapDeposit`, the quoted receipt, fee, total, the quote's expiry, `send` and `release`. |
 | `formatZat` | no | An amount for display; exact decimal ZEC by default. |
 | `scanOffer` | no | The wallet's scanner; without it only the field to paste a code into is shown. |
-| `returnToApp`, `appLabel` | with `handoffReturn` | Deliver a wake or a return of §2.2 (iOS: a Universal Link only; Android: the RETURN intent to the launching package), and name that package. |
 | `strings` | no | The screens' text. |
 
 What the screens decide, so the wallet does not:
@@ -170,47 +175,27 @@ built on, for a wallet that wants to drive it directly.
 An app on the same phone hands the wallet its offer instead of showing a
 QR code, and the two take turns until the person approves the app on the
 wallet, with no code to compare (CONNECT §2.1, §2.2). The package carries
-the platform side; the wallet writes no Kotlin, Swift or channel code
-([`example/lib/handoff.dart`](example/lib/handoff.dart)):
+the platform side, and the quick start above already uses it: the
+surfacer holds a [`SessionHandoff`](lib/src/handoff_channel.dart) for the
+session, and the wallet adds `handoffReturn: true` to its hello and, on
+iOS, passes its Universal Links to `onLink`.
 
-```dart
-import 'package:zeconnect_wallet/zeconnect_wallet.dart';
+What `SessionHandoff` does, so the wallet does not:
 
-/// Your Universal Link prefix, as you publish it to apps (iOS).
-const myLinkPrefix = 'https://wallet.example/zeconnect/pair';
+- An offer opens Connect an app, which pairs at once; with one open, that
+  screen takes it. A handoff refused before the core reads it is shown
+  only while nothing is paired or pairing.
+- The wake of message 1 goes to the app as soon as it is set; a wake from
+  the app, or the wallet coming to the front, reads the next frame.
+- The approval screen names the app it returns to: the launching
+  package's label on Android, the return link's host on iOS. Approving
+  returns to that app.
+- A wake that reaches no app drops the pairing; a return that reaches no
+  app removes the approved one. Both say so on Connect an app.
 
-/// Offers and wakes from apps on this phone, and the wakes and returns
-/// that go back to them, for [session]. Open your connect screen on each
-/// event.
-SessionHandoff startHandoff(ZeconnectSession session, void Function(HandoffEvent) openConnect) {
-  final handoff = SessionHandoff(session);
-  handoff.events.listen(openConnect);
-  return handoff;
-}
-
-/// iOS: each Universal Link your app receives. False when it is not a
-/// handoff link: route it as before.
-bool onLink(String link) => ZeconnectHandoff.instance.receiveLink(link, linkPrefix: myLinkPrefix);
-
-/// The connect screen, for a [HandoffOffer]: pair, then on the person's
-/// approval confirm, which returns to the app.
-Future<void> connect(SessionHandoff handoff, HandoffOffer offer, String account) async {
-  await handoff.pair(offer);
-  // Once session.connector!.phase is WalletPhase.confirming: when
-  // connector.handoff is set, show connector.app!.appName and
-  // await handoff.returnTarget() with Approve and Reject; otherwise show
-  // connector.confirmationCode. On Approve, or a matching code:
-  await handoff.confirm(account);
-}
-```
-
-[`SessionHandoff`](lib/src/handoff_channel.dart) passes offers and refused
-handoffs to `events`, the wake of message 1 to the app as soon as it is
-set, and a wake from the app to the session; `confirm` confirms the
-pairing and returns to the app. A refused handoff arrives only while
-nothing is paired or pairing; a wake or return that reaches no app drops
-the pairing (a `HandoffRefusal`, or `Refused` with `HandoffUndelivered`).
-Declare `handoffReturn: true` in your WalletHello.
+A wallet with its own screens uses `SessionHandoff` directly: its
+`events` carry offers and refusals, `pair` and `confirm` pair and return,
+and `returnTarget` names the app.
 
 Android: nothing to add. The package's manifest, merged into your app's,
 declares an exported activity for `zeconnect.action.PAIR` and a `<queries>`
@@ -459,8 +444,8 @@ Nothing is written to the store before `confirm()`.
 
 ### Same-device handoff
 
-With a `ZeconnectSession`, use `SessionHandoff` (see Same-device handoff
-above). Driving a connector directly, take offers and wakes from
+With a `ZeconnectSession`, use the screens or `SessionHandoff` (see
+Same-device handoff above). Driving a connector directly, take offers and wakes from
 `ZeconnectHandoff.instance.events` (or, for an intent or link your own
 code receives, these helpers, which refuse anything that is not exactly
 an offer text; `HandoffRefused.reason` is safe to show), then pair as

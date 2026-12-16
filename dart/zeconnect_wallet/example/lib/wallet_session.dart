@@ -51,7 +51,7 @@ ZeconnectSession startZeconnect(MyWallet wallet) {
           queries: true,
           maxPayments: 0,
           swaps: false,
-          handoffReturn: false,
+          handoffReturn: true,
         ),
     },
     secrets: wallet,
@@ -61,7 +61,14 @@ ZeconnectSession startZeconnect(MyWallet wallet) {
   return session;
 }
 
-/// The wallet's app: each request the paired app sends opens its review.
+/// iOS: your Universal Link prefix, as you publish it to apps, and each
+/// Universal Link your app receives. False when it is not a handoff link:
+/// route it as before. Android needs nothing.
+const myLinkPrefix = 'https://wallet.example/zeconnect/pair';
+bool onLink(String link) => ZeconnectHandoff.instance.receiveLink(link, linkPrefix: myLinkPrefix);
+
+/// The wallet's app: each request the paired app sends opens its review,
+/// and each offer an app on this phone hands over opens Connect an app.
 class MyApp extends StatelessWidget {
   MyApp({super.key, required this.session, required this.wallet});
   final ZeconnectSession session;
@@ -80,9 +87,7 @@ class MyApp extends StatelessWidget {
         home: Builder(
           builder: (context) => TextButton(
             // Settings → Connect an app.
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => ZeconnectConnectScreen(session: session, ui: MyWalletUi(wallet)),
-            )),
+            onPressed: () => ZeconnectRequestSurfacer.openConnect(context),
             child: const Text('Connect an app'),
           ),
         ),

@@ -9,7 +9,8 @@ import '../ffi/zeconnect_ffi.dart'
         ConnectErrorExceptionExpired,
         ConnectErrorExceptionMalformed,
         ConnectErrorExceptionWrongNetwork;
-import '../handoff.dart' show ConcurrentOffers, HandoffRefused;
+import '../handoff.dart' show ConcurrentOffers;
+import '../handoff_channel.dart' show HandoffRefusal, HandoffUndelivered;
 import '../mailbox.dart' show MailboxException;
 import '../session.dart' show SessionUnavailable, SessionUnavailableKind;
 
@@ -77,6 +78,13 @@ class ZeconnectStrings {
   String get otherNetwork => 'That app is on another network.';
   String get relayUnreachable => 'The relay could not be reached; retrying.';
 
+  /// A handed-over offer refused before the core read it, or a wake no
+  /// app took (the pairing was dropped).
+  String refusal(HandoffRefusal r) => switch (r.cause) {
+        HandoffUndelivered() => wakeUndelivered,
+        _ => r.reason,
+      };
+
   /// A refusal or failure, for the screen.
   String error(Object e, String wallet) => switch (e) {
         StateError(:final message) when message.contains('already active') => alreadyConnecting(wallet),
@@ -85,7 +93,7 @@ class ZeconnectStrings {
         ConnectErrorExceptionMalformed() => notAConnectCode,
         ConnectErrorExceptionWrongNetwork() => otherNetwork,
         MailboxException() => relayUnreachable,
-        HandoffRefused(:final reason) => reason,
+        HandoffUndelivered() => returnUndelivered(wallet),
         _ => '$e',
       };
 

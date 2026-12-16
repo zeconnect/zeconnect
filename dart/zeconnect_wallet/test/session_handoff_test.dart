@@ -193,6 +193,7 @@ void main() {
     expect(await h.pair(events.single as HandoffOffer), isA<Done<String>>());
     await until(() => events.length == 2);
     expect((events.last as HandoffRefusal).reason, const HandoffUndelivered().reason);
+    expect((events.last as HandoffRefusal).cause, isA<HandoffUndelivered>());
     expect(z.connector!.phase, WalletPhase.idle);
     await h.dispose();
     z.dispose();
@@ -234,6 +235,7 @@ void main() {
     await native('onPair', {'extra': 'not an offer', 'from': appPackage});
     await until(() => events.length == 1);
     expect(events.single, isA<HandoffRefusal>(), reason: 'nothing open: shown');
+    expect((events.single as HandoffRefusal).cause, isNull, reason: 'a refused offer, not an undelivered wake');
 
     await z.ensureOpen();
     await native('onPair', {'extra': 'not an offer', 'from': appPackage});

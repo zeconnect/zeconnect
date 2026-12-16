@@ -7,7 +7,6 @@ library;
 import 'package:flutter/widgets.dart';
 
 import '../connector.dart' show SwapDeposit;
-import '../handoff.dart';
 import '../session.dart' show SendResult, ZeconnectSession;
 import '../state.dart' show IncomingRequest, IncomingSwapRequest;
 import 'strings.dart';
@@ -95,56 +94,6 @@ final class PreparedSwap {
   final Future<void> Function()? release;
 }
 
-/// A wake or a return of §2.2 to deliver to the app on this phone.
-final class AppReturn {
-  const AppReturn({required this.link, required this.text, this.package});
-
-  /// iOS: open only as a Universal Link (`universalLinksOnly`).
-  final String link;
-
-  /// Android: the extra `zeconnect.extra.RETURN` of an explicit intent
-  /// with action `zeconnect.action.RETURN` to [package].
-  final String text;
-
-  /// Android: the package that handed the offer over.
-  final String? package;
-}
-
-/// An offer another app on this phone handed over (§2.1), or why it was
-/// refused before the core read it.
-final class HandedOverOffer {
-  const HandedOverOffer(String this.text, {this.returnPackage}) : refused = null;
-  const HandedOverOffer.refused(String this.refused)
-      : text = null,
-        returnPackage = null;
-
-  /// Android: the `zeconnect.extra.OFFER` extra of a `zeconnect.action.PAIR`
-  /// intent, and the package from `Activity.getLaunchedFromPackage()`,
-  /// null when it did not share its identity.
-  factory HandedOverOffer.fromIntent(Object? extra, {String? launchedFrom}) {
-    try {
-      return HandedOverOffer(offerFromIntentExtra(extra), returnPackage: launchedFrom);
-    } on HandoffRefused catch (e) {
-      return HandedOverOffer.refused(e.reason);
-    }
-  }
-
-  /// iOS and Android: a link `prefix#offer` to this wallet's link prefix.
-  factory HandedOverOffer.fromLink(String link, String prefix) {
-    try {
-      return HandedOverOffer(offerFromLink(link, prefix));
-    } on HandoffRefused catch (e) {
-      return HandedOverOffer.refused(e.reason);
-    }
-  }
-
-  final String? text;
-  final String? returnPackage;
-
-  /// Shown only while nothing is paired or pairing.
-  final String? refused;
-}
-
 /// Opens the wallet's own scanner and returns the text read, or null when
 /// the person closed it.
 typedef OfferScanner = Future<String?> Function(BuildContext context);
@@ -188,16 +137,6 @@ abstract class ZeconnectWalletUi {
 
   /// The wallet's scanner; null shows only the field to paste a code into.
   OfferScanner? get scanOffer => null;
-
-  /// Delivers a wake or a return of §2.2: iOS opens [AppReturn.link] only
-  /// as a Universal Link; Android sends [AppReturn.text] to
-  /// [AppReturn.package]. True when an app took it; false drops the
-  /// pairing. Needed only when the wallet's hello sets `handoffReturn`.
-  Future<bool> returnToApp(AppReturn target) async => false;
-
-  /// Android: the label of [package], shown as the app a pairing of §2.2
-  /// came from; null shows the package name.
-  Future<String?> appLabel(String package) async => null;
 }
 
 /// The wallet name the screens use: the hello's, or [fallback] while the

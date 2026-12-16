@@ -1,6 +1,6 @@
-// The README's code blocks under "Quick start" and "Same-device handoff"
-// are example/lib/wallet_session.dart and example/lib/handoff.dart, which
-// the analyzer and the example's builds compile: they must not drift apart.
+// The README's code block under "Quick start" is
+// example/lib/wallet_session.dart, which the analyzer and the example's
+// builds compile: they must not drift apart.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -18,9 +18,5 @@ void main() {
 
   test('the README quick start is example/lib/wallet_session.dart verbatim', () {
     expect(block(readme, '## Quick start'), File('example/lib/wallet_session.dart').readAsStringSync());
-  });
-
-  test('the README same-device handoff is example/lib/handoff.dart verbatim', () {
-    expect(block(readme, '## Same-device handoff'), File('example/lib/handoff.dart').readAsStringSync());
   });
 }

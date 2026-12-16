@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import '../connector.dart';
 import '../ffi/zeconnect_ffi.dart' show HandoffReturn;
 import '../records.dart' show requestTotalZat;
+import '../handoff_channel.dart';
 import '../session.dart';
 import 'keys.dart';
 import 'review.dart';
@@ -18,15 +19,17 @@ import 'strings.dart';
 import 'wallet_ui.dart';
 
 class ZeconnectConnectScreen extends StatefulWidget {
-  const ZeconnectConnectScreen({super.key, required this.session, required this.ui, this.handoff});
+  const ZeconnectConnectScreen({super.key, required this.handoff, required this.ui, this.event});
 
-  final ZeconnectSession session;
+  /// The session, and the same-device handoff that hands it offers, wakes
+  /// the app and returns to it (§2.1, §2.2).
+  final SessionHandoff handoff;
   final ZeconnectWalletUi ui;
 
-  /// An offer an app on this phone handed over (§2.1): pairing starts at
-  /// once, and the confirmation code, or the approval of §2.2, is the
-  /// person's consent.
-  final HandedOverOffer? handoff;
+  /// What opened the screen: a [HandoffOffer] pairs at once, and the
+  /// confirmation code, or the approval of §2.2, is the person's consent;
+  /// a [HandoffRefusal] is shown. Later ones arrive on [SessionHandoff.events].
+  final HandoffEvent? event;
 
   @override
   State<ZeconnectConnectScreen> createState() => _ConnectScreenState();
@@ -34,41 +37,39 @@ class ZeconnectConnectScreen extends StatefulWidget {
 
 class _ConnectScreenState extends State<ZeconnectConnectScreen> {
   final _offer = TextEditingController();
-  late final AppLifecycleListener _life;
+  late final StreamSubscription<HandoffEvent> _events;
   String? _error;
   bool _busy = false;
 
-  /// Android: the label of the app a pairing of §2.2 returns to.
-  String? _fromLabel;
+  /// The app a pairing of §2.2 returns to ([SessionHandoff.returnTarget]).
+  String? _target;
+  bool _targetAsked = false;
 
   /// Rebuilds each second while a pairing of §2.2 awaits approval, for the
   /// time left on Approve.
   Timer? _tick;
-  bool _waking = false;
 
-  ZeconnectSession get _session => widget.session;
+  SessionHandoff get _handoff => widget.handoff;
+  ZeconnectSession get _session => widget.handoff.session;
   ZeconnectStrings get _s => widget.ui.strings;
   String get _walletName => walletNameOf(_session, _s.thisWallet);
 
   @override
   void initState() {
     super.initState();
+    _handoff.screenOpened();
     _session.addListener(_onSession);
-    // Each side reads the mailbox for a pairing of §2.2 only while in front
-    // (§2.2, Turns): coming back to the front is the wallet's turn.
-    _life = AppLifecycleListener(onResume: () {
-      final c = _session.connector;
-      if (c != null && c.phase == WalletPhase.handshaking) unawaited(c.onForeground());
-    });
+    _events = _handoff.events.listen(_onEvent);
     unawaited(_open().then((_) {
-      if (widget.handoff != null) return _takeHandoff(widget.handoff!);
+      if (widget.event case final e?) return _onEvent(e);
     }));
   }
 
   @override
   void dispose() {
+    _handoff.screenClosed();
     _session.removeListener(_onSession);
-    _life.dispose();
+    unawaited(_events.cancel());
     _tick?.cancel();
     _offer.dispose();
     super.dispose();
@@ -84,7 +85,6 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
 
   void _onSession() {
     if (!mounted) return;
-    unawaited(_sendWake());
     final c = _session.connector;
     final approving = c != null && c.phase == WalletPhase.confirming && c.handoff;
     if (approving && _tick == null) {
@@ -94,98 +94,60 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
     } else if (!approving) {
       _tick?.cancel();
       _tick = null;
+      _target = null;
+      _targetAsked = false;
+    }
+    if (approving && !_targetAsked) {
+      _targetAsked = true;
+      unawaited(_handoff.returnTarget().then((t) {
+        if (mounted) setState(() => _target = t);
+      }));
     }
   }
 
-  /// §2.2 turns: once message 1 is stored the app is woken. A wake that
-  /// cannot be delivered ends the pairing: the app would never answer.
-  Future<void> _sendWake() async {
-    final c = _session.connector;
-    if (_waking || c == null || c.wake == null) return;
-    _waking = true;
-    try {
-      final wake = c.takeWake()!;
-      final sent = await _deliver(AppReturn(link: wake.link, text: wake.text, package: _session.returnPackage));
-      if (!sent) {
-        await _session.reject();
-        if (mounted) setState(() => _error = _s.wakeUndelivered);
-      }
-    } finally {
-      _waking = false;
-    }
-  }
-
-  Future<bool> _deliver(AppReturn r) async {
-    try {
-      return await widget.ui.returnToApp(r);
-    } on Object {
-      return false;
-    }
-  }
-
-  /// A handed-over offer pairs at once. A refused one is shown only while
-  /// nothing is paired or pairing: over a session it is no pairing attempt.
-  Future<void> _takeHandoff(HandedOverOffer h) async {
+  /// A handed-over offer pairs at once; a refusal, or a wake no app took,
+  /// is shown. [SessionHandoff] has already dropped what this screen must
+  /// not see.
+  Future<void> _onEvent(HandoffEvent e) async {
     if (!mounted) return;
-    if (h.refused case final why?) {
-      final phase = _session.connector?.phase;
-      if (phase == null || phase == WalletPhase.idle) setState(() => _error = why);
-      return;
+    switch (e) {
+      case HandoffOffer():
+        await _pair(() => _handoff.pair(e));
+      case HandoffRefusal():
+        setState(() => _error = _s.refusal(e));
+      case WakeReceived():
+        break;
     }
-    await _pair(h.text!, handedOver: true, from: h.returnPackage);
   }
 
-  /// [from]: the package that handed the offer over and shared its
-  /// identity; with it the app can be approved without a code (§2.2).
-  Future<void> _pair(String text, {bool handedOver = false, String? from}) async {
+  Future<void> _pair(Future<Outcome<String>> Function() pair) async {
     setState(() {
       _busy = true;
       _error = null;
-      _fromLabel = null;
     });
-    final o = await _session.pair(text, handedOver: handedOver, returnPackage: from);
-    String? label;
-    if (from != null) {
-      try {
-        label = await widget.ui.appLabel(from);
-      } on Object {
-        label = null;
-      }
-    }
+    final o = await pair();
     if (!mounted) return;
     setState(() {
       _busy = false;
-      _fromLabel = label ?? from;
       if (o case Refused(:final cause)) _error = _s.error(cause, _walletName);
     });
   }
 
+  /// The codes match, or the person approved the app; in a pairing of §2.2
+  /// [SessionHandoff.confirm] returns to it, and removes the pairing when
+  /// no app takes the return.
   Future<void> _confirm() async {
     final account = widget.ui.accountId;
     if (account == null) {
       setState(() => _error = _s.noAccount);
       return;
     }
-    final pkg = _session.returnPackage;
     setState(() => _busy = true);
-    final Outcome<HandoffReturn?> o;
+    Outcome<HandoffReturn?> o;
     try {
-      o = await _session.confirm(account);
+      o = await _handoff.confirm(account);
     } on Object catch (e) {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _error = _s.error(e, _walletName);
-        });
-      }
-      return;
-    }
-    if (o case Done(value: final ret?)) {
-      final returned = await _deliver(AppReturn(link: ret.link, text: ret.retText, package: pkg));
-      // The app never learns of an approval that does not reach it: the
-      // session is dropped.
-      if (!returned) await _session.disconnect();
-      if (mounted && !returned) setState(() => _error = _s.returnUndelivered(_walletName));
+      o = Refused(e);
     }
     if (!mounted) return;
     setState(() {
@@ -266,7 +228,7 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
                   ? null
                   : () async {
                       final text = await scan(context);
-                      if (text != null && mounted) await _pair(text);
+                      if (text != null && mounted) await _pair(() => _session.pair(text));
                     },
               icon: const Icon(Icons.qr_code_scanner),
               label: Text(s.scanCode),
@@ -283,7 +245,7 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
           const SizedBox(height: 12),
           OutlinedButton(
             key: ZeconnectKeys.pasteConnect,
-            onPressed: _busy ? null : () => _pair(_offer.text),
+            onPressed: _busy ? null : () => _pair(() => _session.pair(_offer.text)),
             child: Text(s.connect),
           ),
         ];
@@ -299,9 +261,7 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
       case WalletPhase.confirming when c.handoff:
         final left = c.approveSecondsLeft ?? 0;
         final clock = '${left ~/ 60}:${(left % 60).toString().padLeft(2, '0')}';
-        // iOS returns through the app's Universal Link: its host is the
-        // app. Android names the package that handed the offer over.
-        final source = _fromLabel ?? Uri.tryParse(c.app?.returnLink ?? '')?.host ?? s.anAppOnThisPhone;
+        final source = _target ?? s.anAppOnThisPhone;
         return [
           Text(s.approveAppQuestion(c.app?.appName ?? s.theApp, _walletName),
               textAlign: TextAlign.center, style: t.textTheme.titleLarge),
