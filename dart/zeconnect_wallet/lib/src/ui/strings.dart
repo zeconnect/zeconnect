@@ -82,6 +82,7 @@ class ZeconnectStrings {
   /// app took (the pairing was dropped).
   String refusal(HandoffRefusal r) => switch (r.cause) {
         HandoffUndelivered() => wakeUndelivered,
+        ConcurrentOffers() => concurrentOffers,
         _ => r.reason,
       };
 

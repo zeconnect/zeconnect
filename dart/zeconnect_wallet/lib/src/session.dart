@@ -384,16 +384,19 @@ class ZeconnectSession extends ChangeNotifier {
     final c = _connector;
     if (c == null) return Refused(unavailable ?? StateError('not open'));
     // Set before the handshake starts: the wake of §2.2 is announced while
-    // it runs, and is sent to this package.
+    // it runs, and is sent to this package. An offer the connector will
+    // refuse leaves the package of the pairing under way, whose wake may
+    // be announced meanwhile.
     final before = this.returnPackage;
-    this.returnPackage = handedOver ? returnPackage : null;
+    final target = handedOver ? returnPackage : null;
+    if (c.takesOffer) this.returnPackage = target;
     final o = await c.pairFromOfferText(
       offerText,
       handedOver: handedOver,
       canReturn: handedOver &&
           (defaultTargetPlatform == TargetPlatform.iOS || returnPackage != null),
     );
-    if (o is! Done) this.returnPackage = c.phase == WalletPhase.idle ? null : before;
+    this.returnPackage = o is Done ? target : (c.phase == WalletPhase.idle ? null : before);
     return o;
   }
 

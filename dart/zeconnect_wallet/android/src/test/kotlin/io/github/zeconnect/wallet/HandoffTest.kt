@@ -33,22 +33,75 @@ internal class HandoffTest {
         assertEquals("zeconnect1:AA", Handoff.offerExtra { "zeconnect1:AA" })
     }
 
+    private val offer = "zeconnect1:" + "A".repeat(170)
+    private val offer2 = "zeconnect1:" + "B".repeat(170)
+
     @Test
-    fun inbox_holds_the_newest_until_ready_then_delivers_at_once() {
+    fun offer_shape_follows_dart_check_offer_text() {
+        assertTrue(Handoff.isOffer(offer))
+        assertTrue(Handoff.isOffer("zeconnect1:" + "A".repeat(944)))
+        assertFalse(Handoff.isOffer("zeconnect1:" + "A".repeat(169)))
+        assertFalse(Handoff.isOffer("zeconnect1:" + "A".repeat(945)))
+        assertFalse(Handoff.isOffer("zeconnect1:" + "A".repeat(169) + "="))
+        assertFalse(Handoff.isOffer("zeconnect2:" + "A".repeat(170)))
+        assertFalse(Handoff.isOffer("zeconnect1:" + "A".repeat(173)), "a length base64url cannot have")
+        assertFalse(Handoff.isOffer("zeconnect1w"))
+        assertFalse(Handoff.isOffer(null))
+    }
+
+    @Test
+    fun inbox_holds_one_until_ready_then_delivers_at_once() {
         val inbox = PairInbox()
         val got = mutableListOf<Map<String, String?>>()
         val sink: (Map<String, String?>) -> Unit = { got.add(it) }
         inbox.put("first", "a.app")
-        inbox.put("second", null)
+        inbox.put(offer, null)
         assertTrue(got.isEmpty())
         inbox.attach(sink)
-        assertEquals(listOf(mapOf("extra" to "second", "from" to null)), got)
+        assertEquals(listOf(mapOf("extra" to offer, "from" to null)), got)
         inbox.detach(sink)
         inbox.attach(sink)
         assertEquals(1, got.size, "a held intent is delivered once")
         inbox.put("third", "b.app")
         assertEquals(mapOf("extra" to "third", "from" to "b.app"), got.last())
         assertEquals(2, got.size)
+    }
+
+    @Test
+    fun two_offers_before_ready_are_held_as_one_refusal_of_both() {
+        for (between in listOf(null, "zeconnect1w", "not an offer")) {
+            val inbox = PairInbox()
+            val got = mutableListOf<Map<String, String?>>()
+            inbox.put(offer, "a.app")
+            if (between != null) inbox.put(between, "c.app")
+            inbox.put(offer2, "b.app")
+            inbox.put(offer, "d.app")
+            inbox.attach { got.add(it) }
+            assertEquals(listOf(PairInbox.CONCURRENT), got, "between: $between")
+            assertEquals("true", got.single()["concurrent"])
+        }
+    }
+
+    @Test
+    fun a_held_offer_is_not_replaced_by_a_wake_or_a_non_offer() {
+        for (later in listOf("zeconnect1w", "not an offer", null)) {
+            val inbox = PairInbox()
+            val got = mutableListOf<Map<String, String?>>()
+            inbox.put(offer, "a.app")
+            inbox.put(later, "c.app")
+            inbox.attach { got.add(it) }
+            assertEquals(listOf<Map<String, String?>>(mapOf("extra" to offer, "from" to "a.app")), got, "later: $later")
+        }
+    }
+
+    @Test
+    fun offers_after_ready_go_to_dart_one_by_one() {
+        val inbox = PairInbox()
+        val got = mutableListOf<Map<String, String?>>()
+        inbox.attach { got.add(it) }
+        inbox.put(offer, "a.app")
+        inbox.put(offer2, "b.app")
+        assertEquals(listOf("a.app", "b.app"), got.map { it["from"] })
     }
 
     @Test

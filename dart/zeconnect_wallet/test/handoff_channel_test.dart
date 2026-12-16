@@ -109,13 +109,13 @@ void main() {
       expect(got, isEmpty);
     });
 
-    test('while nobody listens the newest event is held, once, for the next listener', () async {
+    test('while nobody listens one event is held, once, for the next listener', () async {
       final h = ZeconnectHandoff(channel: channel);
       final first = <HandoffEvent>[];
       final sub = h.events.listen(first.add);
       await settle();
       await sub.cancel();
-      await native('onPair', {'extra': offer, 'from': 'org.old.app'});
+      await native('onPair', {'extra': 42, 'from': 'org.old.app'});
       await native('onPair', {'extra': offer, 'from': 'org.new.app'});
       await settle();
       expect(first, isEmpty);
@@ -128,6 +128,64 @@ void main() {
       await settle();
       expect([for (final e in second) (e as HandoffOffer).launchedFrom], ['org.new.app']);
       expect(third, isEmpty, reason: 'a held event is delivered once');
+    });
+
+    test('two offers while nobody listens are held as one refusal of both (§2.2)', () async {
+      for (final between in <Object?>[null, 'zeconnect1w', 42]) {
+        final h = ZeconnectHandoff(channel: channel);
+        final sub = h.events.listen((_) {});
+        await settle();
+        await sub.cancel();
+        await native('onPair', {'extra': offer, 'from': 'org.one.app'});
+        if (between != null) await native('onPair', {'extra': between, 'from': 'org.other.app'});
+        await native('onPair', {'extra': offer, 'from': 'org.two.app'});
+        await native('onPair', {'extra': offer, 'from': 'org.three.app'});
+        final got = <HandoffEvent>[];
+        h.events.listen(got.add);
+        await settle();
+        expect(got, hasLength(1), reason: 'between: $between');
+        expect((got.single as HandoffRefusal).cause, isA<ConcurrentOffers>());
+        expect(identical(got.single, concurrentOffersRefusal), isTrue);
+      }
+    });
+
+    test('an offer held while nobody listens is not replaced by a wake or a refused handoff', () async {
+      for (final later in <Object?>['zeconnect1w', 42, null, 'zeconnect1:AA']) {
+        final h = ZeconnectHandoff(channel: channel);
+        final sub = h.events.listen((_) {});
+        await settle();
+        await sub.cancel();
+        await native('onPair', {'extra': offer, 'from': 'org.one.app'});
+        await native('onPair', {'extra': later, 'from': 'org.other.app'});
+        final got = <HandoffEvent>[];
+        h.events.listen(got.add);
+        await settle();
+        expect([for (final e in got) (e as HandoffOffer).launchedFrom], ['org.one.app'], reason: 'later: $later');
+      }
+    });
+
+    test('the Android side holding two offers hands over one refusal of both', () async {
+      final h = ZeconnectHandoff(channel: channel);
+      final got = <HandoffEvent>[];
+      h.events.listen(got.add);
+      await settle();
+      await native('onPair', {'extra': null, 'from': null, 'concurrent': 'true'});
+      await native('onPair', {'extra': offer, 'from': 'org.example.app', 'concurrent': null});
+      await settle();
+      expect(got, hasLength(2));
+      expect((got[0] as HandoffRefusal).cause, isA<ConcurrentOffers>());
+      expect((got[1] as HandoffOffer).launchedFrom, 'org.example.app');
+    });
+
+    test('offers to a listener arrive one by one; the connector refuses the second', () async {
+      final h = ZeconnectHandoff(channel: channel);
+      final got = <HandoffEvent>[];
+      h.events.listen(got.add);
+      await settle();
+      await native('onPair', {'extra': offer, 'from': 'org.one.app'});
+      await native('onPair', {'extra': offer, 'from': 'org.two.app'});
+      await settle();
+      expect([for (final e in got) (e as HandoffOffer).launchedFrom], ['org.one.app', 'org.two.app']);
     });
 
     test('the return and the wake go to the launching package as RETURN', () async {

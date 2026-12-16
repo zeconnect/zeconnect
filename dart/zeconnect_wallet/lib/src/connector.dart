@@ -536,6 +536,20 @@ class WalletConnector extends ChangeNotifier {
         return Done(scanned.appName);
       });
 
+  /// Whether [pairFromOfferText] would start a pairing now: no session, and
+  /// no pairing under way but one past its handshake deadline.
+  bool get takesOffer => phase == WalletPhase.idle || (phase == WalletPhase.handshaking && _clock() > _deadline);
+
+  /// Two offers of §2.1 arrived together before either was read (§2.2): a
+  /// handed-over pairing in progress is ended with them, as a second offer
+  /// ends it in [pairFromOfferText]. Nothing else changes.
+  Future<Outcome<void>> endHandedOverPairing() => _act(() async {
+        if (_handedOver && (phase == WalletPhase.handshaking || phase == WalletPhase.confirming)) {
+          await _dropForConcurrentOffer();
+        }
+        return const Done(null);
+      });
+
   /// Drops the pairing awaiting confirmation with Revoke, as [reject] does;
   /// a mailbox failure leaves the Revoke in the outbox.
   Future<void> _dropUnapproved() async {

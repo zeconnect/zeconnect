@@ -484,6 +484,87 @@ void main() {
       await end(t, z, app);
     });
 
+    for (final locked in [true, false]) {
+      testWidgets('two offers handed over ${locked ? 'while nothing may open' : 'one after the other'}: '
+          'neither pairs and the screen says why', (t) async {
+        final z = newSession(t);
+        final one = TestApp(server.route, wallClock,
+            hello: const AppHello(appName: 'First App', maxZat: 2100000000000000, returnLink: returnLink));
+        final two = TestApp(server.route, wallClock,
+            hello: const AppHello(appName: 'Second App', maxZat: 2100000000000000, returnLink: returnLink));
+        final o1 = (await t.runAsync(() => one.offer()))!;
+        final o2 = (await t.runAsync(() => two.offer()))!;
+        var may = !locked;
+        await t.pumpWidget(host(z, Wallet(), connect: false, canSurface: () => may));
+        await t.runAsync(() => intent(o1, 'org.example.one'));
+        if (!locked) await drive(t, () => z.connector?.phase == WalletPhase.handshaking);
+        await t.runAsync(() => intent(o2, 'org.example.two'));
+        may = true;
+        await t.pump(const Duration(seconds: 1));
+        await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+        expect(textOf(t, ZeconnectKeys.error),
+            'Two apps tried to connect at once, so neither was connected. Try again from the app.');
+        expect(z.connector!.phase, WalletPhase.idle);
+        expect(z.returnPackage, isNull);
+        expect(platform.sent.where((s) => s.$2['package'] == 'org.example.two'), isEmpty,
+            reason: 'the second app is never woken');
+        await t.pumpWidget(const SizedBox());
+        z.dispose();
+        one.close();
+        two.close();
+      });
+    }
+
+    testWidgets('two offers held while a handed-over pairing is in progress end that pairing too', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      var may = true;
+      final app = returningApp();
+      final offer = (await t.runAsync(() => app.offer()))!;
+      await t.pumpWidget(host(z, ui, connect: false, canSurface: () => may));
+      await t.runAsync(() => intent(offer, 'org.example.app'));
+      await drive(t, () => z.connector?.phase == WalletPhase.handshaking && platform.sent.isNotEmpty);
+      // The person leaves Connect an app and locks the wallet.
+      await t.tap(find.descendant(of: find.byType(ZeconnectConnectScreen), matching: find.byType(BackButton)));
+      await t.pumpAndSettle();
+      may = false;
+      final two = returningApp();
+      final three = returningApp();
+      await t.runAsync(() async => intent(await two.offer(), 'org.example.two'));
+      await t.runAsync(() async => intent(await three.offer(), 'org.example.three'));
+      for (var i = 0; i < 5; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await t.pump(const Duration(milliseconds: 200));
+      }
+      expect(find.byType(ZeconnectConnectScreen), findsNothing);
+      expect(z.connector!.phase, WalletPhase.handshaking);
+      may = true;
+      await t.pump(const Duration(seconds: 1));
+      await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.error),
+          'Two apps tried to connect at once, so neither was connected. Try again from the app.');
+      await drive(t, () => z.connector!.phase == WalletPhase.idle);
+      two.close();
+      three.close();
+      await end(t, z, app);
+    });
+
+    testWidgets('one offer handed over while nothing may open still pairs when it may', (t) async {
+      final z = newSession(t);
+      var may = false;
+      final app = returningApp();
+      final offer = (await t.runAsync(() => app.offer()))!;
+      await t.pumpWidget(host(z, Wallet(), connect: false, canSurface: () => may));
+      await t.runAsync(() => intent(offer, 'org.example.app'));
+      await t.runAsync(() => intent('zeconnect1w', 'org.example.app'));
+      await t.runAsync(() => intent(42, 'org.example.other'));
+      may = true;
+      await t.pump(const Duration(seconds: 1));
+      await drive(t, () => z.connector?.phase == WalletPhase.handshaking && platform.sent.isNotEmpty);
+      expect(find.byKey(ZeconnectKeys.error), findsNothing);
+      await end(t, z, app);
+    });
+
     testWidgets('a wake no app takes ends the pairing', (t) async {
       final z = newSession(t);
       platform.delivers = (c) => (c.arguments as Map)['text'] != 'zeconnect1w';

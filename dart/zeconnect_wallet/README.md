@@ -202,8 +202,9 @@ declares an exported activity for `zeconnect.action.PAIR` and a `<queries>`
 entry for `zeconnect.action.RETURN`. The activity hands only the
 `zeconnect.extra.OFFER` String to Dart, with the launching package when
 the app shared its identity (`Activity.getLaunchedFromPackage()`, Android
-14 and later), and brings your app's task to the front; it holds the
-newest intent in memory until `events` is first listened to. Without a
+14 and later), and brings your app's task to the front; it holds one
+intent in memory until `events` is first listened to, and two offers
+that arrive before then are refused together (§2.2). Without a
 launching package the pairing compares codes. Any installed app can start
 an exported activity, so the extra is untrusted input: it is checked
 with the offer-text rule of §2 before the core reads it, and again by the

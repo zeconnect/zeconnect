@@ -1475,6 +1475,40 @@ void main() {
       }
     });
 
+    test('takesOffer: idle, or a handshake past its deadline; not while one runs, awaits approval or is paired',
+        () async {
+      final w = await opened();
+      expect(w.takesOffer, isTrue);
+      final one = TestApp(server.route, () => now, hello: appHello);
+      final made = now;
+      expect(await w.pairFromOfferText(await one.offer(ttl: 60), handedOver: true, canReturn: true), isA<Done<String>>());
+      expect(w.phase, WalletPhase.handshaking);
+      expect(w.takesOffer, isFalse);
+      now = made + 60;
+      expect(w.takesOffer, isFalse, reason: 'the last second of the offer');
+      now = made + 61;
+      expect(w.takesOffer, isTrue);
+      final two = TestApp(server.route, () => now, hello: appHello);
+      expect(await w.pairFromOfferText(await two.offer(), handedOver: true, canReturn: true), isA<Done<String>>());
+      expect((w.phase, w.offerAppName), (WalletPhase.handshaking, 'Test App'));
+      expect(w.takesOffer, isFalse);
+      expect(await w.endHandedOverPairing(), isA<Done<void>>());
+      expect((w.phase, w.takesOffer), (WalletPhase.idle, true));
+      expect(await w.endHandedOverPairing(), isA<Done<void>>(), reason: 'nothing under way changes nothing');
+      // A pairing by a scanned code is no handed-over one: it stays.
+      final three = TestApp(server.route, () => now, hello: appHello);
+      expect(await w.pairFromOfferText(await three.offer()), isA<Done<String>>());
+      expect(await w.endHandedOverPairing(), isA<Done<void>>());
+      expect((w.phase, w.takesOffer), (WalletPhase.handshaking, false));
+      one.close();
+      two.close();
+      three.close();
+      final (p, app, _) = await paired();
+      expect(p.takesOffer, isFalse);
+      p.dispose();
+      app.close();
+    });
+
     test('canReturn without an offer handed over is refused', () async {
       final w = await opened();
       final app = TestApp(server.route, () => now, hello: appHello);

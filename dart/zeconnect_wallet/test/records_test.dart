@@ -1,6 +1,5 @@
 // The records and answers of lib/src/records.dart: pure functions, no
 // native library.
-import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';

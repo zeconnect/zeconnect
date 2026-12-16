@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import '../connector.dart';
 import '../ffi/zeconnect_ffi.dart' show HandoffReturn;
 import '../records.dart' show requestTotalZat;
+import '../handoff.dart' show ConcurrentOffers;
 import '../handoff_channel.dart';
 import '../session.dart';
 import 'keys.dart';
@@ -113,6 +114,9 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
     switch (e) {
       case HandoffOffer():
         await _pair(() => _handoff.pair(e));
+      case HandoffRefusal(cause: ConcurrentOffers()):
+        await _handoff.refuseConcurrentOffers();
+        if (mounted) setState(() => _error = _s.refusal(e));
       case HandoffRefusal():
         setState(() => _error = _s.refusal(e));
       case WakeReceived():

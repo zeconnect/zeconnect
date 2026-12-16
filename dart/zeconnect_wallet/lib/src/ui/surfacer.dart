@@ -69,7 +69,8 @@ class _SurfacerState extends State<ZeconnectRequestSurfacer> {
   late StreamSubscription<HandoffEvent> _events;
   bool _scheduled = false;
 
-  /// An offer or refusal waiting for [ZeconnectRequestSurfacer.canSurface].
+  /// An offer or refusal waiting for [ZeconnectRequestSurfacer.canSurface];
+  /// a second offer makes it [concurrentOffersRefusal] ([heldHandoff]).
   HandoffEvent? _held;
 
   /// Asks [ZeconnectRequestSurfacer.canSurface] again each second while
@@ -123,7 +124,8 @@ class _SurfacerState extends State<ZeconnectRequestSurfacer> {
   /// own events.
   void _onEvent(HandoffEvent e) {
     if (e is WakeReceived) return;
-    _held = e;
+    final h = _held;
+    _held = h == null ? e : heldHandoff(h, e);
     _surface();
   }
 

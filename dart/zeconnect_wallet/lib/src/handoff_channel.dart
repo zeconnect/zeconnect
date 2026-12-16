@@ -69,6 +69,27 @@ final class HandoffRefusal extends HandoffEvent {
   String toString() => 'HandoffRefusal($reason)';
 }
 
+/// Two offers of §2.1 arrived before the first was read: both are refused,
+/// with a handed-over pairing in progress (§2.2). Its cause is
+/// [ConcurrentOffers].
+const concurrentOffersRefusal = HandoffRefusal('Two apps tried to connect at once.', ConcurrentOffers());
+
+/// Whether [e] is [concurrentOffersRefusal] or another refusal for the same
+/// reason.
+bool _concurrent(HandoffEvent e) => e is HandoffRefusal && e.cause is ConcurrentOffers;
+
+/// What waits to be read once [next] arrives while [held] waits (CONNECT
+/// §2.2): a second offer while an offer waits makes both
+/// [concurrentOffersRefusal]; a wake or a refused handoff, neither of which
+/// is an offer, does not replace a waiting offer or that refusal; anything
+/// else is replaced by [next].
+HandoffEvent heldHandoff(HandoffEvent held, HandoffEvent next) {
+  final offerWaits = held is HandoffOffer || _concurrent(held);
+  if (!offerWaits) return next;
+  if (next is HandoffOffer || _concurrent(next)) return concurrentOffersRefusal;
+  return held;
+}
+
 /// The app a wake or return was meant for could not be reached: iOS opened
 /// no app for its return link, or on Android no activity of the launching
 /// package takes `zeconnect.action.RETURN`. The pairing is dropped (§2.2).
@@ -85,26 +106,28 @@ final _returnText = RegExp(r'^zeconnect1r:[A-Za-z0-9_-]{43}$');
 /// Whether [text] may be handed back to an app: a return text or the wake.
 bool _deliverable(String text) => text == wakeText || _returnText.hasMatch(text);
 
-/// A stream that holds its newest event while nobody listens and gives it
-/// to the next listener: an offer is a one-time pairing secret, so only
-/// one is ever held, in memory only.
-class _Latest<T> {
+/// A stream that holds one event while nobody listens and gives it to the
+/// next listener: an offer is a one-time pairing secret, so only one is
+/// ever held, in memory only. What is held is [heldHandoff] of the held
+/// event and the next.
+class _Latest {
   _Latest({void Function()? onFirstListen}) : _onFirstListen = onFirstListen {
-    _c = StreamController<T>.broadcast(onListen: _onListen);
+    _c = StreamController<HandoffEvent>.broadcast(onListen: _onListen);
   }
 
-  late final StreamController<T> _c;
+  late final StreamController<HandoffEvent> _c;
   final void Function()? _onFirstListen;
-  T? _held;
+  HandoffEvent? _held;
   bool _listened = false;
 
-  Stream<T> get stream => _c.stream;
+  Stream<HandoffEvent> get stream => _c.stream;
 
-  void add(T e) {
+  void add(HandoffEvent e) {
     if (_c.hasListener) {
       _c.add(e);
     } else {
-      _held = e;
+      final h = _held;
+      _held = h == null ? e : heldHandoff(h, e);
     }
   }
 
@@ -126,20 +149,21 @@ class ZeconnectHandoff {
   /// [channel] is for tests.
   ZeconnectHandoff({@visibleForTesting MethodChannel? channel})
       : _channel = channel ?? const MethodChannel(handoffChannelName) {
-    _events = _Latest<HandoffEvent>(onFirstListen: _ready);
+    _events = _Latest(onFirstListen: _ready);
   }
 
   static final ZeconnectHandoff instance = ZeconnectHandoff();
 
   final MethodChannel _channel;
-  late final _Latest<HandoffEvent> _events;
+  late final _Latest _events;
 
   static bool get _android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   static bool get _ios => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
   /// Every offer, wake and refusal, in order of arrival. The Android side
   /// holds an intent until this stream is first listened to; while nobody
-  /// listens, the newest event is held for the next listener.
+  /// listens, one event is held for the next listener ([heldHandoff]): two
+  /// offers before either is read are held as [concurrentOffersRefusal].
   Stream<HandoffEvent> get events => _events.stream;
 
   Future<void> _ready() async {
@@ -157,6 +181,11 @@ class ZeconnectHandoff {
       throw MissingPluginException('Unknown method ${call.method}');
     }
     final args = call.arguments;
+    // The Android side held two offers before this side was ready.
+    if (args is Map && args['concurrent'] == 'true') {
+      _events.add(concurrentOffersRefusal);
+      return null;
+    }
     final extra = args is Map ? args['extra'] : null;
     final from = args is Map ? args['from'] : null;
     receiveExtra(extra, launchedFrom: from is String && from.isNotEmpty ? from : null);
@@ -287,7 +316,7 @@ class SessionHandoff {
 
   final ZeconnectSession session;
   final ZeconnectHandoff handoff;
-  final _out = _Latest<HandoffEvent>();
+  final _out = _Latest();
   late final StreamSubscription<HandoffEvent> _sub;
   late final AppLifecycleListener _life;
   bool _waking = false;
@@ -306,12 +335,17 @@ class SessionHandoff {
   /// a pairing in progress on (its screen shows the approval next). A wake
   /// while paired reads the mailbox ([ZeconnectSession.pollOnWake]) and is
   /// not passed on. A handoff refused while a pairing is open or in
-  /// progress is no pairing attempt and is dropped. While nobody listens
-  /// the newest is held.
+  /// progress is no pairing attempt and is dropped;
+  /// [concurrentOffersRefusal] always passes. While nobody listens one is
+  /// held ([heldHandoff]).
   Stream<HandoffEvent> get events => _out.stream;
 
   Future<void> _onEvent(HandoffEvent e) async {
     if (e is HandoffOffer) {
+      _out.add(e);
+      return;
+    }
+    if (_concurrent(e)) {
       _out.add(e);
       return;
     }
@@ -335,6 +369,12 @@ class SessionHandoff {
     }
     await session.pollOnWake();
     return false;
+  }
+
+  /// Ends a handed-over pairing in progress, for [concurrentOffersRefusal]
+  /// (§2.2): the offers that arrived together are refused with it.
+  Future<void> refuseConcurrentOffers() async {
+    await session.connector?.endHandedOverPairing();
   }
 
   /// Starts pairing from a handed-over [offer]; with the launching package
