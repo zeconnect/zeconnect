@@ -807,3 +807,122 @@ fn a_page_can_reach_the_relay_and_the_key_configuration() {
     let r = agent.post(&relay).header("Origin", ORIGIN).send(&b""[..]).unwrap();
     assert_eq!(r.status().as_u16(), 400);
 }
+
+/// A gateway that never answers: it reads each connection until the relay
+/// closes it, and records the most connections open at once.
+fn silent_gateway() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::Read;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let seen = most.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let (open, most) = (open.clone(), most.clone());
+            std::thread::spawn(move || {
+                most.fetch_max(open.fetch_add(1, SeqCst) + 1, SeqCst);
+                let mut b = [0u8; 4096];
+                while matches!(s.read(&mut b), Ok(n) if n > 0) {}
+                open.fetch_sub(1, SeqCst);
+            });
+        }
+    });
+    (port, seen)
+}
+
+fn relay_to(gp: u16) -> (Kill, u16) {
+    let rp = free_port();
+    let relay = Kill(
+        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
+            .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_up(rp);
+    (relay, rp)
+}
+
+const OHTTP_POST: &[u8] = b"POST / HTTP/1.1\r\nHost: r\r\nContent-Type: message/ohttp-req\r\nContent-Length: 4\r\n\r\nabcd";
+
+/// The relay holds at most 64 gateway requests at once, also when the
+/// clients that sent them hang up before the gateway answers.
+#[test]
+fn gateway_requests_in_flight_stay_at_64_when_clients_hang_up() {
+    use std::io::Write;
+    use std::sync::atomic::Ordering::SeqCst;
+    let (gp, most) = silent_gateway();
+    let (_relay, rp) = relay_to(gp);
+    let mut held = Vec::new();
+    for _ in 0..64 {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", rp)).unwrap();
+        s.write_all(OHTTP_POST).unwrap();
+        held.push(s);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(most.load(SeqCst), 64, "the first 64 reach the gateway");
+    // 64 more send and hang up while the first 64 are held
+    for _ in 0..64 {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", rp)).unwrap();
+        s.write_all(OHTTP_POST).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        drop(s);
+    }
+    drop(held);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(most.load(SeqCst), 64, "more than 64 gateway requests at once");
+}
+
+/// The bound holds across the 120 s connection lifetime (http::LIMITS):
+/// a request in flight when its connection's lifetime ends keeps its slot
+/// until the gateway call ends (the relay's 20 s timeout). Each of 64
+/// connections sends five requests the silent gateway times out (502 at
+/// 20 s each, 1 s apart) and a sixth at about 105 s, which is in flight at
+/// 120 s; 64 new clients then send at 121 s. Runs for about 130 s:
+/// `cargo test --test relay -- --ignored`.
+#[test]
+#[ignore]
+fn gateway_requests_in_flight_stay_at_64_past_the_connection_lifetime() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering::SeqCst;
+    let (gp, most) = silent_gateway();
+    let (_relay, rp) = relay_to(gp);
+    let start = std::time::Instant::now();
+    let first: Vec<_> = (0..64)
+        .map(|_| {
+            std::thread::spawn(move || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", rp)).unwrap();
+                for _ in 0..5 {
+                    s.write_all(OHTTP_POST).unwrap();
+                    let mut head = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap() == 1 {
+                        head.push(b[0]);
+                    }
+                    assert!(head.starts_with(b"HTTP/1.1 502"), "{}", String::from_utf8_lossy(&head));
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                s.write_all(OHTTP_POST).unwrap();
+                s
+            })
+        })
+        .collect();
+    let first: Vec<_> = first.into_iter().map(|t| t.join().unwrap()).collect();
+    let sent = start.elapsed();
+    assert!(sent > Duration::from_secs(100) && sent < Duration::from_secs(115), "sixth requests sent at {sent:?}");
+    std::thread::sleep(Duration::from_secs(121).saturating_sub(start.elapsed()));
+    assert_eq!(most.load(SeqCst), 64, "the first 64 reach the gateway");
+    let mut second = Vec::new();
+    for _ in 0..64 {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", rp)).unwrap();
+        s.write_all(OHTTP_POST).unwrap();
+        second.push(s);
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(start.elapsed() < Duration::from_secs(125), "the first gateway calls may have ended");
+    assert_eq!(most.load(SeqCst), 64, "more than 64 gateway requests at once");
+    drop((first, second));
+}

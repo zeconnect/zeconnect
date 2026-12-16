@@ -21,8 +21,9 @@ use zeconnect::ohttp::ENC_REQUEST_LEN;
 use zeconnect_mailbox::HttpAnswer;
 use zeconnect_mailbox::http::{LIMITS, Req};
 
-/// Gateway requests in flight at once; each holds one blocking thread for
-/// at most the agent's 20 s timeout.
+/// Gateway requests in flight at once, whether or not their connections
+/// are still open; each holds one blocking thread and one permit for at
+/// most the agent's 20 s timeout.
 const UPSTREAM: usize = 64;
 
 fn main() {
@@ -87,12 +88,17 @@ fn main() {
             if !is_req {
                 return answer(415, "text/plain", Vec::new());
             }
-            let Ok(_slot) = upstream.acquire_owned().await else {
+            let Ok(slot) = upstream.acquire_owned().await else {
                 return answer(503, "text/plain", Vec::new());
             };
-            tokio::task::spawn_blocking(move || forward(&agent, &gateway, relay_key.as_deref(), r))
-                .await
-                .unwrap_or_else(|_| answer(502, "text/plain", Vec::new()))
+            // The permit lives in the blocking call, so a connection closed
+            // while the call runs (lifetime, hang-up) does not free it early.
+            tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                forward(&agent, &gateway, relay_key.as_deref(), r)
+            })
+            .await
+            .unwrap_or_else(|_| answer(502, "text/plain", Vec::new()))
         }
     });
     eprintln!("serve {listen}: {served:?}");
