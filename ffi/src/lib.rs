@@ -548,8 +548,9 @@ fn status_from_core(s: core::messages::ResultStatus) -> ResultStatus {
 /// deposit, paying `recipient` in `asset`. `asset` is a CAIP-19 asset type,
 /// whose CAIP-2 chain is where it is delivered, e.g.
 /// `eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913`;
-/// `recipient` is a CAIP-10 account_address on that chain. `label` is who
-/// is paid, or empty.
+/// `recipient` is a CAIP-10 account_address on that chain. In both, a byte
+/// outside `[-.a-zA-Z0-9]` is written `%` and two upper-case hex digits
+/// (`_` as `%5F`), and no other byte is. `label` is who is paid, or empty.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SwapPaymentSpec {
     pub zat: u64,

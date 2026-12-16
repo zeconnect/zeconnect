@@ -210,6 +210,8 @@ step_control "swap asset named by symbol alone" "s = find(0x16); s['asset'] = 'U
 step_control "swap asset with a token id" "s = find(0x16); s['asset'] = 'eip155:1/erc721:0x06012c8cf97bead5deae237070f9587f8e7a266d/771769'" "Swap(asset)"
 step_control "swap asset with a lower-case escape" "s = find(0x16); s['asset'] = 'sui:mainnet/coin:0x2%3a%3asui%3a%3aSUI'" "Swap(asset)"
 step_control "swap recipient with a colon" "s = find(0x16); s['recipient'] = 'eip155:1:0xf842d34a6ee667a6ada37791dcc030e6c0ec2eb2'" "Swap(recipient)"
+step_control "swap asset escaping a byte that stands unescaped" "s = find(0x16); s['asset'] = 'eip155:1/erc20:%41'" "Swap(asset)"
+step_control "swap recipient whose escapes are not UTF-8" "s = find(0x16); s['recipient'] = 'alice%FF.near'" "Swap(recipient)"
 step_control "broadcast swap result with no provider" "s = find(0x17, lambda s: s['status'] == 0); s['provider'] = ''" "Swap(provider)"
 step_control "request code one symbol off" "s = find(0x10); s['code'] = s['code'][:3] + ('A' if s['code'][3] != 'A' else 'B')" RequestCode
 step_control "request code of the next request id" "s = find(0x10); rid = bytes.fromhex(s['request_id']); s['request_id'] = (rid[:15] + bytes([rid[15] ^ 1])).hex()" RequestCode

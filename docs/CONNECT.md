@@ -117,7 +117,8 @@ a payment but cannot make one without the person's approval on the wallet.
   configuration directly shows its address once per pairing.
 - **Relay.** It sees each client's address, the time of each request and that
   the request is for this directory, but no mailbox id and no frame; every
-  request and answer has one size. The gateway's key configuration has no
+  request and answer has one size. A client in a web browser also names
+  its page's site in each request (`Origin`, §8). The gateway's key configuration has no
   forward secrecy: a leaked gateway key, together with the relay's records,
   links client addresses to mailbox ids. Frames stay sealed by the session.
 - **Offer channel.** Whoever sees the offer before the wallet uses it can pair
@@ -229,9 +230,7 @@ no userinfo, and no backslash, whitespace or control character. `relay`
 is moreover an origin: no path, query or fragment, not even a lone `/`, so
 `{relay}/m/…` (§3) and `{relay}/.well-known/ohttp-gateway` (§3.1) join one
 way. `ohttp_relay` is the full URL a request is POSTed to. A version
-other than 0x03 MUST be refused: a version-1 offer named no Oblivious HTTP
-route, and a version-2 pairing derived its confirmation code without the
-nonces of §4.
+other than 0x03 MUST be refused.
 
 The offer is shown as a QR code (cross device) or passed in a Universal Link
 / explicit intent (same device, §2.1) as the text `zeconnect1:` followed by
@@ -491,12 +490,12 @@ ids it has yet to delete with its saved state and retries them.
 
 **Retention.** A directory MUST drop a frame that is not deleted within a
 retention period R of its PUT; a GET does not extend it. R MUST be at
-least RESEND (14 days, §5.3), the reference directory's default
-(configurable with `--retention-secs`, which refuses less), since clients
-cannot learn R and resend an unanswered rekey offer only after RESEND. R bounds how long a party can be away and still
-receive every frame sent to it. Each side offers a rekey at most a day into
-an epoch (§5.3); a peer away for less than R still finds the RekeyOffer and
-every frame sent before it. An
+least RESEND (14 days, §5.3), since clients cannot learn R and resend an
+unanswered rekey offer only after RESEND. R bounds how long a party can be
+away and still receive every frame sent to it. A side that starts its
+rekeys as §5.3 recommends offers one at most a day into an epoch; a peer
+away for less than R still finds the RekeyOffer and every frame sent
+before it. An
 offer still outstanding after R is sent again (§5.3).
 Handshake frames are needed only until the offer expires (at most 300 s,
 §2), but the directory cannot tell them from session frames (§8) and holds
@@ -589,7 +588,7 @@ requests and answers against it.
 
 Messages 1 and 2 follow the PQNoise pattern `pqNK` [^pqnoise], the KEM form
 of Noise `NK`: W is the initiator, and A's per-pairing KEM key is the
-responder static key, known to W through `commit`. Three things differ from
+responder static key, known to W through `commit`. Four things differ from
 the published pattern. The psk is mixed into the chaining key at
 initialisation (`MixKey(psk)`, with the offer that carries it already in
 `h`), not by Noise's `psk0` modifier [^noise]. Message 0, which delivers
@@ -765,7 +764,7 @@ Each side SHOULD start a rekey after sending 20 messages in the epoch or 1
 day, whichever is first, and has at most one RekeyOffer outstanding. If
 both sides have one outstanding, W ignores A's offer and A accepts W's (the
 wallet wins the tie). A RekeyOffer or RekeyAccept that opens under the
-previous epoch's keys is ignored.
+previous epoch's keys is ignored, except as **Re-sent accept** provides.
 
 **Re-sent offer.** An offer is outstanding from when it is sent until its
 RekeyAccept arrives or the sender accepts the peer's offer. A side whose
@@ -1281,6 +1280,11 @@ The limits of what §1–§7 protect:
   to R (§3) when the DELETE never comes.
 - The relay sees each client's address, the time of each request and
   that it is for this directory; every request and answer has one size.
+  A browser sends an `Origin` header naming the page's site with every
+  cross-origin request: the relay sees the client address and the site
+  together, and a direct fetch of the key configuration shows both to
+  the directory once per pairing. The relay forwards none of the page's
+  headers to the gateway.
   The gateway's key configuration has no forward secrecy (RFC 9458
   §6.6 [^rfc9458]): a gateway key that leaks lets its holder, with the relay's
   records, link addresses to mailbox ids. Frames stay sealed by the
@@ -1464,7 +1468,10 @@ licensed under either the MIT or the Apache-2.0 license:
   bodies, Oblivious HTTP client and gateway).
 - `ffi/`: the task-level binding over `core` (uniffi), with its Dart
   binding in `dart/zeconnect_wallet`.
-- `mailbox/`: the directory and relay of §3 and §3.1.
+- `mailbox/`: the directory and relay of §3 and §3.1, which answer
+  browsers' cross-origin requests.
+- `web/`: the app side for web pages, the core compiled to WebAssembly
+  with a `fetch` mailbox client.
 - `diff/`: a second implementation in Python, from this document.
   `connect_ref.py` covers the offer, handshake, bodies and ZIP 321 [^zip-0321] grammar;
   `session_ref.py` covers the session state machine of §5; `ohttp_ref.py`

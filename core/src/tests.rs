@@ -2170,6 +2170,18 @@ fn swap_request_fields() {
         ("sui:mainnet/coin:0x2%3", false),
         ("sui:mainnet/coin:0x2%", false),
         ("sui:mainnet/coin:0x2%G0", false),
+        // one spelling: a byte that may stand unescaped is never escaped
+        ("eip155:1/erc20:%41", false),
+        ("eip155:1/erc20:0x%30", false),
+        ("eip155:1/erc20:a%2Db", false),
+        ("eip155:1/erc20:a%2Eb", false),
+        ("eip155:1/erc20:a%7Ab", false),
+        ("eip155:1/erc20:a%2Cb", true),
+        // the decoded bytes are UTF-8
+        ("eip155:1/erc20:caf%C3%A9", true),
+        ("eip155:1/erc20:caf%C3", false),
+        ("eip155:1/erc20:%FF", false),
+        ("eip155:1/erc20:%C0%AF", false),
     ] {
         let r = SwapPaymentRequest { asset: asset.into(), ..swap_req(1) };
         assert_eq!(ok(r).is_ok(), good, "asset {asset:?}");
@@ -2190,6 +2202,13 @@ fn swap_request_fields() {
         ("a%2Fb", true),
         ("a%2fb", false),
         ("0x f8", false),
+        // NEAR named accounts may hold `_`, written %5F
+        ("alice%5Fbob.near", true),
+        ("alice_bob.near", false),
+        ("alice%2Dbob.near", false),
+        ("alice-bob.near", true),
+        ("caf%C3%A9", true),
+        ("%80", false),
     ] {
         let r = SwapPaymentRequest { recipient: recipient.into(), ..swap_req(1) };
         assert_eq!(ok(r).is_ok(), good, "recipient {recipient:?}");

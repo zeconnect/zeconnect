@@ -91,7 +91,8 @@ Each goal names the sections that meet it.
   with the app naming only the amount of ZEC, the asset and the recipient
   (§2).
 - Assets and chains are named by the open Chain Agnostic standards, CAIP-2
-  and CAIP-19, never by a provider's names (§2 rule 3, §2.1).
+  and CAIP-19, and recipients by CAIP-10, never by a provider's names (§2
+  rule 3, §2.1).
 - The app takes no quote and sends no Zcash address; the wallet chooses the
   provider, holds the refund and shows the quote on its own approval screen
   (§2 rules 5 and 6).
@@ -144,8 +145,8 @@ SwapPaymentResult (0x17):  request_id      [16]
 
 Rules for the sender, re-checked by the receiver before it shows anything:
 
-1. **Gated.** A sends 0x16 only to a wallet whose WalletHello set `swaps`;
-   a wallet that did not set it MUST refuse one.
+1. **Gated.** A MUST send 0x16 only to a wallet whose WalletHello set
+   `swaps`; a wallet that did not set it MUST refuse one.
 2. **Amount.** `zat` is 1..=`max_zat` (CONNECT §6.1 AppHello). It is what leaves
    for the deposit, not counting the fee, and is the figure A records.
 3. **Asset by its chain-agnostic identifier.** `asset` is a CAIP-19
@@ -157,9 +158,15 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    179 bytes. `recipient` is a CAIP-10 [^caip-10] `account_address`, 1..=128
    characters from `[-.%a-zA-Z0-9]`. In both, `%` begins an escape of two
    upper-case hexadecimal digits, as CAIP-19 recommends, and appears nowhere
-   else. `asset_namespace` and `asset_reference` follow the CAIP-19 profile
-   of the chain's namespace in the Chain Agnostic namespaces registry
-   [^casa], or §2.1 for a namespace that has none. The wallet resolves
+   else. An escape stands for one byte of the identifier's UTF-8 form, a
+   byte outside `[-.a-zA-Z0-9]` (`_` is `%5F`, `:` is `%3A`), so each
+   identifier has one spelling; the decoded bytes are UTF-8. The wallet
+   decodes `asset_reference` and `recipient` before using them.
+   `asset_namespace` and `asset_reference` follow the CAIP-19 profile of
+   the chain's namespace in the Chain Agnostic namespaces registry
+   [^casa], or §2.1 for the namespaces it lists. An asset in any other
+   namespace without a CAIP-19 profile has no form in this version, and
+   the wallet MUST refuse it (status 2). The wallet resolves
    `asset` against its provider's assets, comparing every part exactly
    except an `eip155` asset reference, a hexadecimal address compared
    without ASCII case (its EIP-55 [^eip-55] case is a checksum), and MUST
@@ -169,16 +176,22 @@ Rules for the sender, re-checked by the receiver before it shows anything:
 4. **Label.** A non-empty `label` is held to CONNECT §6.2 rule 8: 1..=96 bytes and
    the same characters. It is A's claim; the wallet shows it beside the
    recipient, never in its place.
-5. **Exact input.** A wallet that accepts the request takes a quote that
-   sends exactly `zat` and delivers `asset` to `recipient`,
-   with any refund to an address of its own account. It pays the deposit
-   in one transaction whose outputs are the deposit (exactly `zat`, with
-   the memo the provider requires), change to its own account and the fee,
-   and nothing else. A wallet that cannot — no provider carries the asset,
-   the recipient is not an address on the asset's chain, the provider quotes
-   another amount — MUST refuse the whole request (status 2) and pays nothing
-   in its place.
-6. **Shown before approval.** The wallet's approval screen shows the
+5. **Exact input.** A wallet that accepts the request MUST take a quote
+   that sends exactly `zat` and delivers `asset` to `recipient`, with any
+   refund to an address of its own account, and MUST pay the deposit in
+   one transaction whose outputs are the deposit (exactly `zat`, with the
+   memo the provider requires), change to its own account and the fee,
+   and nothing else. It delivers to the whole `recipient`: an address form
+   that carries a memo, tag or other destination field (a CAIP-10 profile
+   may define one) is paid with that field, and an address that carries a
+   checksum (an EIP-55 mixed-case address among them) passes it. A wallet
+   that cannot — no provider carries the asset, the asset is on a Zcash
+   chain (ZEC is paid by a CONNECT §6.2 payment, to a shielded receiver),
+   the recipient is not an address on the asset's chain, its checksum
+   fails, a part of it cannot be delivered, the provider quotes another
+   amount — MUST refuse the whole request (status 2) and pays nothing in
+   its place.
+6. **Shown before approval.** The wallet's approval screen MUST show the
    recipient, the asset by the wallet's own name for it and its chain (never
    a name from A), label, `zat`, the provider, what the provider
    quotes the recipient receives, the deposit address, and that the
@@ -205,10 +218,12 @@ paid.
 
 ### 2.1 Namespaces without a CAIP-19 profile
 
-For a chain whose namespace has no CAIP-19 profile in the registry
-[^casa], `asset` takes the form below. Each is built only from the chain's
-own network identifier and its own token standard, as the `eip155` profile
-builds `erc20:` from ERC-20.
+For the chains below, whose namespaces have no CAIP-19 profile in the
+registry [^casa], `asset` takes the form shown. Each is built only from
+the chain's own network identifier and its own token standard, as the
+`eip155` profile builds `erc20:` from ERC-20. These forms hold for this
+version of the protocol, also after a profile for one of these
+namespaces is published.
 
 | Namespace | Chain id | Asset namespace and reference | USDC |
 |---|---|---|---|

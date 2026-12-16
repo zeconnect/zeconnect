@@ -514,14 +514,34 @@ _CAIP_REF = r"(?:[-.a-zA-Z0-9]|%[0-9A-F]{2}){1,128}"
 _CAIP19_ASSET_TYPE = re.compile(r"[-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}/[-a-z0-9]{3,8}:" + _CAIP_REF)
 _CAIP10_ADDRESS = re.compile(_CAIP_REF)
 
-def caip_reference_len_ok(ref):
-    # the {1,128} above counts an escape as one; CAIP counts characters
-    return 1 <= len(ref) <= 128
+def caip_reference_ok(ref):
+    # the {1,128} above counts an escape as one; CAIP counts characters.
+    # An escape stands for a byte outside [-.a-zA-Z0-9], so each identifier
+    # has one spelling, and the decoded bytes are UTF-8.
+    if not 1 <= len(ref) <= 128:
+        return False
+    out = bytearray()
+    i = 0
+    while i < len(ref):
+        if ref[i] == "%":
+            b = int(ref[i + 1:i + 3], 16)
+            if re.fullmatch(r"[-.a-zA-Z0-9]", chr(b)):
+                return False
+            out.append(b)
+            i += 3
+        else:
+            out += ref[i].encode("ascii")
+            i += 1
+    try:
+        out.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
 
 def swap_request_rules(zat, asset, recipient, label, max_zat):
     assert 1 <= zat <= max_zat and zat <= MAX_MONEY_ZAT, "Amount(swap zat)"
-    assert _CAIP19_ASSET_TYPE.fullmatch(asset) and caip_reference_len_ok(asset.split(":", 2)[2]), "Swap(asset)"
-    assert _CAIP10_ADDRESS.fullmatch(recipient) and caip_reference_len_ok(recipient), "Swap(recipient)"
+    assert _CAIP19_ASSET_TYPE.fullmatch(asset) and caip_reference_ok(asset.split(":", 2)[2]), "Swap(asset)"
+    assert _CAIP10_ADDRESS.fullmatch(recipient) and caip_reference_ok(recipient), "Swap(recipient)"
     if label != "":
         label_rules(label)
 

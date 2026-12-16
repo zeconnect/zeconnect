@@ -607,22 +607,40 @@ fn caip_chain_reference(s: &str) -> bool {
 
 /// A CAIP-19 asset reference or CAIP-10 account_address: 1..=128 of
 /// `[-.%a-zA-Z0-9]`, each `%` followed by two upper-case hexadecimal digits
-/// (SWAP §2 rule 3).
+/// that stand for a byte outside `[-.a-zA-Z0-9]`, and the decoded bytes
+/// UTF-8 (SWAP §2 rule 3).
 fn caip_reference(s: &str) -> bool {
     let b = s.as_bytes();
     if !(1..=128).contains(&b.len()) {
         return false;
     }
-    let hex = |c: u8| c.is_ascii_digit() || (b'A'..=b'F').contains(&c);
+    let plain = |c: u8| c == b'-' || c == b'.' || c.is_ascii_alphanumeric();
+    let hex = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    let mut decoded = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'%' if i + 2 < b.len() && hex(b[i + 1]) && hex(b[i + 2]) => i += 3,
-            c if c == b'-' || c == b'.' || c.is_ascii_alphanumeric() => i += 1,
+            b'%' if i + 2 < b.len() => {
+                let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) else { return false };
+                let byte = h << 4 | l;
+                if plain(byte) {
+                    return false;
+                }
+                decoded.push(byte);
+                i += 3;
+            }
+            c if plain(c) => {
+                decoded.push(c);
+                i += 1;
+            }
             _ => return false,
         }
     }
-    true
+    std::str::from_utf8(&decoded).is_ok()
 }
 
 /// A CAIP-19 asset type without an asset ID:
