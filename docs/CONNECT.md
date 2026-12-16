@@ -224,8 +224,9 @@ offer = 0x03                      version
 str   = u8 length || UTF-8 bytes  (length 1..=200; empty and invalid UTF-8 MUST be refused)
 ```
 
-URL rule, for `relay` and `ohttp_relay`: https only (development builds
-MAY also accept http), with a non-empty host, an optional port 1..=65535,
+URL rule, for `relay` and `ohttp_relay`: the scheme is `https://`, in
+lower case (development builds MAY also accept `http://`), with a non-empty
+host, an optional port of one to five digits in 1..=65535,
 no userinfo, and no backslash, whitespace or control character. `relay`
 is moreover an origin: no path, query or fragment, not even a lone `/`, so
 `{relay}/m/…` (§3) and `{relay}/.well-known/ohttp-gateway` (§3.1) join one
@@ -434,7 +435,10 @@ before the approval, as for the code of §4.4. W refuses an AppHello whose
 W MUST refuse every offer of §2.1 that arrives while another pairing of
 this section is in progress, from the arrival of its offer until the
 approval or the end of the pairing, and the one in progress with it, and
-says that two apps tried to connect at once. A wake is not an offer.
+says that two apps tried to connect at once. A wake is not an offer, and
+neither is the same offer text from the same launching package again before
+W has read the first: that is the one offer handed over twice, and W keeps
+one.
 
 What this section does not give W: an app that hands W its own offer and
 names A's `return_link` is approved under A's name. Its return then goes
