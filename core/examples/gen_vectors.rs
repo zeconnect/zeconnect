@@ -243,8 +243,14 @@ fn swap_steps(
     rw: &mut Rec,
     steps: &mut Vec<Value>,
 ) {
-    let assets = [("USDC", "base"), ("usdc", "ARB"), ("USDT", "eth"), (&"A".repeat(32)[..], &"c".repeat(32)[..])];
-    let (asset, chain) = assets[(i as usize / 4) % 4];
+    let longest = format!("{}:{}/{}:{}", "a".repeat(8), "R".repeat(32), "b".repeat(8), "x".repeat(128));
+    let assets = [
+        "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp/token:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "sui:mainnet/coin:0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7%3A%3Ausdc%3A%3AUSDC",
+        longest.as_str(),
+    ];
+    let asset = assets[(i as usize / 4) % 4];
     let recipients = ["0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2", "So11111111111111111111111111111111111111112"];
     let long_recipient = "r".repeat(128);
     let recipient = if (i / 8) % 2 == 1 { long_recipient.as_str() } else { recipients[i as usize % 2] };
@@ -256,7 +262,6 @@ fn swap_steps(
         request_id: [0; 16],
         zat,
         asset: asset.into(),
-        chain: chain.into(),
         recipient: recipient.into(),
         label: label.into(),
     };
@@ -266,7 +271,7 @@ fn swap_steps(
     assert_eq!(got, SwapPaymentRequest { request_id: rid, ..req.clone() });
     let body = got.encode(app_hello.max_zat).unwrap();
     steps.push(json!({
-        "from": "app", "type": 0x16, "request_id": rid_draw[0], "zat": zat, "asset": asset, "chain": chain,
+        "from": "app", "type": 0x16, "request_id": rid_draw[0], "zat": zat, "asset": asset,
         "recipient": recipient, "label": label, "body": h(&body), "id": h(&f.id), "frame": h(&f.frame),
     }));
     let txid = sha256(&[seed, b"deposit"]);
@@ -537,7 +542,7 @@ fn main() {
         let swap_labels: Vec<usize> = steps().filter(|s| s["type"] == 0x16).map(|s| s["label"].as_str().unwrap().len()).collect();
         assert!(swap_labels.contains(&0) && swap_labels.contains(&96), "swap labels empty and of 96 bytes");
         assert!(steps().any(|s| s["type"] == 0x16 && s["recipient"].as_str().unwrap().len() == 128), "a 128-byte recipient");
-        assert!(steps().any(|s| s["type"] == 0x16 && s["asset"].as_str().unwrap().len() == 32), "a 32-byte asset");
+        assert!(steps().any(|s| s["type"] == 0x16 && s["asset"].as_str().unwrap().len() == 179), "a 179-byte asset");
         assert!(steps().any(|s| s["type"] == 0x31 && s["copy"] == true), "a lost rekey accept sent again");
         let labels: Vec<&Value> = steps().filter(|s| s["type"] == 0x10).map(|s| &s["labels"][0]).collect();
         assert!(labels.iter().any(|l| l.is_null()) && labels.iter().any(|l| l.as_str().is_some_and(|l| l.len() == 96)));

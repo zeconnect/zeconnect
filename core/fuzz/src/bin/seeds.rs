@@ -60,8 +60,7 @@ fn main() {
     let swap = SwapPaymentRequest {
         request_id: rid,
         zat: 5_000_000,
-        asset: "USDC".into(),
-        chain: "base".into(),
+        asset: "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913".into(),
         recipient: "0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2".into(),
         label: "Ana".into(),
     };

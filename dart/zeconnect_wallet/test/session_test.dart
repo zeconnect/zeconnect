@@ -324,7 +324,7 @@ void main() {
 
   test('swap pay: the deposit is recorded and sent with a built answer; a refused record sends notBuilt', () async {
     const usdc = SwapPaymentSpec(
-        zat: 718453, asset: 'USDC', chain: 'base', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
     const deposit = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
     final s = Secrets();
     final z = session(s);
@@ -374,7 +374,7 @@ void main() {
 
   test('a swap deposit the result cannot carry is refused before anything is signed', () async {
     const usdc = SwapPaymentSpec(
-        zat: 718453, asset: 'USDC', chain: 'base', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: '');
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: '');
     final z = session(Secrets());
     final app = await paired(z);
     final bad = [

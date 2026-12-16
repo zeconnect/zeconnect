@@ -26,7 +26,7 @@ const channel = MethodChannel(handoffChannelName);
 TestDefaultBinaryMessenger get messenger => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 const deposit = SwapDeposit(provider: 'provider-one', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
 const usdc = SwapPaymentSpec(
-    zat: 718453, asset: 'USDC', chain: 'base', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+    zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
 
 /// A store whose deletes can be refused, as a locked one refuses them.
 class LockedSecrets extends Secrets {
@@ -84,6 +84,7 @@ class Wallet extends ZeconnectWalletUi {
     return PreparedSwap(
       deposit: deposit,
       providerName: 'Provider One',
+      assetName: 'USDC on Base',
       quotedReceive: '7.18 USDC, at least 7.10 USDC',
       feeZat: 15000,
       totalZat: 733453,
@@ -765,8 +766,8 @@ void main() {
       expect(textOf(t, ZeconnectKeys.requestCode), (await t.runAsync(() async => app.requestCode(id)))!);
       expect(textOf(t, ZeconnectKeys.swapLabel), 'Ana');
       expect(textOf(t, ZeconnectKeys.swapRecipient), usdc.recipient);
-      expect(textOf(t, ZeconnectKeys.swapAsset), 'USDC');
-      expect(textOf(t, ZeconnectKeys.swapChain), 'base');
+      expect(textOf(t, ZeconnectKeys.swapAsset), usdc.asset);
+      expect(textOf(t, ZeconnectKeys.swapAssetName), 'USDC on Base');
       expect(textOf(t, ZeconnectKeys.swapZat), '0.00718453 ZEC');
       expect(textOf(t, ZeconnectKeys.swapProvider), 'Provider One');
       expect(textOf(t, ZeconnectKeys.swapQuoted), '7.18 USDC, at least 7.10 USDC');

@@ -1976,8 +1976,7 @@ fn swap_req(zat: u64) -> SwapPaymentRequest {
     SwapPaymentRequest {
         request_id: [0; 16],
         zat,
-        asset: "USDC".into(),
-        chain: "base".into(),
+        asset: "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913".into(),
         recipient: "0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2".into(),
         label: "Ana".into(),
     }
@@ -2131,23 +2130,69 @@ fn swap_request_fields() {
     assert!(swap_req(MAX_MONEY_ZAT).check(MAX_MONEY_ZAT).is_ok());
     assert_eq!(swap_req(MAX_MONEY_ZAT + 1).check(MAX_MONEY_ZAT + 1).err(), amount);
     assert_eq!(swap_req(MAX_MONEY_ZAT + 1).check(u64::MAX).err(), amount);
+    // CAIP-19 asset types: every published and §2.1 form, each part at its
+    // bounds and one past, and what CAIP-19 does not allow
+    let longest = format!("{}:{}/{}:{}", "a".repeat(8), "R".repeat(32), "b".repeat(8), "x".repeat(128));
+    assert_eq!(longest.len(), crate::messages::MAX_SWAP_ASSET_LEN);
     for (asset, good) in [
+        ("eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", true),
+        ("eip155:1/erc20:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", true),
+        ("solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp/token:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", true),
+        ("stellar:pubnet/asset:USDC-GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", true),
+        ("near:mainnet/nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1", true),
+        ("sui:mainnet/coin:0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7%3A%3Ausdc%3A%3AUSDC", true),
+        ("aptos:1/aip21:0xbae207659db88bea0cbead6da0ed00aac12edcdda169e591cd41c94180b46f3b", true),
+        ("eip155:1/slip44:60", true),
+        (longest.as_str(), true),
+        (&format!("{}:{}/{}:{}", "a".repeat(9), "R".repeat(32), "b".repeat(8), "x".repeat(128)), false),
+        (&format!("{}:{}/{}:{}", "a".repeat(8), "R".repeat(33), "b".repeat(8), "x".repeat(128)), false),
+        (&format!("{}:{}/{}:{}", "a".repeat(8), "R".repeat(32), "b".repeat(9), "x".repeat(128)), false),
+        (&format!("{}:{}/{}:{}", "a".repeat(8), "R".repeat(32), "b".repeat(8), "x".repeat(129)), false),
+        ("ab:1/erc20:0x00", false),
+        ("eip155:1/ab:0x00", false),
+        ("eip155:/erc20:0x00", false),
+        ("eip155:1/erc20:", false),
         ("", false),
-        ("A".repeat(32).as_str(), true),
-        ("A".repeat(33).as_str(), false),
-        ("US DC", false),
-        ("USD\u{0106}", false),
-        ("USDC\n", false),
-        ("USDC.e", true),
+        ("USDC", false),
+        ("eip155:8453", false),
+        ("EIP155:1/erc20:0x00", false),
+        ("eip155:1/ERC20:0x00", false),
+        ("eip155:1/erc20:0x00/771769", false),
+        ("eip155:1/erc20:0x00:1", false),
+        ("eip155:1:2/erc20:0x00", false),
+        ("eip155:1/erc20:0x 00", false),
+        ("eip155:1/erc20:0x\u{0430}0", false),
+        ("eip155:1/erc20:0x00\n", false),
+        ("eip155:1_x/erc20:0x00", true),
+        ("eip155:1/erc20:0x_00", false),
+        ("sui:mainnet/coin:0x2%3a%3asui%3a%3aSUI", false),
+        ("sui:mainnet/coin:0x2%3A", true),
+        ("sui:mainnet/coin:0x2%3", false),
+        ("sui:mainnet/coin:0x2%", false),
+        ("sui:mainnet/coin:0x2%G0", false),
     ] {
         let r = SwapPaymentRequest { asset: asset.into(), ..swap_req(1) };
-        assert_eq!(ok(r.clone()).is_ok(), good, "asset {asset:?}");
-        let c = SwapPaymentRequest { chain: asset.into(), ..swap_req(1) };
-        assert_eq!(ok(c).is_ok(), good, "chain {asset:?}");
+        assert_eq!(ok(r).is_ok(), good, "asset {asset:?}");
     }
-    for (n, good) in [(0, false), (1, true), (128, true), (129, false)] {
-        let r = SwapPaymentRequest { recipient: "x".repeat(n), ..swap_req(1) };
-        assert_eq!(ok(r).is_ok(), good, "recipient of {n}");
+    // CAIP-10 account addresses on every listed chain, the bounds, and escapes
+    for (recipient, good) in [
+        ("0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2", true),
+        ("So11111111111111111111111111111111111111112", true),
+        ("GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", true),
+        ("alice.near", true),
+        ("x", true),
+        ("x".repeat(128).as_str(), true),
+        ("x".repeat(129).as_str(), false),
+        ("", false),
+        ("bc1q:x", false),
+        ("a/b", false),
+        ("a_b", false),
+        ("a%2Fb", true),
+        ("a%2fb", false),
+        ("0x f8", false),
+    ] {
+        let r = SwapPaymentRequest { recipient: recipient.into(), ..swap_req(1) };
+        assert_eq!(ok(r).is_ok(), good, "recipient {recipient:?}");
     }
     for (label, good) in [
         (String::new(), true),
@@ -2162,9 +2207,13 @@ fn swap_request_fields() {
     }
     // decode re-checks: bytes the encoder would refuse are refused on receipt
     let mut w = crate::codec::Writer::default();
-    w.bytes(&[1; 16]).u64(1).str16("US DC", 1, 32).unwrap().str16("base", 1, 32).unwrap();
+    w.bytes(&[1; 16]).u64(1).str16("USDC", 1, 179).unwrap();
     w.str16("0xabc", 1, 128).unwrap().str16("", 0, 96).unwrap();
     assert_eq!(SwapPaymentRequest::decode(&w.0, max).err(), Some(Error::Swap("asset")));
+    let mut w = crate::codec::Writer::default();
+    w.bytes(&[1; 16]).u64(1).str16("eip155:1/erc20:0x00", 1, 179).unwrap();
+    w.str16("0x a", 1, 128).unwrap().str16("", 0, 96).unwrap();
+    assert_eq!(SwapPaymentRequest::decode(&w.0, max).err(), Some(Error::Swap("recipient")));
     // trailing bytes
     let mut b = swap_req(1).encode(max).unwrap();
     assert!(SwapPaymentRequest::decode(&b, max).is_ok());

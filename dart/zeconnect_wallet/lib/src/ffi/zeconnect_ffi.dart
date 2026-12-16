@@ -1468,20 +1468,21 @@ class SwapPaymentResult {
 }
 
 /// A payment made by a swap (SWAP §2): exactly `zat` sent to the provider's
-/// deposit, paying `recipient` in `asset` on `chain`. `label` is who is
-/// paid, or empty.
+/// deposit, paying `recipient` in `asset`. `asset` is a CAIP-19 asset type,
+/// whose CAIP-2 chain is where it is delivered, e.g.
+/// `eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913`;
+/// `recipient` is a CAIP-10 account_address on that chain. `label` is who
+/// is paid, or empty.
 class SwapPaymentSpec {
   const SwapPaymentSpec({
     required this.zat,
     required this.asset,
-    required this.chain,
     required this.recipient,
     required this.label,
   });
 
   final int zat;
   final String asset;
-  final String chain;
   final String recipient;
   final String label;
 
@@ -1489,7 +1490,6 @@ class SwapPaymentSpec {
     return {
       'zat': this.zat,
       'asset': this.asset,
-      'chain': this.chain,
       'recipient': this.recipient,
       'label': this.label,
     };
@@ -1499,7 +1499,6 @@ class SwapPaymentSpec {
     return SwapPaymentSpec(
       zat: (json['zat'] as num).toInt(),
       asset: json['asset'] as String,
-      chain: json['chain'] as String,
       recipient: json['recipient'] as String,
       label: json['label'] as String,
     );
@@ -1508,14 +1507,12 @@ class SwapPaymentSpec {
   SwapPaymentSpec copyWith({
     int? zat,
     String? asset,
-    String? chain,
     String? recipient,
     String? label,
   }) {
     return SwapPaymentSpec(
       zat: zat ?? this.zat,
       asset: asset ?? this.asset,
-      chain: chain ?? this.chain,
       recipient: recipient ?? this.recipient,
       label: label ?? this.label,
     );
@@ -1523,16 +1520,16 @@ class SwapPaymentSpec {
 
   @override
   String toString() {
-    return 'SwapPaymentSpec(zat: $zat, asset: $asset, chain: $chain, recipient: $recipient, label: $label)';
+    return 'SwapPaymentSpec(zat: $zat, asset: $asset, recipient: $recipient, label: $label)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is SwapPaymentSpec && zat == other.zat && asset == other.asset && chain == other.chain && recipient == other.recipient && label == other.label;
+      other is SwapPaymentSpec && zat == other.zat && asset == other.asset && recipient == other.recipient && label == other.label;
 
   @override
-  int get hashCode => Object.hash(zat, asset, chain, recipient, label);
+  int get hashCode => Object.hash(zat, asset, recipient, label);
 }
 
 /// Transaction ids for `query_tx_status`, 32 bytes each, explorer byte order.
@@ -4414,7 +4411,6 @@ SwapPaymentResult _uniffiDecodeSwapPaymentResult(Uint8List bytes) {
 void _uniffiWriteSwapPaymentSpec(SwapPaymentSpec value, _UniFfiBinaryWriter writer) {
   writer.writeU64(value.zat);
   writer.writeString(value.asset);
-  writer.writeString(value.chain);
   writer.writeString(value.recipient);
   writer.writeString(value.label);
 }
@@ -4429,7 +4425,6 @@ SwapPaymentSpec _uniffiReadSwapPaymentSpec(_UniFfiBinaryReader reader) {
   return SwapPaymentSpec(
     zat: reader.readU64(),
     asset: reader.readString(),
-    chain: reader.readString(),
     recipient: reader.readString(),
     label: reader.readString(),
   );

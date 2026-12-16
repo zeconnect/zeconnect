@@ -117,8 +117,9 @@ class IncomingSwapRequest {
 
   final Uint8List requestId;
 
-  /// Send exactly `zat` to a swap that pays `recipient` in `asset` on
-  /// `chain`. `label` is the app's name for the recipient, unverified.
+  /// Send exactly `zat` to a swap that pays `recipient` in `asset`, a
+  /// CAIP-19 asset type naming its chain. `label` is the app's name for the
+  /// recipient, unverified.
   final SwapPaymentSpec payment;
 
   String get requestIdHex => hexOf(requestId);
@@ -127,7 +128,6 @@ class IncomingSwapRequest {
         'id': base64Encode(requestId),
         'zat': payment.zat,
         'asset': payment.asset,
-        'chain': payment.chain,
         'recipient': payment.recipient,
         'label': payment.label,
       };
@@ -137,7 +137,6 @@ class IncomingSwapRequest {
         SwapPaymentSpec(
           zat: j['zat'] as int,
           asset: j['asset'] as String,
-          chain: j['chain'] as String,
           recipient: j['recipient'] as String,
           label: j['label'] as String,
         ),

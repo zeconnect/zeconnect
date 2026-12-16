@@ -63,7 +63,7 @@ class ZeconnectStrings {
   String get paymentRequests => 'Payment requests';
   String get noPaymentRequests => 'No payment requests.';
   String payees(int n) => n == 1 ? '1 payee' : '$n payees';
-  String swapTo(String asset, String chain) => 'Swap to $asset on $chain';
+  String get swapPayment => 'Swap payment';
   String get disconnect => 'Disconnect';
 
   String get noAccount => 'Open an account first.';
@@ -126,11 +126,11 @@ class ZeconnectStrings {
   // --------------------------------------------------------------- swap
 
   String get reviewSwapTitle => 'Review swap payment';
-  String asksToSwap(String app, String who, String asset) => '$app asks you to pay $who in $asset through a swap.';
+  String asksToSwap(String app, String who) => '$app asks you to pay $who in another asset through a swap.';
   String get someone => 'someone';
   String get recipient => 'Recipient';
   String get asset => 'Asset';
-  String get chain => 'Chain';
+  String get paidIn => 'Paid in';
   String get youSend => 'You send';
   String get provider => 'Provider';
   String get recipientReceives => 'Recipient receives (quoted)';

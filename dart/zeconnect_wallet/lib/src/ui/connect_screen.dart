@@ -314,7 +314,7 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
               Card(
                 child: ListTile(
                   key: ZeconnectKeys.swapRequest(r.requestIdHex),
-                  title: Text(s.swapTo(r.payment.asset, r.payment.chain)),
+                  title: Text(s.swapPayment),
                   trailing: Text(ui.formatZat(r.payment.zat)),
                   onTap: () => Navigator.of(context).push(zeconnectReviewRoute(_session, ui, r)),
                 ),

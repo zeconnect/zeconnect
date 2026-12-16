@@ -577,15 +577,17 @@ impl TxStatusAnswer {
 
 // ------------------------------------------------------------- swaps
 
-/// SWAP §2 rule 3: `asset` and `chain` are 1..=32 bytes, `recipient` 1..=128.
-pub const MAX_SWAP_NAME_LEN: usize = 32;
+/// SWAP §2 rule 3: `asset` is a CAIP-19 asset type, at most
+/// 8 + 1 + 32 + 1 + 8 + 1 + 128 = 179 bytes; `recipient` a CAIP-10
+/// account_address of 1..=128.
+pub const MAX_SWAP_ASSET_LEN: usize = 179;
 pub const MAX_SWAP_RECIPIENT_LEN: usize = 128;
 /// SWAP §2 result: `provider` 0..=64 bytes; `deposit_address`, `deposit_memo`
 /// and `reference` 0..=128.
 pub const MAX_SWAP_PROVIDER_LEN: usize = 64;
 pub const MAX_SWAP_FIELD_LEN: usize = 128;
 
-/// Printable ASCII, `0x21..=0x7E`, of `min..=max` bytes (SWAP §2 rule 3).
+/// Printable ASCII, `0x21..=0x7E`, of `min..=max` bytes (SWAP §2, Result).
 fn check_ascii(s: &str, min: usize, max: usize, what: &'static str) -> Result<(), Error> {
     if s.len() < min || s.len() > max || !s.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
         return Err(Error::Swap(what));
@@ -593,14 +595,56 @@ fn check_ascii(s: &str, min: usize, max: usize, what: &'static str) -> Result<()
     Ok(())
 }
 
+/// A CAIP-2 namespace or CAIP-19 asset namespace: 3..=8 of `[-a-z0-9]`.
+fn caip_namespace(s: &str) -> bool {
+    (3..=8).contains(&s.len()) && s.bytes().all(|b| b == b'-' || b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// A CAIP-2 reference: 1..=32 of `[-_a-zA-Z0-9]`.
+fn caip_chain_reference(s: &str) -> bool {
+    (1..=32).contains(&s.len()) && s.bytes().all(|b| b == b'-' || b == b'_' || b.is_ascii_alphanumeric())
+}
+
+/// A CAIP-19 asset reference or CAIP-10 account_address: 1..=128 of
+/// `[-.%a-zA-Z0-9]`, each `%` followed by two upper-case hexadecimal digits
+/// (SWAP §2 rule 3).
+fn caip_reference(s: &str) -> bool {
+    let b = s.as_bytes();
+    if !(1..=128).contains(&b.len()) {
+        return false;
+    }
+    let hex = |c: u8| c.is_ascii_digit() || (b'A'..=b'F').contains(&c);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() && hex(b[i + 1]) && hex(b[i + 2]) => i += 3,
+            c if c == b'-' || c == b'.' || c.is_ascii_alphanumeric() => i += 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// A CAIP-19 asset type without an asset ID:
+/// `namespace:reference/asset_namespace:asset_reference` (SWAP §2 rule 3).
+pub fn is_caip19_asset_type(s: &str) -> bool {
+    let Some((chain, asset)) = s.split_once('/') else { return false };
+    let (Some((ns, r)), Some((ans, ar))) = (chain.split_once(':'), asset.split_once(':')) else {
+        return false;
+    };
+    caip_namespace(ns) && caip_chain_reference(r) && caip_namespace(ans) && caip_reference(ar)
+}
+
 /// SwapPaymentRequest (type 0x16, A → W): send exactly `zat` through a
-/// swap that pays `recipient` in `asset` on `chain` (SWAP §2).
+/// swap that pays `recipient` in `asset`, a CAIP-19 asset type whose chain
+/// is where it is delivered (SWAP §2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwapPaymentRequest {
     pub request_id: [u8; 16],
     pub zat: u64,
+    /// CAIP-19 asset type, e.g. `eip155:8453/erc20:0x833589fc…`.
     pub asset: String,
-    pub chain: String,
+    /// CAIP-10 account_address on the asset's chain.
     pub recipient: String,
     /// Who is paid, held to §6.2 rule 8; empty for none.
     pub label: String,
@@ -612,9 +656,12 @@ impl SwapPaymentRequest {
         if self.zat == 0 || self.zat > max_zat || self.zat > MAX_MONEY_ZAT {
             return Err(Error::Amount("swap zat"));
         }
-        check_ascii(&self.asset, 1, MAX_SWAP_NAME_LEN, "asset")?;
-        check_ascii(&self.chain, 1, MAX_SWAP_NAME_LEN, "chain")?;
-        check_ascii(&self.recipient, 1, MAX_SWAP_RECIPIENT_LEN, "recipient")?;
+        if !is_caip19_asset_type(&self.asset) {
+            return Err(Error::Swap("asset"));
+        }
+        if !caip_reference(&self.recipient) {
+            return Err(Error::Swap("recipient"));
+        }
         if !self.label.is_empty() {
             crate::payment::check_label(&self.label)?;
         }
@@ -624,8 +671,7 @@ impl SwapPaymentRequest {
         self.check(max_zat)?;
         let mut w = Writer::default();
         w.bytes(&self.request_id).u64(self.zat);
-        w.str16(&self.asset, 1, MAX_SWAP_NAME_LEN)?;
-        w.str16(&self.chain, 1, MAX_SWAP_NAME_LEN)?;
+        w.str16(&self.asset, 1, MAX_SWAP_ASSET_LEN)?;
         w.str16(&self.recipient, 1, MAX_SWAP_RECIPIENT_LEN)?;
         w.str16(&self.label, 0, crate::payment::MAX_LABEL_LEN)?;
         Ok(w.0)
@@ -635,8 +681,7 @@ impl SwapPaymentRequest {
         let req = SwapPaymentRequest {
             request_id: r.array()?,
             zat: r.u64()?,
-            asset: r.str16(1, MAX_SWAP_NAME_LEN)?,
-            chain: r.str16(1, MAX_SWAP_NAME_LEN)?,
+            asset: r.str16(1, MAX_SWAP_ASSET_LEN)?,
             recipient: r.str16(1, MAX_SWAP_RECIPIENT_LEN)?,
             label: r.str16(0, crate::payment::MAX_LABEL_LEN)?,
         };

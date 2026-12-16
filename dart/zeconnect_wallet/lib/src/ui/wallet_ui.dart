@@ -53,6 +53,7 @@ final class PreparedPayment {
 final class PreparedSwap {
   const PreparedSwap({
     required this.deposit,
+    required this.assetName,
     required this.quotedReceive,
     required this.feeZat,
     required this.totalZat,
@@ -68,6 +69,11 @@ final class PreparedSwap {
 
   /// The provider as the person knows it; [SwapDeposit.provider] when null.
   final String? providerName;
+
+  /// The asset the request's CAIP-19 identifier resolved to, by the
+  /// wallet's own name for it and its chain, e.g. `USDC on Base` (SWAP §2
+  /// rules 3 and 6). Never a name taken from the app.
+  final String assetName;
 
   /// What the provider quotes the recipient receives, in the wallet's
   /// words (SWAP §2 rule 6).
@@ -116,8 +122,9 @@ abstract class ZeconnectWalletUi {
   /// other exception is shown, and sent to the app, as its text.
   Future<PreparedPayment> preparePayment(IncomingRequest request, String account);
 
-  /// Quotes [request] (SWAP §2 rules 3 and 5: exactly `zat` in, the asked
-  /// asset on the asked chain out, any refund to [account]) and estimates
+  /// Quotes [request] (SWAP §2 rules 3 and 5: exactly `zat` in, exactly the
+  /// asset its CAIP-19 identifier names out, any refund to [account]) and
+  /// estimates
   /// the deposit, without signing; throws as [preparePayment]. A wallet
   /// whose hello does not set `swaps` never receives a swap request.
   Future<PreparedSwap> prepareSwap(IncomingSwapRequest request, String account) async =>

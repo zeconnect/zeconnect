@@ -28,8 +28,9 @@ This ZIP specifies an optional extension of zeconnect
 [^draft-keerthi-chandan-zeconnect], the private post-quantum session between
 an app and a Zcash wallet. With it, a paired app asks the wallet to pay a
 recipient in another asset on another chain, such as USDC on Base, through a
-cross-chain swap. The app names the amount of ZEC to send, the asset, the
-chain, the recipient's address on that chain and an optional label; it sends
+cross-chain swap. The app names the amount of ZEC to send, the asset by its
+CAIP-19 identifier, which also names its chain, the recipient's address on
+that chain and an optional label; it sends
 no Zcash address and takes no quote. The wallet chooses the provider, takes a
 quote, shows it on its own approval screen, pays the ZEC deposit in one
 transaction, and returns the transaction id, the provider, the deposit
@@ -87,13 +88,15 @@ ZEC leg alone.
 Each goal names the sections that meet it.
 
 - A paired wallet can pay a recipient in another asset on another chain,
-  with the app naming only the amount of ZEC, the asset, the chain and the
-  recipient (§2).
+  with the app naming only the amount of ZEC, the asset and the recipient
+  (§2).
+- Assets and chains are named by the open Chain Agnostic standards, CAIP-2
+  and CAIP-19, never by a provider's names (§2 rule 3, §2.1).
 - The app takes no quote and sends no Zcash address; the wallet chooses the
   provider, holds the refund and shows the quote on its own approval screen
   (§2 rules 5 and 6).
-- The recipient is paid the asset on the chain the app named, never the same
-  symbol on another chain (§2 rule 3).
+- The recipient is paid exactly the token the app named, never another
+  token with the same symbol, on that chain or another (§2 rule 3).
 - The app can follow the swap, and never takes a sent deposit for a
   delivered payout (§2, Result).
 - The zeconnect base protocol stays shielded-only: a wallet that does not
@@ -123,9 +126,10 @@ unaffected: the deposit address is the wallet's provider's, never A's.
 ```
 SwapPaymentRequest (0x16): request_id [16]  random
                            zat        u64    ZEC the deposit sends, exactly
-                           asset      str16  1..=32   what the recipient is paid in, e.g. USDC
-                           chain      str16  1..=32   where it is delivered, e.g. base
-                           recipient  str16  1..=128  the recipient's address on that chain
+                           asset      str16  1..=179  what the recipient is paid in: a CAIP-19 asset
+                                                      type, whose CAIP-2 chain id is where it is delivered
+                           recipient  str16  1..=128  the recipient's address on that chain, a CAIP-10
+                                                      account_address
                            label      str16  0..=96   who is paid; empty for none
 SwapPaymentResult (0x17):  request_id      [16]
                            status          u8     as CONNECT §6.3: 0 broadcast, 1 declined, 2 not built, 3 built, not sent
@@ -144,29 +148,39 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    a wallet that did not set it MUST refuse one.
 2. **Amount.** `zat` is 1..=`max_zat` (CONNECT §6.1 AppHello). It is what leaves
    for the deposit, not counting the fee, and is the figure A records.
-3. **Asset and chain together.** `asset` and `chain` are 1..=32 bytes of
-   printable ASCII (`0x21..=0x7E`), and `recipient` 1..=128 bytes of the
-   same. The wallet matches its provider's assets on both halves together,
-   ASCII letters compared without case and every other byte exactly, and
-   MUST refuse the request (status 2) unless exactly one asset matches: one
-   symbol exists on many chains, and a match on the symbol alone delivers
-   to a network the recipient cannot reach. Chains are named as NEAR
-   Intents 1Click names them (`GET /v0/tokens`, field `blockchain`)
-   [^oneclick].
+3. **Asset by its chain-agnostic identifier.** `asset` is a CAIP-19
+   [^caip-19] asset type without an asset ID,
+   `namespace:reference/asset_namespace:asset_reference`: `namespace` and
+   `asset_namespace` are 3..=8 characters from `[-a-z0-9]`, `reference` is
+   1..=32 from `[-_a-zA-Z0-9]` (the CAIP-2 [^caip-2] chain id), and
+   `asset_reference` is 1..=128 from `[-.%a-zA-Z0-9]`, so `asset` is at most
+   179 bytes. `recipient` is a CAIP-10 [^caip-10] `account_address`, 1..=128
+   characters from `[-.%a-zA-Z0-9]`. In both, `%` begins an escape of two
+   upper-case hexadecimal digits, as CAIP-19 recommends, and appears nowhere
+   else. `asset_namespace` and `asset_reference` follow the CAIP-19 profile
+   of the chain's namespace in the Chain Agnostic namespaces registry
+   [^casa], or §2.1 for a namespace that has none. The wallet resolves
+   `asset` against its provider's assets, comparing every part exactly
+   except an `eip155` asset reference, a hexadecimal address compared
+   without ASCII case (its EIP-55 [^eip-55] case is a checksum), and MUST
+   refuse the request (status 2) unless exactly one asset resolves. One
+   symbol names many tokens on many chains; only the identifier names
+   one.
 4. **Label.** A non-empty `label` is held to CONNECT §6.2 rule 8: 1..=96 bytes and
    the same characters. It is A's claim; the wallet shows it beside the
    recipient, never in its place.
 5. **Exact input.** A wallet that accepts the request takes a quote that
-   sends exactly `zat` and delivers `asset` on `chain` to `recipient`,
+   sends exactly `zat` and delivers `asset` to `recipient`,
    with any refund to an address of its own account. It pays the deposit
    in one transaction whose outputs are the deposit (exactly `zat`, with
    the memo the provider requires), change to its own account and the fee,
    and nothing else. A wallet that cannot — no provider carries the asset,
-   the recipient is not an address on that chain, the provider quotes
+   the recipient is not an address on the asset's chain, the provider quotes
    another amount — MUST refuse the whole request (status 2) and pays nothing
    in its place.
 6. **Shown before approval.** The wallet's approval screen shows the
-   recipient, asset, chain, label, `zat`, the provider, what the provider
+   recipient, the asset by the wallet's own name for it and its chain (never
+   a name from A), label, `zat`, the provider, what the provider
    quotes the recipient receives, the deposit address, and that the
    deposit and the payout are each visible on their own chain.
 7. **Request ids** are shared with CONNECT §6.2: one id space, one duplicate rule,
@@ -189,6 +203,19 @@ the recipient, never by the ZEC leg alone.
 The wallet's result says the deposit was sent, not that the recipient was
 paid.
 
+### 2.1 Namespaces without a CAIP-19 profile
+
+For a chain whose namespace has no CAIP-19 profile in the registry
+[^casa], `asset` takes the form below. Each is built only from the chain's
+own network identifier and its own token standard, as the `eip155` profile
+builds `erc20:` from ERC-20.
+
+| Namespace | Chain id | Asset namespace and reference | USDC |
+|---|---|---|---|
+| `near` | `near:` and the `chain_id` NEAR's RPC `status` method returns, `near:mainnet` on mainnet | `nep141:` and the token contract's account id (NEP-141 [^nep-141]) | `near:mainnet/nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1` |
+| `sui` | the registry's CAIP-2 profile: `sui:mainnet` | `coin:` and the coin type of the token's `sui::coin::Coin` [^sui-coin], each `:` written `%3A` | `sui:mainnet/coin:0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7%3A%3Ausdc%3A%3AUSDC` |
+| `aptos` | the registry's CAIP-2 profile: `aptos:1` on mainnet | `aip21:` and the address of the fungible asset's metadata object (AIP-21 [^aip-21]) | `aptos:1/aip21:0xbae207659db88bea0cbead6da0ed00aac12edcdda169e591cd41c94180b46f3b` |
+
 ## 3. Privacy and Security Considerations
 
 - A swap's deposit is a transparent output, and its payout is public on
@@ -209,9 +236,11 @@ paid.
 - **The wallet runs the swap.** A sends no Zcash address and takes no
   quote; the wallet that pays the deposit is the one that holds the
   refund and shows the quote on its own approval screen (§2 rule 6).
-- **Asset and chain matched together.** One symbol exists on many chains;
-  a match on the symbol alone could deliver to a network the recipient
-  cannot reach (§2 rule 3).
+- **Chain-agnostic identifiers.** CAIP-2 and CAIP-19 name a token by its
+  chain and its on-chain identity, so no provider's naming is part of the
+  protocol and no symbol decides which token is paid (§2 rule 3). Where
+  the registry has no profile, §2.1 builds the identifier from the chain's
+  own token standard rather than leaving the namespace out.
 
 
 # Reference Implementation
@@ -227,7 +256,8 @@ the Apache-2.0 license: `core/src/messages.rs` (`SwapPaymentRequest`,
 `core/examples/gen_vectors.rs` generates swap cases (wallets with and
 without `swaps`, every result status), which `diff/run.sh` checks against
 the Python implementation along with controls that each rule refuses. The
-published `core/tests/vectors/connect-v1.json` carries no swap case.
+published `core/tests/vectors/connect-v1.json` carries a swap request and
+its result in each case whose wallet sets `swaps`.
 
 
 # References
@@ -238,4 +268,18 @@ published `core/tests/vectors/connect-v1.json` carries no swap case.
 
 [^zeconnect]: [zeconnect reference implementation](https://github.com/zeconnect/zeconnect)
 
-[^oneclick]: [NEAR Intents 1Click Swap API, OpenAPI description](https://1click.chaindefuser.com/docs/v0/openapi.yaml)
+[^caip-2]: [CAIP-2: Blockchain ID Specification](https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-2.md)
+
+[^caip-10]: [CAIP-10: Account ID Specification](https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-10.md)
+
+[^caip-19]: [CAIP-19: Asset Type and Asset ID Specification](https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-19.md)
+
+[^casa]: [Chain Agnostic namespaces registry](https://github.com/ChainAgnostic/namespaces)
+
+[^eip-55]: [EIP-55: Mixed-case checksum address encoding](https://eips.ethereum.org/EIPS/eip-55)
+
+[^nep-141]: [NEP-141: Fungible Token Standard](https://github.com/near/NEPs/blob/master/neps/nep-0141.md)
+
+[^sui-coin]: [Sui framework, `sui::coin`](https://github.com/MystenLabs/sui/blob/main/crates/sui-framework/packages/sui-framework/sources/coin.move)
+
+[^aip-21]: [AIP-21: Fungible Assets](https://github.com/aptos-foundation/AIPs/blob/main/aips/aip-021-fungible-assets.md)

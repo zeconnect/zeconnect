@@ -545,13 +545,15 @@ fn status_from_core(s: core::messages::ResultStatus) -> ResultStatus {
 }
 
 /// A payment made by a swap (SWAP §2): exactly `zat` sent to the provider's
-/// deposit, paying `recipient` in `asset` on `chain`. `label` is who is
-/// paid, or empty.
+/// deposit, paying `recipient` in `asset`. `asset` is a CAIP-19 asset type,
+/// whose CAIP-2 chain is where it is delivered, e.g.
+/// `eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913`;
+/// `recipient` is a CAIP-10 account_address on that chain. `label` is who
+/// is paid, or empty.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SwapPaymentSpec {
     pub zat: u64,
     pub asset: String,
-    pub chain: String,
     pub recipient: String,
     pub label: String,
 }
@@ -562,7 +564,6 @@ impl From<SwapPaymentSpec> for core::messages::SwapPaymentRequest {
             request_id: [0; 16],
             zat: s.zat,
             asset: s.asset,
-            chain: s.chain,
             recipient: s.recipient,
             label: s.label,
         }
@@ -665,7 +666,6 @@ impl From<core::session::Event> for Event {
                 payment: SwapPaymentSpec {
                     zat: r.zat,
                     asset: r.asset,
-                    chain: r.chain,
                     recipient: r.recipient,
                     label: r.label,
                 },

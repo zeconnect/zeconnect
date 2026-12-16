@@ -206,6 +206,10 @@ step_control "payment result answering a swap request" "s = find(0x17); s['type'
 step_control "swap details on a declined result" "s = find(0x17, lambda s: s['status'] == 1); s['provider'] = 'x'" SwapDetailsWithoutDeposit
 step_control "swap zat past max_zat" "s = find(0x16); s['zat'] = case()['inputs']['max_zat'] + 1" "Amount(swap zat)"
 step_control "swap asset with a space" "s = find(0x16); s['asset'] = 'US DC'" "Swap(asset)"
+step_control "swap asset named by symbol alone" "s = find(0x16); s['asset'] = 'USDC'" "Swap(asset)"
+step_control "swap asset with a token id" "s = find(0x16); s['asset'] = 'eip155:1/erc721:0x06012c8cf97bead5deae237070f9587f8e7a266d/771769'" "Swap(asset)"
+step_control "swap asset with a lower-case escape" "s = find(0x16); s['asset'] = 'sui:mainnet/coin:0x2%3a%3asui%3a%3aSUI'" "Swap(asset)"
+step_control "swap recipient with a colon" "s = find(0x16); s['recipient'] = 'eip155:1:0xf842d34a6ee667a6ada37791dcc030e6c0ec2eb2'" "Swap(recipient)"
 step_control "broadcast swap result with no provider" "s = find(0x17, lambda s: s['status'] == 0); s['provider'] = ''" "Swap(provider)"
 step_control "request code one symbol off" "s = find(0x10); s['code'] = s['code'][:3] + ('A' if s['code'][3] != 'A' else 'B')" RequestCode
 step_control "request code of the next request id" "s = find(0x10); rid = bytes.fromhex(s['request_id']); s['request_id'] = (rid[:15] + bytes([rid[15] ^ 1])).hex()" RequestCode

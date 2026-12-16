@@ -144,7 +144,7 @@ What the hooks of `ZeconnectWalletUi` do:
 |---|---|---|
 | `accountId` | yes | The account a new pairing pays from; null while none is open. |
 | `preparePayment` | yes | Proposes, unsigned, one transaction paying exactly the request (§6.2 rule 9); returns its fee, its total, `send` and `release`. Throw `CannotPay(reason)` when the wallet cannot build exactly that transaction, for example when `outputsMismatch` finds that the wallet's own ZIP 321 reader reads other payments. |
-| `prepareSwap` | with `swaps` | Takes a quote sending exactly `zat` (SWAP §2 rule 5); returns the `SwapDeposit`, the quoted receipt, fee, total, the quote's expiry, `send` and `release`. |
+| `prepareSwap` | with `swaps` | Resolves the request's CAIP-19 `asset` against your provider's assets, exactly one or `CannotPay` (SWAP §2 rule 3), and takes a quote sending exactly `zat` (rule 5); returns the `SwapDeposit`, your own name for the asset (`assetName`, e.g. `USDC on Base`), the quoted receipt, fee, total, the quote's expiry, `send` and `release`. |
 | `formatZat` | no | An amount for display; exact decimal ZEC by default. |
 | `scanOffer` | no | The wallet's scanner; without it only the field to paste a code into is shown. |
 | `strings` | no | The screens' text. |

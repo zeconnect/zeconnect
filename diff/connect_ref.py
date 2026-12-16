@@ -508,23 +508,32 @@ def read_str16(body, at):
     assert at + 2 + n <= len(body), "short str16"
     return body[at + 2:at + 2 + n].decode("utf-8"), at + 2 + n
 
-def swap_request_rules(zat, asset, chain, recipient, label, max_zat):
+# SWAP §2 rule 3, from CAIP-2, CAIP-10 and CAIP-19: a reference character is
+# [-.a-zA-Z0-9] or an escape % and two upper-case hexadecimal digits.
+_CAIP_REF = r"(?:[-.a-zA-Z0-9]|%[0-9A-F]{2}){1,128}"
+_CAIP19_ASSET_TYPE = re.compile(r"[-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}/[-a-z0-9]{3,8}:" + _CAIP_REF)
+_CAIP10_ADDRESS = re.compile(_CAIP_REF)
+
+def caip_reference_len_ok(ref):
+    # the {1,128} above counts an escape as one; CAIP counts characters
+    return 1 <= len(ref) <= 128
+
+def swap_request_rules(zat, asset, recipient, label, max_zat):
     assert 1 <= zat <= max_zat and zat <= MAX_MONEY_ZAT, "Amount(swap zat)"
-    printable_ascii(asset, 1, 32, "asset")
-    printable_ascii(chain, 1, 32, "chain")
-    printable_ascii(recipient, 1, 128, "recipient")
+    assert _CAIP19_ASSET_TYPE.fullmatch(asset) and caip_reference_len_ok(asset.split(":", 2)[2]), "Swap(asset)"
+    assert _CAIP10_ADDRESS.fullmatch(recipient) and caip_reference_len_ok(recipient), "Swap(recipient)"
     if label != "":
         label_rules(label)
 
-def swap_request(request_id, zat, asset, chain, recipient, label, max_zat):
-    swap_request_rules(zat, asset, chain, recipient, label, max_zat)
-    return request_id + u64(zat) + str16(asset) + str16(chain) + str16(recipient) + str16(label)
+def swap_request(request_id, zat, asset, recipient, label, max_zat):
+    swap_request_rules(zat, asset, recipient, label, max_zat)
+    return request_id + u64(zat) + str16(asset) + str16(recipient) + str16(label)
 
 def parse_swap_request(body, max_zat):
     assert len(body) >= 24, "short swap request"
     request_id, zat = body[:16], struct.unpack(">Q", body[16:24])[0]
     at, fields = 24, []
-    for _ in range(4):
+    for _ in range(3):
         v, at = read_str16(body, at)
         fields.append(v)
     assert at == len(body), "swap request length"
@@ -815,7 +824,7 @@ def check_case(c):
                 received.add(s["request_id"])
         elif ty == 0x16:
             assert s["request_id"] not in sent, "DuplicateRequest"
-            fields = (b(s["request_id"]), s["zat"], s["asset"], s["chain"], s["recipient"], s["label"])
+            fields = (b(s["request_id"]), s["zat"], s["asset"], s["recipient"], s["label"])
             body = swap_request(*fields, i["max_zat"])
             assert parse_swap_request(body, i["max_zat"]) == fields, "swap request fields"
             assert body.hex() == s["body"], "swap request body"
