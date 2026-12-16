@@ -166,7 +166,7 @@ What the screens decide, so the wallet does not:
 - A request the app ends while its review is open sends nothing.
 - One review is open at a time; the next opens when it closes.
 
-Sections 1–3 below build and load the native library; sections 4–10
+Sections 1–3 below add the package and load the native library; sections 4–10
 describe the [`WalletConnector`](lib/src/connector.dart) the session is
 built on, for a wallet that wants to drive it directly.
 
@@ -232,97 +232,57 @@ your wallet is not installed, should say so and must run no script that
 reads the fragment. Returns and wakes are opened with `universalLinksOnly`,
 so iOS never hands them to a browser. iOS 15 or later.
 
-## 1. Build the binding and the native libraries
-
-Prerequisites:
-
-- Rust with these targets: `rustup target add aarch64-apple-ios
-  aarch64-apple-ios-sim aarch64-linux-android armv7-linux-androideabi
-  x86_64-linux-android i686-linux-android`.
-- Android NDK 28.2.13676358, looked for at
-  `~/Library/Android/sdk/ndk/28.2.13676358`; set `ANDROID_NDK_HOME` to use
-  another. The script builds on macOS (it uses the NDK's `darwin-x86_64`
-  toolchain).
-- Xcode, for the iOS libraries.
-- uniffi-bindgen-dart 0.1.3 is installed by the script on first use, into
-  `~/.local/share/zeconnect-tools` (`cargo install`, needs network once);
-  `UNIFFI_BINDGEN_DART` names another copy.
-
-The Dart binding is generated from the Rust sources and is not committed.
-With a zeconnect checkout at `$ZC`:
-
-```sh
-# Dart binding, into this package (lib/src/ffi), plus the host library
-$ZC/ffi/tools/build-native.sh package
-
-# Android jniLibs and iOS static libraries, into your wallet app
-APP_DIR=/path/to/wallet BINDING_DIR=$ZC/dart/zeconnect_wallet/lib/src/ffi \
-  $ZC/ffi/tools/build-native.sh all
-```
-
-The second command ends with `check`, which refuses a binding or library
-built from other sources than the checkout. Your app links this package's
-binding; it does not get a `lib/src/ffi` of its own.
-
-Release builds: prefix both commands with `PROFILE=release`, which builds
-without the dev-relay feature (the core accepting `http://` relays) and
-refuses `DEV_RELAY=1`. In a build that is not a debug build,
-`loadZeconnectLibrary` throws `StateError` when the library reports
-dev-relay or debug assertions (`buildInfo()`).
-
-iOS: link the static library into Runner. Dart finds its functions by name
-at run time and nothing in Runner calls them, so a release link must keep
-them. In `ios/Flutter/Debug.xcconfig` add
-
-```
-OTHER_LDFLAGS = $(inherited) -force_load $(PROJECT_DIR)/rust/$(PLATFORM_NAME)/libzeconnect_ffi.a
-```
-
-and in `ios/Flutter/Release.xcconfig`, and `ios/Flutter/Profile.xcconfig`
-if your app has one (a new Flutter app's Profile configuration is based on
-Release.xcconfig):
-
-```
-OTHER_LDFLAGS = $(inherited) -force_load $(PROJECT_DIR)/rust/$(PLATFORM_NAME)/libzeconnect_ffi.a
-DEAD_CODE_STRIPPING = NO
-STRIP_STYLE = non-global
-```
-
-Both lines are needed. Without `DEAD_CODE_STRIPPING = NO` the release link
-drops every zeconnect function, `-force_load` notwithstanding. Without
-`STRIP_STYLE = non-global`, `flutter build ios` still keeps them, but the
-archive that `flutter build ipa` makes strips their names, and
-`loadZeconnectLibrary` then finds nothing. Check the archive:
-
-```sh
-flutter build ipa
-nm -gU build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Runner | grep -c uniffi_zeconnect_ffi
-```
-
-must not print 0.
-
-Android needs nothing more: the libraries are in
-`android/app/src/main/jniLibs/<abi>/` for arm64-v8a, armeabi-v7a, x86_64
-and x86. `ANDROID_ABIS="arm64-v8a x86_64"` builds fewer; a device whose ABI
-is missing fails in `loadZeconnectLibrary` (catch it and leave the feature
-off).
-
-macOS, Windows, Linux: no library is built for a desktop app. `host` builds
-`ffi/target/<profile>/libzeconnect_ffi.dylib` for the build machine, which
-`flutter test` uses. A desktop app bundles a library itself and passes its
-path as `hostLibraryPath`; without one, `loadZeconnectLibrary` throws
-`StateError`, so a wallet that also ships on desktop calls it only on iOS
-and Android, or catches the error and leaves the feature off.
-
-## 2. Add the package
+## 1. Add the package
 
 ```yaml
 dependencies:
   zeconnect_wallet:
-    path: /path/to/zeconnect/dart/zeconnect_wallet
+    git:
+      url: https://github.com/zeconnect/zeconnect.git
+      path: dart/zeconnect_wallet
+      ref: zeconnect_wallet-v0.1.0
 ```
 
-## 3. Load the library once, at startup
+That is the whole setup: no Rust, no NDK, no changes to the Xcode project
+or the Gradle files. Building the app fetches the zeconnect_ffi release
+library for the package's version from the GitHub release
+`zeconnect_wallet-v<version>`, and accepts it only when its SHA-256 is the
+one [`native/SHA256SUMS`](native/SHA256SUMS) pins: other bytes fail the
+build.
+
+- Android: the plugin's Gradle task `zeconnectNativeLibs` fetches
+  `zeconnect-native-android-<version>.tar.gz` and puts
+  `libzeconnect_ffi.so` for arm64-v8a, armeabi-v7a, x86_64 and x86 on the
+  plugin's jniLibs, which the app's APK or bundle merges. The archive is
+  kept in `~/.gradle/caches/zeconnect-native/<sha256>/`.
+- iOS, with CocoaPods or Swift Package Manager: `ZeconnectFfi.xcframework`
+  from `zeconnect-native-ios-<version>.zip`, a dynamic framework for
+  devices (arm64) and the simulator (arm64, x86_64). CocoaPods unpacks it
+  at `pod install` ([`ios/zeconnect_native.rb`](ios/zeconnect_native.rb);
+  the archive is kept in `~/Library/Caches/zeconnect-native/<sha256>/`);
+  Swift Package Manager fetches it as a binary target whose checksum is
+  the pinned hash. The app embeds the framework and loads it at launch.
+
+The first build needs the network; later builds use the cache.
+`ZECONNECT_NATIVE_BASE_URL` fetches the same pinned archives from another
+location (the URL of the directory holding them; https for Swift Package
+Manager).
+
+The library is a release build (no dev-relay, no debug assertions), which
+a release app requires (section 2).
+
+An app that linked the library itself, as this README said before, removes
+`android/app/src/main/jniLibs/*/libzeconnect_ffi.so` (two copies fail the
+Android merge), `ios/rust/`, and the `-force_load`, `DEAD_CODE_STRIPPING`
+and `STRIP_STYLE` lines from its xcconfig files.
+
+macOS, Windows, Linux: no library comes for a desktop app. A desktop app
+bundles one itself and passes its path as `hostLibraryPath` (section 2);
+without one, `loadZeconnectLibrary` throws `StateError`, so a wallet that
+also ships on desktop calls it only on iOS and Android, or catches the
+error and leaves the feature off.
+
+## 2. Load the library once, at startup
 
 ```dart
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
@@ -333,10 +293,94 @@ void main() {
 }
 ```
 
-On iOS and Android this finds the library linked above. Under `flutter
-test` pass the host library: `loadZeconnectLibrary(hostLibraryPath:
+On iOS this finds the framework's functions in the process; on Android it
+opens `libzeconnect_ffi.so`. A device whose ABI has no library fails here
+(catch it, or call `tryLoadZeconnectLibrary`, and leave the feature off).
+In a build that is not a debug build, `loadZeconnectLibrary` throws
+`StateError` when the library reports dev-relay or debug assertions
+(`buildInfo()`). Under `flutter test` pass the host library:
+`loadZeconnectLibrary(hostLibraryPath:
 '$ZC/ffi/target/debug/libzeconnect_ffi.dylib')`, or
 `--dart-define=ZECONNECT_LIBRARY=<that path>`.
+
+## 3. Build the library from source (optional)
+
+To build what the release carries from a zeconnect checkout at `$ZC`
+instead of downloading it (macOS; prerequisites below):
+
+```sh
+$ZC/ffi/tools/build-native.sh stage
+export ZECONNECT_NATIVE_DIR=$ZC/ffi/target/native-release/stage
+flutter build apk        # or appbundle, ios, ipa
+```
+
+With `ZECONNECT_NATIVE_DIR` set (in the environment, or as a Gradle
+property for Android) the plugin takes
+`<dir>/jniLibs/<abi>/libzeconnect_ffi.so` and
+`<dir>/ZeconnectFfi.xcframework` from that directory, with no download and
+no hash. CocoaPods copies the framework at `pod install`: run it again
+(`cd ios && pod install`) after changing the directory or its contents.
+`stage` builds the release profile; `PROFILE=debug` builds the debug
+profile with dev-relay, which only a debug app accepts, and
+`ANDROID_ABIS="arm64-v8a x86_64"` builds fewer Android ABIs.
+
+Prerequisites:
+
+- Rust with these targets: `rustup target add aarch64-apple-ios
+  aarch64-apple-ios-sim x86_64-apple-ios aarch64-linux-android
+  armv7-linux-androideabi x86_64-linux-android i686-linux-android`.
+- Android NDK 28.2.13676358, looked for at
+  `~/Library/Android/sdk/ndk/28.2.13676358`; set `ANDROID_NDK_HOME` to use
+  another. The script builds on macOS (it uses the NDK's `darwin-x86_64`
+  toolchain).
+- Xcode.
+- uniffi-bindgen-dart 0.1.3 is installed by the script on first use, into
+  `~/.local/share/zeconnect-tools` (`cargo install`, needs the network
+  once); `UNIFFI_BINDGEN_DART` names another copy.
+
+The Dart binding (`lib/src/ffi/zeconnect_ffi.dart`) is generated from the
+Rust sources and committed; `$ZC/ffi/tools/build-native.sh package`
+regenerates it and builds the host library for `flutter test`.
+
+### Publishing the native libraries (maintainers)
+
+On a clean checkout of the commit to release, with the package's version
+set in `pubspec.yaml`:
+
+```sh
+ffi/tools/build-native.sh release
+```
+
+builds the release library for every Android ABI and the iOS xcframework,
+refuses a committed binding that is not the release library's, packs
+`zeconnect-native-android-<version>.tar.gz` and
+`zeconnect-native-ios-<version>.zip` into `ffi/target/native-release/dist`
+with `SHA256SUMS` and `BUILD` (the source stamp and the toolchain), and
+pins them: `SHA256SUMS` and `BUILD` into `dart/zeconnect_wallet/native/`,
+the version and the iOS archive's hash into
+`ios/zeconnect_wallet/Package.swift`. The archives are deterministic: equal
+sources and an equal toolchain (`BUILD`) give equal bytes wherever the
+checkout is, since the build runs in a copy at
+`/tmp/zeconnect-native-release`; anyone with that toolchain can rebuild a
+release and compare, which `build-native.sh release-check` (the
+`native-release` lane) does. Commit the pins, tag that commit, push
+both, and publish the archives on the tag:
+
+```sh
+v=$(sed -n 's/^version: *//p' dart/zeconnect_wallet/pubspec.yaml)
+git add dart/zeconnect_wallet/native dart/zeconnect_wallet/ios/zeconnect_wallet/Package.swift
+git commit -m "[wallet] Native libraries $v"
+git tag "zeconnect_wallet-v$v"
+git push origin main "zeconnect_wallet-v$v"
+gh release create "zeconnect_wallet-v$v" --verify-tag --title "zeconnect_wallet $v" \
+  --notes-file ffi/target/native-release/dist/BUILD \
+  ffi/target/native-release/dist/zeconnect-native-android-$v.tar.gz \
+  ffi/target/native-release/dist/zeconnect-native-ios-$v.zip \
+  ffi/target/native-release/dist/SHA256SUMS
+```
+
+A wallet then depends on `ref: zeconnect_wallet-v<version>`. A release's
+assets are never replaced: other bytes need a new version.
 
 ## 4. Give it a store
 
@@ -790,9 +834,11 @@ flutter test     # real mailbox on 127.0.0.1:18791..18798 (ZECONNECT_*_TEST_PORT
 flutter analyze
 ```
 
-The Android and iOS code builds into [`example/`](example):
+The Android and iOS code builds into [`example/`](example), here with the
+libraries `ffi/tools/build-native.sh stage` builds from this checkout:
 
 ```sh
+export ZECONNECT_NATIVE_DIR=$PWD/../../ffi/target/native-release/stage
 (cd example && flutter build apk --debug)
 (cd example/android && ./gradlew :zeconnect_wallet:testDebugUnitTest)
 (cd example && flutter build ios --simulator --no-codesign)
