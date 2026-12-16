@@ -4,6 +4,9 @@
 //! a nonce of four zero bytes and a counter (`crypto::seal`, `open`), and a
 //! 32-byte output (`crypto::hkdf`).
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 use zeconnect::crypto;
 
 fn b(v: &serde_json::Value, k: &str) -> Vec<u8> {

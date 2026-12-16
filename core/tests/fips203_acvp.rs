@@ -2,6 +2,9 @@
 //! came from is named in tests/vectors/acvp-mlkem768.json), run against the
 //! ML-KEM inside X-Wing and through the crate's own X-Wing key check.
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 use libcrux_ml_kem::mlkem768::{
     self, MlKem768Ciphertext, MlKem768PrivateKey, MlKem768PublicKey,
 };

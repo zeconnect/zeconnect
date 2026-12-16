@@ -1,5 +1,8 @@
 //! X-Wing draft-06 Appendix C vectors, run through the crate's own wrappers.
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 use zeconnect::crypto::{Entropy, KemSecret, kem_decaps, kem_encaps, kem_public};
 
 struct Fixed(Vec<u8>);

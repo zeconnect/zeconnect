@@ -496,6 +496,8 @@ impl ResponseSealer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     struct Fixed(u8);
     impl Entropy for Fixed {
@@ -830,6 +832,8 @@ mod tests {
 #[cfg(test)]
 mod xwing_seed {
     use super::*;
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     /// The key configuration's public key is the X-Wing public key of the
     /// seed, as the X-Wing draft-06 vector in tests/vectors gives it.
@@ -848,6 +852,8 @@ mod xwing_seed {
 #[cfg(test)]
 mod python_vectors {
     use super::*;
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     struct Given(Vec<u8>);
     impl Entropy for Given {
@@ -887,6 +893,8 @@ mod python_vectors {
 #[cfg(test)]
 mod inner_errors {
     use super::*;
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     /// A request that decrypts but is not a mailbox request still gets a
     /// sealed answer (RFC 9458 §5.2); one that does not decrypt gets none.

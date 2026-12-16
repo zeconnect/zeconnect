@@ -3,6 +3,9 @@
 //! X-Wing. An all-zero shared secret (a low-order public key) is refused by
 //! libcrux; every other vector, valid or acceptable, gives the stated secret.
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 fn h(v: &serde_json::Value, k: &str) -> [u8; 32] {
     hex::decode(v[k].as_str().unwrap()).unwrap().try_into().unwrap()
 }

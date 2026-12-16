@@ -1,5 +1,8 @@
 //! Shielded-only and multi-recipient rules (docs/CONNECT.md §6.2).
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 use zeconnect::Error;
 use zeconnect::messages::{MAX_MONEY_ZAT, Network};
 use zeconnect::payment::*;

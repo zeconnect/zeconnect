@@ -1,5 +1,7 @@
 //! tests/vectors/connect-v1.json is what `cargo run --example gen_vectors -- 16`
 //! prints; this fails when the wire format changes without regenerating it.
+//! Native only: it runs `cargo` as a subprocess, which a browser cannot.
+#![cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 
 #[test]
 fn published_vectors_are_current() {

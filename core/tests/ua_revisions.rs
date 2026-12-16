@@ -1,6 +1,9 @@
 //! tests/vectors/ua-revisions.json (examples/ua_vectors.rs) against the
 //! core: each address gets the outcome recorded for it (§6.2 rules 1, 2, 7).
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 use zeconnect::Error;
 use zeconnect::messages::Network;
 use zeconnect::payment::check_payee;

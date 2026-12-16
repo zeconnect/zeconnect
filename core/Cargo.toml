@@ -39,3 +39,12 @@ fuzzing = []
 [[example]]
 name = "gen_session"
 required-features = ["fuzzing"]
+
+# A browser (wasm32-unknown-unknown) draws randomness from crypto.getRandomValues.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+# Runs the tests in a browser: cargo test --target wasm32-unknown-unknown with
+# wasm-bindgen-test-runner as the runner and WASM_BINDGEN_USE_BROWSER=1.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "=0.3.80"

@@ -3,6 +3,9 @@
 //! which is then searched for the root key (state bytes 7..39: version,
 //! role, revoked, the u32 epoch, then the root; session.rs write_cur).
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

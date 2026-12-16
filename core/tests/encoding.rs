@@ -1,5 +1,8 @@
 //! Strict encoding: codec blocks, offers, hellos, results.
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 use zeconnect::Error;
 use zeconnect::codec::{Reader, Writer, block, unblock};
 use zeconnect::messages::*;

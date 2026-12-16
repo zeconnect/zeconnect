@@ -4,6 +4,9 @@
 //! the double SHA-256 of its bytes) and the txid zcash_protocol's `TxId`
 //! displays for it.
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 use zeconnect::crypto::sha256;
 use zeconnect::messages::{PaymentResult, ResultStatus, TxState, TxStatus, TxStatusAnswer};
 use zcash_protocol::TxId;

@@ -1,5 +1,8 @@
 //! Handshake and session behaviour through crate-internal entry points.
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 use crate::Error;
 use crate::crypto::{Entropy, FRAME_LEN, sha256};
 use crate::handshake::{AppPairing, Paired, WalletPairing};
