@@ -271,7 +271,7 @@ Manager).
 The library is a release build (no dev-relay, no debug assertions), which
 a release app requires (section 2).
 
-An app that linked the library itself, as this README said before, removes
+An app that linked the library itself removes
 `android/app/src/main/jniLibs/*/libzeconnect_ffi.so` (two copies fail the
 Android merge), `ios/rust/`, and the `-force_load`, `DEAD_CODE_STRIPPING`
 and `STRIP_STYLE` lines from its xcconfig files.
@@ -285,11 +285,12 @@ error and leaves the feature off.
 ## 2. Load the library once, at startup
 
 ```dart
+import 'package:flutter/widgets.dart';
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
 void main() {
   loadZeconnectLibrary();
-  runApp(const MyWallet());
+  runApp(const WalletApp()); // the wallet's own root widget
 }
 ```
 

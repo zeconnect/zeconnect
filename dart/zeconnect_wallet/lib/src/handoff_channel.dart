@@ -259,6 +259,14 @@ class ZeconnectHandoff {
   }
 }
 
+/// The Android approval's name for launching package [pkg] (CONNECT §2.2,
+/// "the label and package"): "Label (package)", or the package alone when
+/// [label] is absent, blank or the package itself.
+String launcherName(String? label, String pkg) {
+  final l = label?.trim() ?? '';
+  return l.isEmpty || l == pkg ? pkg : '$l ($pkg)';
+}
+
 /// Same-device handoff for one [ZeconnectSession]: a wake, or the wallet
 /// coming to the front, reads the mailbox; the wake of message 1 goes to
 /// the app at once; and [confirm] returns to the app. Offers and refusals
@@ -329,13 +337,15 @@ class SessionHandoff {
       session.pair(offer.text, handedOver: true, returnPackage: offer.launchedFrom);
 
   /// What the approval screen names as the app returned to (§2.2): the
-  /// host of the app's return link on iOS, the launching package's label
-  /// (else the package) on Android. Null outside a pairing of §2.2.
+  /// host of the app's return link on iOS; on Android the launching
+  /// package's label and the package, "Label (package)", since any app may
+  /// choose its label and only the package is unique. Null outside a
+  /// pairing of §2.2.
   Future<String?> returnTarget() async {
     final c = session.connector;
     if (c == null || !c.handoff) return null;
     final pkg = session.returnPackage;
-    if (pkg != null) return await handoff.appLabel(pkg) ?? pkg;
+    if (pkg != null) return launcherName(await handoff.appLabel(pkg), pkg);
     final link = c.app?.returnLink;
     return link == null ? null : Uri.tryParse(link)?.host;
   }

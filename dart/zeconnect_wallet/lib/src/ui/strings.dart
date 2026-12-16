@@ -126,8 +126,7 @@ class ZeconnectStrings {
   // --------------------------------------------------------------- swap
 
   String get reviewSwapTitle => 'Review swap payment';
-  String asksToSwap(String app, String who) => '$app asks you to pay $who in another asset through a swap.';
-  String get someone => 'someone';
+  String asksToSwap(String app) => '$app asks you to pay in another asset, through a swap:';
   String get recipient => 'Recipient';
   String get asset => 'Asset';
   String get paidIn => 'Paid in';

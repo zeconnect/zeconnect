@@ -407,7 +407,7 @@ class _SwapReviewState extends _ReviewState<ZeconnectSwapReview, PreparedSwap> {
       context,
       key: ZeconnectKeys.swapReview(requestIdHex),
       title: s.reviewSwapTitle,
-      lead: s.asksToSwap(appName, r.label.isEmpty ? s.someone : r.label),
+      lead: s.asksToSwap(appName),
       appName: appName,
       request: [
         Card(

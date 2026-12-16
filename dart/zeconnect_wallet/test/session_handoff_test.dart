@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zeconnect_wallet/src/ffi/zeconnect_ffi.dart' show PaymentSpec;
-import 'package:zeconnect_wallet/src/handoff_channel.dart' show handoffChannelName;
+import 'package:zeconnect_wallet/src/handoff_channel.dart' show handoffChannelName, launcherName;
 import 'package:zeconnect_wallet/testing.dart' show TestApp, TestMailbox;
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
@@ -122,7 +122,7 @@ void main() {
     await native('onPair', {'extra': wakeText, 'from': appPackage});
     await until(() => z.connector!.phase == WalletPhase.confirming);
     expect(z.connector!.handoff, isTrue);
-    expect(await h.returnTarget(), 'Example App');
+    expect(await h.returnTarget(), 'Example App (org.example.app)');
     expect(events.last, isA<WakeReceived>(), reason: 'the wake moved the pairing on');
 
     final o = await h.confirm('acct-1');
@@ -258,4 +258,13 @@ void main() {
     z.dispose();
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('§2.2 Android names the launcher by label and package', () {
+    expect(launcherName('Example App', appPackage), 'Example App (org.example.app)');
+    // a label chosen to look like another app still shows the package
+    expect(launcherName('Vizor', 'com.evil.app'), 'Vizor (com.evil.app)');
+    expect(launcherName(null, appPackage), appPackage);
+    expect(launcherName('  ', appPackage), appPackage);
+    expect(launcherName(appPackage, appPackage), appPackage);
+  });
 }

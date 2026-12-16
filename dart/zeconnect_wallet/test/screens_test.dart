@@ -417,7 +417,7 @@ void main() {
       final ui = Wallet();
       final app = await toApproval(t, z, ui);
       expect(find.byKey(ZeconnectKeys.code), findsNothing);
-      await drive(t, () => textOf(t, ZeconnectKeys.openedFrom).startsWith('Opened from Example App.'));
+      await drive(t, () => textOf(t, ZeconnectKeys.openedFrom).startsWith('Opened from Example App (org.example.app).'));
       expect(find.textContaining(RegExp(r'^Approve · [12]:\d\d$')), findsOneWidget);
       await t.tap(find.byKey(ZeconnectKeys.approve));
       await drive(t, () => z.connector!.phase == WalletPhase.paired && platform.sent.length == 2);
