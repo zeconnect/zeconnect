@@ -456,7 +456,7 @@ regtest wallet in its release builds; do not offer regtest in yours.
 `maxPayments`: when your signer limits one transaction (an offline or
 hardware signer with an output or request-size cap), set the largest number
 of payees you can pay in one transaction, at least 2 and only with
-`multiRecipient`. The app then splits a settle-up into several requests of
+`multiRecipient`. The app then splits its payments into several requests of
 at most that many, and the core refuses any request above it before it
 reaches your queue (CONNECT §6.1, §6.2 rule 10). Leave it 0 when you have
 no limit beyond the protocol's.
@@ -662,7 +662,7 @@ for (final r in connector.requests) {
 
 **In doubt, answer `BuiltUnsent`.** A broadcast that errored, timed out or
 was interrupted may still land; answering `NotBuilt` for it lets the app
-pay the same debt twice. Pass the txid whenever you have it; without it the
+make the same payment twice. Pass the txid whenever you have it; without it the
 app has nothing to look for in your history.
 
 `Broadcast` takes the 32-byte transaction id **in explorer byte order**:

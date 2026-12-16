@@ -141,7 +141,7 @@ fn pair_pay_rekey_revoke_over_http() {
     assert_eq!(pa.confirmation_code, pw.confirmation_code);
     let (mut a, mut w) = (pa.session, pw.session);
 
-    // one settle-up paying two creditors in one request
+    // one request paying two payees in one transaction
     let ua = |b: u8| {
         unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard([b; 43]))])
             .unwrap()

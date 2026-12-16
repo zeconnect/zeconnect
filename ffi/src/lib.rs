@@ -144,8 +144,8 @@ pub struct WalletHello {
     /// 2..=65535 with `multi_recipient`, or 0 for no declared limit. A
     /// wallet whose signer caps one transaction declares that cap here.
     pub max_payments: u16,
-    /// Takes swap payment requests (`swaps`, SWAP §2): pays a debt owed in
-    /// another asset through a swap provider of its own choosing.
+    /// Takes swap payment requests (`swaps`, SWAP §2): makes a payment due
+    /// in another asset through a swap provider of its own choosing.
     pub swaps: bool,
     /// Takes the return of a same-device pairing without a code
     /// (`handoffReturn`, §2.2).
@@ -544,7 +544,7 @@ fn status_from_core(s: core::messages::ResultStatus) -> ResultStatus {
     }
 }
 
-/// A debt paid by a swap (SWAP §2): exactly `zat` sent to the provider's
+/// A payment made by a swap (SWAP §2): exactly `zat` sent to the provider's
 /// deposit, paying `recipient` in `asset` on `chain`. `label` is who is
 /// paid, or empty.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

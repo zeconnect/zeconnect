@@ -515,7 +515,7 @@ fn max_payments_crosses_the_boundary_and_is_enforced() {
     // original: 3 payees to a wallet that takes 2
     assert_eq!(a.request_payment(payees(3)).unwrap_err(), ConnectError::TooManyPayments { max: 2 });
     assert!(a.info().unwrap().pending_requests.is_empty());
-    // honest: 2, then the remaining 1, as an app splits a settle-up
+    // honest: 2, then the remaining 1, as an app splits its payments
     for n in [2u8, 1] {
         let sent = a.request_payment(payees(n)).unwrap();
         let Event::PaymentRequest { payments, .. } = w.receive(got(&sent.outgoing)).unwrap() else { panic!() };

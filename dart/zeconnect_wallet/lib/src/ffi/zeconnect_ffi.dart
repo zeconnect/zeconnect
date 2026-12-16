@@ -1467,7 +1467,7 @@ class SwapPaymentResult {
   int get hashCode => Object.hash(requestId, status, txid, provider, depositAddress, depositMemo, reference, reason);
 }
 
-/// A debt paid by a swap (SWAP §2): exactly `zat` sent to the provider's
+/// A payment made by a swap (SWAP §2): exactly `zat` sent to the provider's
 /// deposit, paying `recipient` in `asset` on `chain`. `label` is who is
 /// paid, or empty.
 class SwapPaymentSpec {
@@ -1745,8 +1745,8 @@ class WalletHello {
     /// 2..=65535 with `multi_recipient`, or 0 for no declared limit. A
     /// wallet whose signer caps one transaction declares that cap here.
     required this.maxPayments,
-    /// Takes swap payment requests (`swaps`, SWAP §2): pays a debt owed in
-    /// another asset through a swap provider of its own choosing.
+    /// Takes swap payment requests (`swaps`, SWAP §2): makes a payment due
+    /// in another asset through a swap provider of its own choosing.
     required this.swaps,
     /// Takes the return of a same-device pairing without a code
     /// (`handoffReturn`, §2.2).
@@ -1765,8 +1765,8 @@ class WalletHello {
   /// 2..=65535 with `multi_recipient`, or 0 for no declared limit. A
   /// wallet whose signer caps one transaction declares that cap here.
   final int maxPayments;
-  /// Takes swap payment requests (`swaps`, SWAP §2): pays a debt owed in
-  /// another asset through a swap provider of its own choosing.
+  /// Takes swap payment requests (`swaps`, SWAP §2): makes a payment due
+  /// in another asset through a swap provider of its own choosing.
   final bool swaps;
   /// Takes the return of a same-device pairing without a code
   /// (`handoffReturn`, §2.2).

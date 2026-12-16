@@ -46,7 +46,7 @@ sent, not that the recipient was paid.
 
 # Motivation
 
-A debt can be owed in an asset other than ZEC, such as USDC on Base. The
+A payment can be due in an asset other than ZEC, such as USDC on Base. The
 wallet already holds the keys, chooses its providers and keeps the refund
 address, so it is the party that can run the swap; the app names only what
 is sent and what the recipient is paid in.
@@ -113,7 +113,7 @@ document.
 
 ## 2. Swap payment (A → W type 0x16, W → A type 0x17)
 
-A debt owed in another asset on another chain is paid by a swap: ZEC goes
+A payment due in another asset on another chain is made by a swap: ZEC goes
 to a provider's deposit address and the provider delivers the asset to the
 recipient. The wallet chooses the provider, takes the quote, pays the
 deposit and holds the refund; A names only what is sent and what the

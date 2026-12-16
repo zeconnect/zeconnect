@@ -997,12 +997,12 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    MUST refuse the whole request (§6.3 status 2) and builds nothing else in its
    place.
 10. **Payment limit.** A request MUST NOT carry more payments than a
-   WalletHello's `max_payments`, when it is present. When a settle-up has
-   more payees than that, A splits it into several requests, each within
-   the limit; how A groups the payees is A's choice. Each request is paid
-   by its own transaction, so the rule 4 single-transaction guarantee
-   covers each request, not the whole settle-up: A tracks every request
-   separately and treats the settle-up as paid only when each is.
+   WalletHello's `max_payments`, when it is present. When A has more
+   payments to make than that, it splits them into several requests, each
+   within the limit; how A groups the payees is A's choice. Each request is
+   paid by its own transaction, so the rule 4 single-transaction guarantee
+   covers each request, not the whole set: A tracks every request
+   separately and treats the set as paid only when each is.
 11. **Duplicate rule.** A request id is used once in a session. W keeps one
    record of the last 1024 request ids it received (0x10 and 0x16) or
    answered 6 for (§6.4), and MUST refuse a request whose id is in it; the refused request is never shown. An id that has left the record
@@ -1083,8 +1083,9 @@ knows no signed transaction for the request exists — it stopped before
 signing, or it destroyed what it built before any of it was handed to a
 network component. Any failure after signing (a broadcast that errored,
 timed out, was cut off, or whose outcome the wallet cannot read) is status
-3, never 2. Reporting 2 for a transaction that then lands lets A pay the
-debt twice; this protocol has no remedy for an overpayment.
+3, never 2. Reporting 2 for a transaction that then lands lets A ask for
+the same payment again and have it paid twice; this protocol has no remedy
+for an overpayment.
 
 A receiver MUST refuse a result whose status is not 0..=3, a status-0 result
 whose txid is all zero or whose reason is not empty, and a status-1 or
@@ -1199,7 +1200,7 @@ entry                = txid         [32]  the queried txid
 **A MUST NOT treat 4 (unread) as 3 (absent).** Absent is evidence that a
 transaction will not land through this wallet; unread is no evidence. An
 app that clears a pending send, or withdraws a payment record, on an
-unread answer lets the transaction go out while the debt is asked for
+unread answer lets the transaction go out while the payment is asked for
 again — paid twice, with no remedy. **A wallet in doubt answers 4**: when
 its history is not fully scanned, or a read fails, for any txid it cannot
 place.
