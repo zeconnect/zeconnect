@@ -1,0 +1,353 @@
+//! zeconnect_web_e2e MAILBOX_BIN_DIR PKG_DIR README
+//!
+//! Runs the first `js` block under README's `## Usage` in headless Chrome
+//! (`$CHROME`, default `google-chrome`) as it stands, and plays the wallet
+//! with the core. MAILBOX_BIN_DIR holds `zeconnect-mailbox` and
+//! `zeconnect-ohttp-relay`; PKG_DIR is `web/tools/build.sh`'s output built
+//! with `--features dev-relay`. The page, the mailbox and the relay each
+//! listen on their own loopback port, so every mailbox call the page makes
+//! is a cross-origin fetch. Exits 0 when the page paired, got the wallet's
+//! result and the answer to its status query, and the wallet saw the
+//! request the page made; otherwise 1, naming the step.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use zcash_address::unified::{self, Encoding, Receiver as Rcv, Revision, Uitem};
+use zcash_protocol::consensus::NetworkType;
+use zeconnect::crypto::OsEntropy;
+use zeconnect::handshake::WalletPairing;
+use zeconnect::messages::*;
+use zeconnect::ohttp::{GATEWAY_PATH, Op, encapsulate, keys_hash};
+use zeconnect::session::{Event, Session};
+
+type Result<T> = std::result::Result<T, String>;
+
+const TIMEOUT: Duration = Duration::from_secs(90);
+const AMOUNT_ZAT: u64 = 10_000;
+const TXID: [u8; 32] = [0x42; 32];
+const HEIGHT: u32 = 3_000_000;
+
+const HARNESS: &str = r#"<!DOCTYPE html>
+<meta charset="utf-8">
+<script type="module">
+const report = (kind, value = "") => fetch("/report", { method: "POST", body: kind + "\n" + value });
+const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+const bytes = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
+try {
+  const q = new URLSearchParams(location.search);
+  const { pair, pay, status } = await import("./pkg/usage.js");
+  const { Payee, Session } = await import("./pkg/zeconnect_web.js");
+  const { Mailbox } = await import("./pkg/mailbox.js");
+  const mailbox = new Mailbox({ relay: q.get("relay"), ohttpRelay: q.get("ohttp"), keysHash: bytes(q.get("keysHash")) });
+  let saved = null;
+  const page = { show: (t) => report("offer", t), confirm: (c) => report("code", c), save: async (b) => { saved = b; } };
+  const session = await pair(mailbox, "Example App", 50000000n, page);
+  const r = await pay(session, mailbox, [new Payee(q.get("address"), BigInt(q.get("zat")), "Example")], page);
+  await report("result", `${r.status} ${hex(r.txid)} ${hex(r.requestId)}`);
+  const s = await status(Session.fromBytes(saved), mailbox, r.requestId, page);
+  await report("status", `${s.status} ${s.height} ${hex(s.txid)}`);
+  await report("done");
+} catch (e) {
+  await report("error", String((e && e.stack) || e));
+}
+</script>
+"#;
+
+struct Kill(Child);
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn free_port() -> Result<u16> {
+    Ok(TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port())
+}
+
+fn wait_up(port: u16) -> Result<()> {
+    for _ in 0..200 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!("port {port} never opened"))
+}
+
+/// The first ```js block after `## Usage`.
+fn usage_block(readme: &str) -> Result<String> {
+    let at = readme.find("\n## Usage\n").ok_or("README has no ## Usage")?;
+    let rest = &readme[at..];
+    let start = rest.find("```js\n").ok_or("## Usage has no js block")? + "```js\n".len();
+    let len = rest[start..].find("\n```").ok_or("unterminated js block")?;
+    Ok(rest[start..start + len + 1].to_owned())
+}
+
+/// Serves the harness at `/`, the README block at `/pkg/usage.js`, the
+/// files of `pkg`, and takes the page's reports at `POST /report`.
+fn serve_page(listener: TcpListener, pkg: PathBuf, usage: String, reports: Sender<(String, String)>) {
+    for stream in listener.incoming().flatten() {
+        let (pkg, usage, reports) = (pkg.clone(), usage.clone(), reports.clone());
+        std::thread::spawn(move || {
+            let _ = answer(stream, &pkg, &usage, &reports);
+        });
+    }
+}
+
+fn answer(mut s: TcpStream, pkg: &Path, usage: &str, reports: &Sender<(String, String)>) -> std::io::Result<()> {
+    let mut r = BufReader::new(s.try_clone()?);
+    let mut line = String::new();
+    r.read_line(&mut line)?;
+    let mut parts = line.split_whitespace();
+    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("").to_owned());
+    let mut len = 0usize;
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h)? == 0 || h == "\r\n" {
+            break;
+        }
+        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+            len = v.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0u8; len.min(1 << 20)];
+    r.read_exact(&mut body)?;
+    let path = path.split('?').next().unwrap_or("");
+    let (status, ctype, out): (&str, &str, Vec<u8>) = match (method, path) {
+        ("GET", "/") => ("200 OK", "text/html", HARNESS.as_bytes().to_vec()),
+        ("GET", "/pkg/usage.js") => ("200 OK", "text/javascript", usage.as_bytes().to_vec()),
+        ("POST", "/report") => {
+            let text = String::from_utf8_lossy(&body).into_owned();
+            let (kind, value) = text.split_once('\n').unwrap_or((&text, ""));
+            let _ = reports.send((kind.to_owned(), value.to_owned()));
+            ("204 No Content", "text/plain", Vec::new())
+        }
+        ("GET", p) => match p.strip_prefix("/pkg/").filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && !n.starts_with('.')) {
+            Some(name) => match std::fs::read(pkg.join(name)) {
+                Ok(b) if name.ends_with(".wasm") => ("200 OK", "application/wasm", b),
+                Ok(b) if name.ends_with(".js") => ("200 OK", "text/javascript", b),
+                _ => ("404 Not Found", "text/plain", Vec::new()),
+            },
+            None => ("404 Not Found", "text/plain", Vec::new()),
+        },
+        _ => ("404 Not Found", "text/plain", Vec::new()),
+    };
+    write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len())?;
+    s.write_all(&out)
+}
+
+/// The wallet's mailbox client, through the relay like the page's.
+struct Net {
+    agent: ureq::Agent,
+    relay: String,
+    keys: Vec<u8>,
+    hash: [u8; 32],
+}
+
+impl Net {
+    fn call(&self, op: Op, id: &[u8; 16], frame: &[u8]) -> Result<(u16, Vec<u8>)> {
+        let (req, key) = encapsulate(&self.keys, &self.hash, op, id, frame).map_err(|e| format!("{e:?}"))?;
+        let mut r = self
+            .agent
+            .post(&self.relay)
+            .header("Content-Type", "message/ohttp-req")
+            .send(&req[..])
+            .map_err(|e| e.to_string())?;
+        let body = r.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+        key.open_mailbox(&body).map_err(|e| format!("{e:?}"))
+    }
+    fn put(&self, id: &[u8; 16], frame: &[u8]) -> Result<()> {
+        match self.call(Op::Put, id, frame)?.0 {
+            201 => Ok(()),
+            s => Err(format!("wallet PUT answered {s}")),
+        }
+    }
+    /// GET then DELETE: the wallet here keeps what it read in memory.
+    fn take(&self, id: &[u8; 16]) -> Result<Option<Vec<u8>>> {
+        let (status, body) = self.call(Op::Get, id, &[])?;
+        if status != 200 {
+            return Ok(None);
+        }
+        self.call(Op::Delete, id, &[])?;
+        Ok(Some(body))
+    }
+    fn wait(&self, id: &[u8; 16], end: Instant, what: &str) -> Result<Vec<u8>> {
+        while Instant::now() < end {
+            if let Some(f) = self.take(id)? {
+                return Ok(f);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Err(format!("no {what} from the page"))
+    }
+    fn next_event(&self, s: &mut Session, end: Instant, what: &str) -> Result<Event> {
+        while Instant::now() < end {
+            for id in s.poll_ids(4) {
+                if let Some(f) = self.take(&id)? {
+                    return s.receive(&id, &f, &mut OsEntropy).map_err(|e| format!("{e:?}"));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Err(format!("no {what} from the page"))
+    }
+}
+
+fn expect(reports: &Receiver<(String, String)>, kind: &str, end: Instant) -> Result<String> {
+    let left = end.saturating_duration_since(Instant::now());
+    match reports.recv_timeout(left) {
+        Ok((k, v)) if k == kind => Ok(v),
+        Ok((k, v)) if k == "error" => Err(format!("the page failed: {v}")),
+        Ok((k, v)) => Err(format!("the page reported {k} {v}, want {kind}")),
+        Err(_) => Err(format!("the page reported no {kind}")),
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [bins, pkg, readme] = &args[..] else {
+        return Err("usage: zeconnect_web_e2e MAILBOX_BIN_DIR PKG_DIR README".into());
+    };
+    let usage = usage_block(&std::fs::read_to_string(readme).map_err(|e| format!("{readme}: {e}"))?)?;
+    let chrome = std::env::var("CHROME").unwrap_or_else(|_| "google-chrome".into());
+    let end = Instant::now() + TIMEOUT;
+
+    let (mp, rp) = (free_port()?, free_port()?);
+    let mut m = Command::new(Path::new(bins).join("zeconnect-mailbox"))
+        .arg(format!("127.0.0.1:{mp}"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("zeconnect-mailbox: {e}"))?;
+    let mut line = String::new();
+    BufReader::new(m.stdout.take().ok_or("no mailbox stdout")?).read_line(&mut line).map_err(|e| e.to_string())?;
+    let _mailbox = Kill(m);
+    let printed = line.trim().strip_prefix("keys_hash ").ok_or(format!("mailbox printed {line:?}"))?.to_owned();
+    wait_up(mp)?;
+    let gateway = format!("http://127.0.0.1:{mp}{GATEWAY_PATH}");
+    let _relay = Kill(
+        Command::new(Path::new(bins).join("zeconnect-ohttp-relay"))
+            .args([format!("127.0.0.1:{rp}"), gateway.clone()])
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("zeconnect-ohttp-relay: {e}"))?,
+    );
+    wait_up(rp)?;
+    let relay = format!("http://127.0.0.1:{rp}/");
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into();
+    let keys = agent.get(&gateway).call().map_err(|e| e.to_string())?.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+    if hex(&keys_hash(&keys)) != printed {
+        return Err("the gateway serves another configuration than the one printed".into());
+    }
+
+    let page_listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let page_port = page_listener.local_addr().map_err(|e| e.to_string())?.port();
+    let (tx, reports) = channel();
+    let pkg = PathBuf::from(pkg);
+    std::thread::spawn(move || serve_page(page_listener, pkg, usage, tx));
+
+    let address = unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Rcv::Orchard([7; 43]))])
+        .map_err(|e| e.to_string())?
+        .encode(&NetworkType::Test);
+    let url = format!(
+        "http://127.0.0.1:{page_port}/?relay=http://127.0.0.1:{mp}&ohttp={relay}&keysHash={printed}&address={address}&zat={AMOUNT_ZAT}"
+    );
+    let profile = std::env::temp_dir().join(format!("zeconnect-web-e2e-{}", std::process::id()));
+    let _chrome = Kill(
+        Command::new(&chrome)
+            .args(["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check"])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(&url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{chrome}: {e}"))?,
+    );
+
+    // Pairing, as the wallet.
+    let offer = expect(&reports, "offer", end)?;
+    println!("page: offer shown");
+    let hello = WalletHello { wallet_name: "Example Wallet".into(), network: Network::Test, caps: CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES, max_payments: 0 };
+    let mut wp = WalletPairing::from_offer_text(&offer, now(), hello).map_err(|e| format!("offer: {e:?}"))?;
+    let route = wp.route();
+    if hex(&route.keys_hash) != printed {
+        return Err("the offer names another gateway configuration".into());
+    }
+    let net = Net { agent, relay, keys, hash: route.keys_hash };
+    let m0 = net.wait(&wp.msg0_id(), end, "message 0")?;
+    let m1 = wp.on_msg0(&m0, now(), &mut OsEntropy).map_err(|e| format!("message 0: {e:?}"))?;
+    net.put(&m1.id, &m1.frame)?;
+    let m2 = net.wait(&wp.msg2_id(), end, "message 2")?;
+    let paired = wp.on_msg2(&m2, now()).map_err(|e| format!("message 2: {e:?}"))?;
+    let code = expect(&reports, "code", end)?;
+    if code != paired.confirmation_code {
+        return Err(format!("the page shows {code}, the wallet {}", paired.confirmation_code));
+    }
+    println!("paired: both sides show {code}");
+    let mut w = paired.session;
+
+    // The request, and the wallet's result.
+    let Event::PaymentRequest { request_id, payments, .. } = net.next_event(&mut w, end, "payment request")? else {
+        return Err("the wallet received something other than a payment request".into());
+    };
+    if payments.len() != 1 || payments[0].address != address || payments[0].amount_zat != AMOUNT_ZAT {
+        return Err(format!("the wallet was asked for {payments:?}"));
+    }
+    println!("wallet: asked for {AMOUNT_ZAT} zat to the page's payee");
+    let result = PaymentResult { request_id, status: ResultStatus::Broadcast, txid: TXID, reason: String::new() };
+    let out = w.send_result(&result).map_err(|e| format!("{e:?}"))?;
+    net.put(&out.id, &out.frame)?;
+    let got = expect(&reports, "result", end)?;
+    let want = format!("broadcast {} {}", hex(&TXID), hex(&request_id));
+    if got != want {
+        return Err(format!("the page read the result as {got}, want {want}"));
+    }
+    println!("page: result {got}");
+
+    // The status query from the restored session, and the wallet's answer.
+    let Event::RequestStatusQuery(q) = net.next_event(&mut w, end, "status query")? else {
+        return Err("the wallet received something other than a status query".into());
+    };
+    if q.request_id != request_id {
+        return Err("the status query names another request".into());
+    }
+    let answer = RequestStatusAnswer { query_id: q.query_id, request_id, state: RequestState::Mined, txid: TXID, height: HEIGHT };
+    let out = w.answer_request_status(&answer).map_err(|e| format!("{e:?}"))?;
+    net.put(&out.id, &out.frame)?;
+    let got = expect(&reports, "status", end)?;
+    let want = format!("mined {HEIGHT} {}", hex(&TXID));
+    if got != want {
+        return Err(format!("the page read the status as {got}, want {want}"));
+    }
+    println!("page: status {got}");
+    expect(&reports, "done", end)?;
+    let _ = std::fs::remove_dir_all(&profile);
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("e2e: {e}");
+        std::process::exit(1);
+    }
+    println!("e2e: passed");
+}

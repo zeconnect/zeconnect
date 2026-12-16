@@ -1,0 +1,13 @@
+[package]
+name = "zeconnect_web_e2e"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Runs web/README.md's Usage block in headless Chrome against a local mailbox and relay, playing the wallet"
+publish = false
+
+[dependencies]
+ureq = { version = "=3.5.2", default-features = false }
+zcash_address = "=0.14.0"
+zcash_protocol = "=0.11.0"
+zeconnect = { path = "../../core", features = ["dev-relay"] }

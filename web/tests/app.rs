@@ -1,0 +1,209 @@
+//! The binding as a page calls it, against the core's wallet side in the
+//! same memory: pairing, a request and its result, a status query, rekey,
+//! revoke, a saved session, mailbox sealing, and the binding's refusals.
+//! Runs in a browser only (wasm-bindgen-test-runner); see web/README.md.
+#![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+
+use wasm_bindgen::{JsError, JsValue};
+use wasm_bindgen_test::wasm_bindgen_test as test;
+use zcash_address::unified::{self, Encoding, Receiver, Revision, Uitem};
+use zcash_address::{ToAddress, ZcashAddress};
+use zcash_protocol::consensus::NetworkType;
+use zeconnect::crypto::OsEntropy;
+use zeconnect::handshake::WalletPairing;
+use zeconnect::messages::*;
+use zeconnect::session::Event as CoreEvent;
+use zeconnect_web::*;
+
+const NOW: u64 = 1_800_000_000;
+
+fn message(e: JsError) -> String {
+    js_sys::Error::from(JsValue::from(e)).message().into()
+}
+
+fn orchard(b: u8) -> String {
+    unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard([b; 43]))])
+        .unwrap()
+        .encode(&NetworkType::Test)
+}
+
+fn wallet_hello() -> WalletHello {
+    WalletHello {
+        wallet_name: "Example Wallet".into(),
+        network: Network::Test,
+        caps: CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES,
+        max_payments: 0,
+    }
+}
+
+fn offer() -> AppPairing {
+    AppPairing::new("https://relay.example".into(), "https://ohttp.example".into(), &[5; 32], "Example App".into(), 50_000_000, NOW, 120)
+        .unwrap()
+}
+
+/// Message 0 and 1 between the binding (app) and the core (wallet).
+fn to_msg1(app: &AppPairing) -> (WalletPairing, zeconnect::Outgoing) {
+    let mut wp = WalletPairing::from_offer_text(&app.offer_text().unwrap(), NOW, wallet_hello()).unwrap();
+    let m0 = app.msg0();
+    assert_eq!(m0.id, wp.msg0_id());
+    let m1 = wp.on_msg0(&m0.frame, NOW, &mut OsEntropy).unwrap();
+    assert_eq!(m1.id.to_vec(), app.msg1_id());
+    (wp, m1)
+}
+
+fn pair() -> (Session, zeconnect::session::Session, Paired) {
+    let mut app = offer();
+    let (mut wp, m1) = to_msg1(&app);
+    let paired = app.on_msg1(&m1.id, &m1.frame, NOW).unwrap();
+    assert_eq!(paired.msg2.id, wp.msg2_id());
+    let pw = wp.on_msg2(&paired.msg2.frame, NOW).unwrap();
+    assert_eq!(pw.confirmation_code, paired.confirmation_code);
+    (app.take_session().unwrap(), pw.session, paired)
+}
+
+fn wallet_receives(w: &mut zeconnect::session::Session, out: &Outgoing) -> CoreEvent {
+    w.receive(&out.id.clone().try_into().unwrap(), &out.frame, &mut OsEntropy).unwrap()
+}
+
+fn app_receives(a: &mut Session, out: &zeconnect::Outgoing) -> Event {
+    a.receive(&out.id, &out.frame).unwrap()
+}
+
+#[test]
+fn pairing_reports_what_the_wallet_declared() {
+    let (_, _, p) = pair();
+    assert_eq!(p.wallet_name, "Example Wallet");
+    assert_eq!(p.network, "test");
+    assert!(p.multi_recipient && p.nu63 && p.queries);
+    assert_eq!(p.max_payments, 0);
+    assert_eq!(p.confirmation_code.len(), 6);
+}
+
+#[test]
+fn message1_from_another_mailbox_id_is_refused_and_the_pairing_stays_usable() {
+    let mut app = offer();
+    let (_, m1) = to_msg1(&app);
+    let mut other = m1.id;
+    other[0] ^= 1;
+    let e = message(app.on_msg1(&other, &m1.frame, NOW).err().unwrap());
+    assert_eq!(e, "Malformed(\"frame from another mailbox id\")");
+    assert_eq!(message(app.on_msg1(&m1.id[..15], &m1.frame, NOW).err().unwrap()), "Malformed(\"mailbox id must be 16 bytes\")");
+    assert!(app.on_msg1(&m1.id, &m1.frame, NOW).is_ok());
+}
+
+#[test]
+fn the_session_is_handed_out_once_and_only_after_pairing() {
+    let mut app = offer();
+    assert_eq!(message(app.take_session().err().unwrap()), "State(\"pairing not complete\")");
+    let (_, m1) = to_msg1(&app);
+    app.on_msg1(&m1.id, &m1.frame, NOW).unwrap();
+    assert!(app.take_session().is_ok());
+    assert!(app.take_session().is_err());
+}
+
+#[test]
+fn an_offer_lifetime_out_of_range_and_a_short_keys_hash_are_refused() {
+    let new = |hash: &[u8], ttl| AppPairing::new("https://relay.example".into(), "https://ohttp.example".into(), hash, "A".into(), 1, NOW, ttl);
+    assert!(new(&[5; 32], 300).is_ok());
+    assert_eq!(message(new(&[5; 32], 301).err().unwrap()), "State(\"offer lifetime must be 1..=300 s\")");
+    assert_eq!(message(new(&[5; 31], 120).err().unwrap()), "Malformed(\"keys_hash must be 32 bytes\")");
+}
+
+#[test]
+fn a_request_its_result_and_a_status_query() {
+    let (mut a, mut w, _) = pair();
+    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, Some("Example".into())), Payee::new(orchard(2), 20_000, None)]).unwrap();
+    let request_id: [u8; 16] = sent.id.clone().try_into().unwrap();
+    let CoreEvent::PaymentRequest { request_id: got, payments, .. } = wallet_receives(&mut w, &sent.outgoing) else {
+        panic!("not a payment request")
+    };
+    assert_eq!(got, request_id);
+    assert_eq!(payments.iter().map(|p| p.amount_zat).collect::<Vec<_>>(), vec![10_000, 20_000]);
+    assert_eq!(a.request_code(&sent.id).unwrap(), w.request_code(&request_id).unwrap());
+
+    let txid = [0x42; 32];
+    let r = w.send_result(&PaymentResult { request_id, status: ResultStatus::Broadcast, txid, reason: String::new() }).unwrap();
+    let ev = app_receives(&mut a, &r);
+    assert_eq!(ev.kind, "paymentResult");
+    assert_eq!(ev.request_id.as_deref(), Some(&request_id[..]));
+    assert_eq!(ev.status.as_deref(), Some("broadcast"));
+    assert_eq!(ev.txid.as_deref(), Some(&txid[..]));
+    assert_eq!(ev.reason.as_deref(), Some(""));
+
+    let q = a.query_request_status(&sent.id).unwrap();
+    let CoreEvent::RequestStatusQuery(query) = wallet_receives(&mut w, &q.outgoing) else { panic!("not a query") };
+    assert_eq!(query.query_id.to_vec(), q.id);
+    let answer = RequestStatusAnswer { query_id: query.query_id, request_id, state: RequestState::Mined, txid, height: 3_000_000 };
+    let ev = app_receives(&mut a, &w.answer_request_status(&answer).unwrap());
+    assert_eq!(ev.kind, "requestStatus");
+    assert_eq!(ev.query_id, Some(q.id));
+    assert_eq!(ev.status.as_deref(), Some("mined"));
+    assert_eq!(ev.height, Some(3_000_000));
+    assert_eq!(ev.txid.as_deref(), Some(&txid[..]));
+}
+
+#[test]
+fn a_declined_request_reads_declined_with_its_reason() {
+    let (mut a, mut w, _) = pair();
+    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, None)]).unwrap();
+    let request_id: [u8; 16] = sent.id.clone().try_into().unwrap();
+    wallet_receives(&mut w, &sent.outgoing);
+    let r = w.send_result(&PaymentResult { request_id, status: ResultStatus::Declined, txid: [0; 32], reason: "No".into() }).unwrap();
+    let ev = app_receives(&mut a, &r);
+    assert_eq!((ev.status.as_deref(), ev.reason.as_deref()), (Some("declined"), Some("No")));
+}
+
+#[test]
+fn a_transparent_payee_is_refused_by_the_core() {
+    let (mut a, _, _) = pair();
+    let t = ZcashAddress::from_transparent_p2pkh(NetworkType::Test, [7; 20]).encode();
+    assert_eq!(message(a.request_payment(vec![Payee::new(t, 10_000, None)]).err().unwrap()), "NotShielded");
+    assert!(a.request_payment(vec![Payee::new(orchard(1), 10_000, None)]).is_ok());
+}
+
+#[test]
+fn a_saved_session_restores_and_reads_the_next_frame() {
+    let (mut a, mut w, _) = pair();
+    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, None)]).unwrap();
+    let saved = a.to_bytes().unwrap();
+    let request_id: [u8; 16] = sent.id.clone().try_into().unwrap();
+    wallet_receives(&mut w, &sent.outgoing);
+    let r = w.send_result(&PaymentResult { request_id, status: ResultStatus::Broadcast, txid: [1; 32], reason: String::new() }).unwrap();
+    let mut restored = Session::from_bytes(&saved).unwrap();
+    assert!(restored.poll_ids(4).iter().any(|id| id.to_vec() == r.id));
+    assert_eq!(app_receives(&mut restored, &r).status.as_deref(), Some("broadcast"));
+    assert!(Session::from_bytes(&saved[1..]).is_err());
+}
+
+#[test]
+fn rekey_and_revoke() {
+    let (mut a, mut w, _) = pair();
+    let offer = a.start_rekey(NOW).unwrap();
+    let CoreEvent::Rekeyed { epoch, reply: Some(accept) } = wallet_receives(&mut w, &offer) else { panic!("no accept") };
+    let ev = app_receives(&mut a, &accept);
+    assert_eq!((ev.kind.as_str(), ev.epoch, ev.reply.is_none()), ("rekeyed", Some(epoch), true));
+    let bye = a.revoke().unwrap();
+    assert!(matches!(wallet_receives(&mut w, &bye), CoreEvent::Revoked));
+    assert!(a.request_payment(vec![Payee::new(orchard(1), 10_000, None)]).is_err());
+}
+
+#[test]
+fn mailbox_operations_seal_for_the_gateway_and_open_its_answer() {
+    let g = zeconnect::ohttp::Gateway::from_seed(7, &[9; 32]).unwrap();
+    let hash = ohttp_keys_hash(g.keys());
+    let id = [0xab; 16];
+    let frame = vec![0x5a; 4096];
+    for (op, body) in [("put", &frame[..]), ("get", &[][..]), ("delete", &[][..])] {
+        let req = OhttpRequest::new(g.keys(), &hash, op, &id, body).unwrap();
+        let (got, sealer) = g.open(&req.body()).unwrap();
+        let got = got.unwrap();
+        assert_eq!((got.id, got.frame.as_slice()), (id, body));
+        let answer = req.open(&sealer.seal_mailbox(200, &frame, &mut OsEntropy).unwrap()).unwrap();
+        assert_eq!((answer.status, answer.body.len()), (200, 4096));
+    }
+    let mut other = hash.clone();
+    other[0] ^= 1;
+    assert!(OhttpRequest::new(g.keys(), &other, "get", &id, &[]).is_err());
+    assert_eq!(message(OhttpRequest::new(g.keys(), &hash, "post", &id, &[]).err().unwrap()), "Malformed(\"op must be put, get or delete\")");
+    assert!(OhttpRequest::new(g.keys(), &hash, "put", &id, &frame[1..]).is_err());
+}
