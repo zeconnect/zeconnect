@@ -1045,11 +1045,20 @@ class WalletConnector extends ChangeNotifier {
 
   // ------------------------------------------------------------- timer
 
-  /// Polls every [pollEvery] until [stop] or [dispose].
+  /// Polls every [pollEvery] until [stop] or [dispose]. A tick while the
+  /// previous tick's poll is queued or running is skipped, so at most one
+  /// timer poll waits ahead of any other action.
   void start() {
     _timer?.cancel();
-    _timer = Timer.periodic(pollEvery, (_) => poll());
+    _timer = Timer.periodic(pollEvery, (_) {
+      if (_ticking) return;
+      _ticking = true;
+      poll().whenComplete(() => _ticking = false);
+    });
   }
+
+  /// A poll started by the timer is queued or running.
+  bool _ticking = false;
 
   void stop() {
     _timer?.cancel();

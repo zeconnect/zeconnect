@@ -54,6 +54,7 @@ void main() {
     bool handoffReturn = false,
     RequestStatusHandler? requestStatus,
     TxStatusHandler? txStatus,
+    Duration pollEvery = const Duration(hours: 1),
   }) =>
       WalletConnector(
         wallet: WalletHello(
@@ -68,7 +69,7 @@ void main() {
         store: store,
         mailboxFactory: client?.wrap,
         clock: () => now,
-        pollEvery: const Duration(hours: 1),
+        pollEvery: pollEvery,
         requestStatus: !queries
             ? null
             : requestStatus ?? (_) async => const RequestReport(RequestState.unknown),
@@ -87,6 +88,7 @@ void main() {
     bool swaps = false,
     RequestStatusHandler? requestStatus,
     TxStatusHandler? txStatus,
+    Duration pollEvery = const Duration(hours: 1),
   }) async {
     final st = store ?? MemoryWalletStore();
     final w = connector(st,
@@ -97,7 +99,8 @@ void main() {
         maxPayments: maxPayments,
         swaps: swaps,
         requestStatus: requestStatus,
-        txStatus: txStatus);
+        txStatus: txStatus,
+        pollEvery: pollEvery);
     expect(await w.open(), isA<Done<void>>());
     final app = AppDriver(server.route, () => now);
     final text = await app.offer();
@@ -131,6 +134,40 @@ void main() {
   }
 
   Uint8List bytes(int n, int v) => Uint8List.fromList(List.filled(n, v));
+
+  test('the timer polls one round at a time: an answer waits for at most the round under way', () async {
+    final sw = SwitchableClient();
+    final (w, app, _) = await paired(client: sw, pollEvery: const Duration(milliseconds: 100));
+    final id = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+    await nextRequest(w);
+    // Each GET takes 0.5 s, so every round outlasts several ticks.
+    sw.getDelay = const Duration(milliseconds: 500);
+    w.start();
+    await Future<void>.delayed(const Duration(seconds: 3));
+    final took = Stopwatch()..start();
+    final o = await w.answer(id, const Declined());
+    took.stop();
+    w.stop();
+    expect(o, isA<Done<void>>());
+    expect(took.elapsed, lessThan(const Duration(seconds: 3)), reason: 'ticks are not queued behind slow rounds');
+    w.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('the timer alone reads a request the app sends, round after round', () async {
+    final (w, app, _) = await paired(pollEvery: const Duration(milliseconds: 50));
+    w.start();
+    for (var n = 1; n <= 2; n++) {
+      await app.request([PaymentSpec(address: orchardUa2, amountZat: 1000 + n, label: null)]);
+      for (var i = 0; i < 200 && w.requests.length < n; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(w.requests, hasLength(n));
+    }
+    w.stop();
+    w.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('a later offer for the same relay with another route gets a new mailbox client', () async {
     final routes = <MailboxRoute>[];
