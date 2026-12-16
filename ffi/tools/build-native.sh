@@ -3,7 +3,7 @@
 # generates the Dart binding, into a Flutter app's tree:
 #
 #   APP_DIR=<flutter app> tools/build-native.sh [host|android|ios|dart|all|check]
-#   tools/build-native.sh package
+#   tools/build-native.sh [package|stage|release|release-check|stamp]
 #
 #   <APP_DIR>/lib/src/ffi/zeconnect_ffi.dart       Dart binding (BINDING_DIR overrides)
 #   <APP_DIR>/android/app/src/main/jniLibs/<abi>/   libzeconnect_ffi.so, for
@@ -14,11 +14,9 @@
 #
 # `package` builds the host library and writes the binding into the wallet
 # package (dart/zeconnect_wallet/lib/src/ffi), then checks that one stamp; it
-# needs no APP_DIR. A wallet app that uses the package links the package's
-# binding, never one of its own, so its native libraries are built with
-#   APP_DIR=<wallet app> BINDING_DIR=<this repo>/dart/zeconnect_wallet/lib/src/ffi \
-#     tools/build-native.sh all
-# and `check` then covers the package's binding and the app's libraries.
+# needs no APP_DIR. A wallet app that uses the package gets the package's
+# binding and, from the plugin, its native libraries (`release` below); it
+# builds none into its own tree.
 #
 # Every artefact gets a STAMP file: a hash of the Rust sources, lock files,
 # profile and features it was built from. `check` refuses when any artefact's
@@ -30,17 +28,63 @@
 # refuses at startup a library whose build_info() reports dev-relay or debug
 # assertions.
 #
+# `release` builds what a wallet downloads instead of building: the release
+# library (PROFILE=release, no dev-relay) for every Android ABI above, as
+# jniLibs, and for iOS as ZeconnectFfi.xcframework, a dynamic framework for
+# devices (arm64) and the simulator (arm64, x86_64). It stages them in
+# ffi/target/native-release/stage (the layout ZECONNECT_NATIVE_DIR takes),
+# packs them as zeconnect-native-android-<version>.tar.gz and
+# zeconnect-native-ios-<version>.zip in ffi/target/native-release/dist, each
+# with a BUILD file naming the source stamp and the toolchain, and pins their
+# SHA-256 in dart/zeconnect_wallet/native (SHA256SUMS and BUILD). <version>
+# is dart/zeconnect_wallet/pubspec.yaml's. It refuses when the package's
+# Dart binding differs from the one the release library generates. It builds
+# a copy of core/ and ffi/ at /tmp/zeconnect-native-release: cargo hashes the
+# absolute path of core (outside ffi's workspace) into every symbol, so equal
+# bytes need an equal build path.
+# `release-check` does the same without pinning, then compares: when the
+# pinned BUILD names these sources and this toolchain, every hash must match.
+# `stage` builds, stages and packs without pinning or comparing; it takes
+# PROFILE (default release; debug builds with dev-relay) and ANDROID_ABIS.
+# `stamp` prints the stamp of PROFILE's build of these sources.
+#
 # Prerequisites: rustup targets for what is built (aarch64-apple-ios,
 # aarch64-apple-ios-sim; aarch64-linux-android, armv7-linux-androideabi,
-# x86_64-linux-android, i686-linux-android), Android NDK 28.2.13676358 at the
+# x86_64-linux-android, i686-linux-android; x86_64-apple-ios for `release`),
+# Android NDK 28.2.13676358 at the
 # default SDK path or ANDROID_NDK_HOME, Xcode for iOS. uniffi-bindgen-dart
 # 0.1.3 is installed into ~/.local/share/zeconnect-tools on first use
 # (UNIFFI_BINDGEN_DART overrides).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# Cargo builds where this script reads, copies and stamps.
-export CARGO_TARGET_DIR="$here/target"
+root="$(cd "$here/.." && pwd)"
+cmd="${1:-all}"
+release_out="$here/target/native-release"
+# Cargo builds where this script reads, copies and stamps. A release build
+# has its own target directory: its path remapping changes every crate's
+# flags, and would otherwise rebuild the development libraries.
+case "$cmd" in
+  release|release-check|stage)
+    if [ "$cmd" != stage ] && [ "${PROFILE:-release}" != "release" ]; then
+      echo "$cmd builds PROFILE=release only" >&2; exit 2
+    fi
+    if [ "$cmd" != stage ] && [ -n "${ANDROID_ABIS:-}" ]; then
+      echo "$cmd builds every ABI: unset ANDROID_ABIS" >&2; exit 2
+    fi
+    export PROFILE="${PROFILE:-release}"
+    build_root=/tmp/zeconnect-native-release
+    build_dir="$build_root/src/ffi"
+    export CARGO_TARGET_DIR="$build_root/target"
+    # Paths in panic locations name no machine: the build copy and cargo's
+    # registry are remapped (rustc's own sources are /rustc/<hash> already).
+    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+    export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$build_root/src=/zeconnect"$'\x1f'"--remap-path-prefix=$cargo_home=/cargo"
+    ;;
+  *) export CARGO_TARGET_DIR="$here/target" ;;
+esac
+# Where cargo runs: this checkout, or the release's build copy.
+build_dir="${build_dir:-$here}"
 app="${APP_DIR:-}"
 need_app() {
   if [ -z "$app" ] || [ ! -f "$app/pubspec.yaml" ]; then
@@ -89,7 +133,7 @@ mark() { stamp > "$1/STAMP"; }
 check() {
   local want bad=0
   want="$(stamp)"
-  local dirs=("$here/target/$profile" "$binding")
+  local dirs=("$CARGO_TARGET_DIR/$profile" "$binding")
   if [ -n "$app" ]; then
     local line
     for line in $(android_abis); do
@@ -107,29 +151,30 @@ check() {
   return "$bad"
 }
 
-build() { (cd "$here" && cargo build --quiet ${pflag[@]+"${pflag[@]}"} ${features[@]+"${features[@]}"} "$@"); }
+build() { (cd "$build_dir" && cargo build --quiet ${pflag[@]+"${pflag[@]}"} ${features[@]+"${features[@]}"} "$@"); }
 
 host() {
   build
-  mark "$here/target/$profile"
-  echo "host: $here/target/$profile/libzeconnect_ffi.dylib"
+  mark "$CARGO_TARGET_DIR/$profile"
+  echo "host: $CARGO_TARGET_DIR/$profile/libzeconnect_ffi.dylib"
 }
 
 dart() {
   build
-  mark "$here/target/$profile"
+  mark "$CARGO_TARGET_DIR/$profile"
   [ -x "$generator" ] || cargo install uniffi-bindgen-dart --version 0.1.3 --locked \
     --root "$HOME/.local/share/zeconnect-tools" --quiet
   mkdir -p "$binding"
   # --crate: without it the generator looks up ffi_uniffi_<name>_* symbols.
   (cd "$here" && "$generator" generate --crate zeconnect_ffi \
-    --out-dir "$binding" "target/$profile/libzeconnect_ffi.dylib")
+    --out-dir "$binding" "$CARGO_TARGET_DIR/$profile/libzeconnect_ffi.dylib")
   mark "$binding"
   echo "dart: $binding/zeconnect_ffi.dart"
 }
 
-android() {
-  local bin="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+# android_into DIR: libzeconnect_ffi.so for each ABI into DIR/<abi>/.
+android_into() {
+  local out="$1" bin="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin"
   [ -d "$bin" ] || { echo "no Android NDK at $ndk: set ANDROID_NDK_HOME" >&2; exit 2; }
   local line
   for line in $(android_abis); do
@@ -139,37 +184,227 @@ android() {
     env "CARGO_TARGET_${upper}_LINKER=$bin/${clang}${api}-clang" \
         "CC_${target//-/_}=$bin/${clang}${api}-clang" \
         "AR_${target//-/_}=$bin/llvm-ar" \
-      bash -c "cd '$here' && cargo build --quiet ${pflag[*]+${pflag[*]}} ${features[*]+${features[*]}} --target $target --lib"
-    mkdir -p "$app/android/app/src/main/jniLibs/$abi"
-    cp "$here/target/$target/$profile/libzeconnect_ffi.so" "$app/android/app/src/main/jniLibs/$abi/"
-    mark "$app/android/app/src/main/jniLibs/$abi"
+      bash -c "cd '$build_dir' && cargo build --quiet ${pflag[*]+${pflag[*]}} ${features[*]+${features[*]}} --target $target --lib"
+    mkdir -p "$out/$abi"
+    cp "$CARGO_TARGET_DIR/$target/$profile/libzeconnect_ffi.so" "$out/$abi/"
+    mark "$out/$abi"
     echo "android: jniLibs/$abi/libzeconnect_ffi.so"
   done
 }
+android() { android_into "$app/android/app/src/main/jniLibs"; }
 
 ios() {
   for pair in aarch64-apple-ios-sim:iphonesimulator aarch64-apple-ios:iphoneos; do
     local target="${pair%%:*}" plat="${pair##*:}"
     build --target "$target" --lib
     mkdir -p "$app/ios/rust/$plat"
-    cp "$here/target/$target/$profile/libzeconnect_ffi.a" "$app/ios/rust/$plat/"
+    cp "$CARGO_TARGET_DIR/$target/$profile/libzeconnect_ffi.a" "$app/ios/rust/$plat/"
     mark "$app/ios/rust/$plat"
     echo "ios: ios/rust/$plat/libzeconnect_ffi.a"
   done
 }
 
-cmd="${1:-all}"
+# ---- release: the libraries a wallet downloads ----------------------------
+
+pkg="$root/dart/zeconnect_wallet"
+# The framework's minimum iOS; the plugin's podspec and Package.swift declare
+# the same platform.
+ios_min=15.0
+stage="$release_out/stage"
+dist="$release_out/dist"
+
+release_version() {
+  local v
+  v="$(sed -n 's/^version: *\([^ #]*\).*/\1/p' "$pkg/pubspec.yaml")"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || {
+    echo "no version in $pkg/pubspec.yaml" >&2; exit 2; }
+  echo "$v"
+}
+
+# ios_slice TARGET: the release cdylib for TARGET, named as the framework's
+# binary is loaded.
+ios_slice() {
+  (cd "$build_dir" && IPHONEOS_DEPLOYMENT_TARGET="$ios_min" cargo rustc --quiet \
+    ${pflag[@]+"${pflag[@]}"} ${features[@]+"${features[@]}"} --lib --crate-type cdylib --target "$1" \
+    -- -C "link-arg=-Wl,-install_name,@rpath/ZeconnectFfi.framework/ZeconnectFfi")
+  echo "$CARGO_TARGET_DIR/$1/$profile/libzeconnect_ffi.dylib"
+}
+
+# ios_framework DIR PLATFORM DYLIB...: DIR/ZeconnectFfi.framework, its
+# binary the DYLIBs (one per architecture) for PLATFORM.
+ios_framework() {
+  local fw="$1/ZeconnectFfi.framework" plat="$2" version
+  shift 2
+  version="$(release_version)"
+  version="${version%%[-+]*}"
+  mkdir -p "$fw"
+  lipo -create "$@" -output "$fw/ZeconnectFfi"
+  sed -e "s/@PLATFORM@/$plat/" -e "s/@VERSION@/$version/" -e "s/@MIN@/$ios_min/" \
+    "$here/tools/Info.plist.in" > "$fw/Info.plist"
+}
+
+# The toolchain a release was built with; equal sources and an equal
+# toolchain build equal archives.
+toolchain() {
+  echo "rustc=$(cd "$build_dir" && rustc -V)"
+  echo "ndk=$(sed -n 's/^Pkg.Revision = //p' "$ndk/source.properties")"
+  echo "xcode=$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')"
+  echo "zlib=$(python3 -I -c 'import zlib; print(zlib.ZLIB_RUNTIME_VERSION)')"
+}
+
+# verify_stage: every library a wallet loads is there, exports the binding's
+# symbols, and loads where it is put.
+verify_stage() {
+  local bin="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin" sym=uniffi_zeconnect_ffi_checksum_func_build_info
+  local line abi so align syms bad=0
+  for line in $(android_abis); do
+    abi="$(echo "$line" | cut -d: -f2)" so="$stage/jniLibs/$abi/libzeconnect_ffi.so"
+    # Read whole before matching: grep -q leaves the pipe early, and
+    # pipefail then fails a library that has the symbol.
+    syms="$("$bin/llvm-nm" -D --defined-only "$so")"
+    if ! grep -qw "$sym" <<< "$syms"; then
+      echo "$so: does not export $sym" >&2; bad=1
+    fi
+    # 16 KB pages: every LOAD segment of a 64-bit library aligned to 0x4000.
+    case "$abi" in arm64-v8a|x86_64)
+      align="$("$bin/llvm-readelf" -lW "$so" | awk '$1 == "LOAD" {print $NF}' | sort -u)"
+      if [ "$align" != "0x4000" ]; then echo "$so: LOAD alignment $align, not 0x4000" >&2; bad=1; fi ;;
+    esac
+  done
+  local fw n=0
+  for fw in "$stage"/ZeconnectFfi.xcframework/*/ZeconnectFfi.framework; do
+    [ -e "$fw/ZeconnectFfi" ] || continue
+    n=$((n + 1))
+    syms="$(nm -gU "$fw/ZeconnectFfi")"
+    if ! grep -qw "_$sym" <<< "$syms"; then
+      echo "$fw: does not export _$sym" >&2; bad=1
+    fi
+    if [ "$(otool -D "$fw/ZeconnectFfi" | sed -n 2p)" != "@rpath/ZeconnectFfi.framework/ZeconnectFfi" ]; then
+      echo "$fw: install name is not @rpath/ZeconnectFfi.framework/ZeconnectFfi" >&2; bad=1
+    fi
+  done
+  if [ "$n" != 2 ]; then echo "$stage/ZeconnectFfi.xcframework: $n frameworks, not 2" >&2; bad=1; fi
+  return "$bad"
+}
+
+# sync_build_copy: core/ and ffi/ of this checkout at $build_root/src, one
+# release build at a time.
+sync_build_copy() {
+  mkdir -p "$build_root"
+  if ! mkdir "$build_root/lock" 2> /dev/null; then
+    echo "$build_root/lock exists: another release build is running, or one was stopped (remove it)" >&2
+    exit 1
+  fi
+  trap 'rmdir "$build_root/lock"' EXIT
+  local d
+  for d in core ffi; do
+    mkdir -p "$build_root/src/$d"
+    rsync -a --delete --exclude /target --exclude /fuzz "$root/$d/" "$build_root/src/$d/"
+  done
+}
+
+release_build() {
+  local version; version="$(release_version)"
+  sync_build_copy
+  rm -rf "$stage" "$dist"
+  mkdir -p "$stage" "$dist"
+  # The library the binding is generated from: the package's committed
+  # binding must be the release library's.
+  build
+  [ -x "$generator" ] || cargo install uniffi-bindgen-dart --version 0.1.3 --locked \
+    --root "$HOME/.local/share/zeconnect-tools" --quiet
+  rm -rf "$release_out/binding"
+  "$generator" generate --crate zeconnect_ffi --out-dir "$release_out/binding" \
+    "$CARGO_TARGET_DIR/$profile/libzeconnect_ffi.dylib" > /dev/null
+  if ! cmp -s "$release_out/binding/zeconnect_ffi.dart" "$package_binding/zeconnect_ffi.dart"; then
+    echo "$package_binding/zeconnect_ffi.dart is not the binding of these sources:" \
+      "run ffi/tools/build-native.sh package and commit it" >&2
+    exit 1
+  fi
+  android_into "$stage/jniLibs"
+  local dev sim_arm sim_x86
+  dev="$(ios_slice aarch64-apple-ios)"
+  sim_arm="$(ios_slice aarch64-apple-ios-sim)"
+  sim_x86="$(ios_slice x86_64-apple-ios)"
+  rm -rf "$release_out/ios"
+  ios_framework "$release_out/ios/iphoneos" iPhoneOS "$dev"
+  ios_framework "$release_out/ios/iphonesimulator" iPhoneSimulator "$sim_arm" "$sim_x86"
+  xcodebuild -create-xcframework \
+    -framework "$release_out/ios/iphoneos/ZeconnectFfi.framework" \
+    -framework "$release_out/ios/iphonesimulator/ZeconnectFfi.framework" \
+    -output "$stage/ZeconnectFfi.xcframework" > /dev/null
+  # xcodebuild lists the libraries in no fixed order: sort them.
+  python3 -I -c 'import plistlib, sys
+p = sys.argv[1]
+with open(p, "rb") as f: d = plistlib.load(f)
+d["AvailableLibraries"].sort(key=lambda lib: lib["LibraryIdentifier"])
+with open(p, "wb") as f: plistlib.dump(d, f, sort_keys=True)' "$stage/ZeconnectFfi.xcframework/Info.plist"
+  { echo "version=$version"; echo "stamp=$(stamp)"; toolchain; } > "$stage/BUILD"
+  verify_stage
+  local android_name="zeconnect-native-android-$version.tar.gz" ios_name="zeconnect-native-ios-$version.zip"
+  (cd "$stage" && find jniLibs -name libzeconnect_ffi.so | python3 -I "$here/tools/pack-native.py" "$dist/$android_name" BUILD)
+  (cd "$stage" && find ZeconnectFfi.xcframework -type f | python3 -I "$here/tools/pack-native.py" "$dist/$ios_name" BUILD)
+  cp "$stage/BUILD" "$dist/BUILD"
+  (cd "$dist" && shasum -a 256 "$android_name" "$ios_name" > SHA256SUMS)
+  echo "release $version: $dist"
+  cat "$dist/SHA256SUMS"
+}
+
+release_pin() {
+  mkdir -p "$pkg/native"
+  cp "$dist/SHA256SUMS" "$dist/BUILD" "$pkg/native/"
+  # SwiftPM reads the pins as literals of the plugin's Package.swift.
+  local spm="$pkg/ios/zeconnect_wallet/Package.swift" version sum
+  version="$(release_version)"
+  sum="$(awk -v n="zeconnect-native-ios-$version.zip" '$2 == n {print $1}' "$dist/SHA256SUMS")"
+  sed -i.orig -e "s/^let nativeVersion = \".*\"\$/let nativeVersion = \"$version\"/" \
+    -e "s/^let nativeChecksum = \".*\"\$/let nativeChecksum = \"$sum\"/" "$spm"
+  rm -f "$spm.orig"
+  if ! grep -qx "let nativeVersion = \"$version\"" "$spm" || ! grep -qx "let nativeChecksum = \"$sum\"" "$spm"; then
+    echo "cannot pin $spm" >&2; exit 1
+  fi
+  echo "pinned: $pkg/native/SHA256SUMS and BUILD, $spm"
+}
+
+# release_check: when the pinned release names these sources and this
+# toolchain, the archives just built must be the pinned ones.
+release_check() {
+  local pinned="$pkg/native"
+  if [ ! -f "$pinned/BUILD" ] || [ ! -f "$pinned/SHA256SUMS" ]; then
+    echo "no pinned release: $pinned/BUILD and SHA256SUMS" >&2; return 1
+  fi
+  if [ "$(grep '^stamp=' "$pinned/BUILD")" != "$(grep '^stamp=' "$dist/BUILD")" ]; then
+    echo "pinned release is of other sources ($(grep '^stamp=' "$pinned/BUILD"));" \
+      "these build $(grep '^stamp=' "$dist/BUILD"): hashes not compared"
+    return 0
+  fi
+  if ! diff <(grep -v '^stamp=' "$pinned/BUILD") <(grep -v '^stamp=' "$dist/BUILD"); then
+    echo "same sources, other toolchain (above: < pinned, > this machine): hashes not compared"
+    return 0
+  fi
+  if diff "$pinned/SHA256SUMS" "$dist/SHA256SUMS"; then
+    echo "release artefacts match the pinned hashes"
+  else
+    echo "same sources and toolchain, other archives (above: < pinned, > built)" >&2
+    return 1
+  fi
+}
+
 case "$cmd" in
-  host|package) ;;
+  host|package|release|release-check|stage|stamp) ;;
   *) need_app ;;
 esac
 case "$cmd" in
   host) host ;;
   package) app=""; binding="$package_binding"; host; dart; check ;;
+  release) release_build; release_pin ;;
+  stage) release_build ;;
+  release-check) release_build; release_check ;;
+  stamp) stamp ;;
   dart) dart ;;
   android) android ;;
   ios) ios ;;
   all) host; dart; android; ios; check ;;
   check) check ;;
-  *) echo "usage: $0 [host|android|ios|dart|all|check|package]" >&2; exit 2 ;;
+  *) echo "usage: $0 [host|android|ios|dart|all|check|package|release|release-check|stage|stamp]" >&2; exit 2 ;;
 esac

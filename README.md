@@ -103,15 +103,47 @@ plays the relay; deployments use one run by another party.
 
 ## Building for a Flutter app
 
+A Flutter wallet depends on [`dart/zeconnect_wallet`](dart/zeconnect_wallet/README.md),
+which brings the release library for Android (jniLibs for arm64-v8a,
+armeabi-v7a, x86_64, x86) and iOS (`ZeconnectFfi.xcframework`) from this
+repository's GitHub release, accepted only at the SHA-256 the package pins.
+`ffi/tools/build-native.sh release` builds, packs and pins those archives;
+`stage` builds them for `ZECONNECT_NATIVE_DIR`, without downloading.
+
+An app that does not use the wallet package builds the library into its
+own tree:
+
 ```
 APP_DIR=/path/to/flutter/app ffi/tools/build-native.sh all
 ```
 
-writes the Dart binding, Android `jniLibs` (arm64-v8a, armeabi-v7a, x86_64,
-x86) and iOS static libraries into that app, and `check` refuses artefacts
-built from other sources. The Dart generator is uniffi-bindgen-dart 0.1.3.
-Prerequisites, iOS release linking and the wallet kit:
-[dart/zeconnect_wallet/README.md](dart/zeconnect_wallet/README.md).
+writes the Dart binding, Android `jniLibs` and iOS static libraries into
+that app, and `check` refuses artefacts built from other sources. The Dart
+generator is uniffi-bindgen-dart 0.1.3. Prerequisites:
+[dart/zeconnect_wallet/README.md](dart/zeconnect_wallet/README.md) §3.
+
+iOS: link the static library into Runner. Dart finds its functions by name
+at run time and nothing in Runner calls them, so a release link must keep
+them. In `ios/Flutter/Debug.xcconfig` add
+
+```
+OTHER_LDFLAGS = $(inherited) -force_load $(PROJECT_DIR)/rust/$(PLATFORM_NAME)/libzeconnect_ffi.a
+```
+
+and in `ios/Flutter/Release.xcconfig`, and `ios/Flutter/Profile.xcconfig`
+if the app has one:
+
+```
+OTHER_LDFLAGS = $(inherited) -force_load $(PROJECT_DIR)/rust/$(PLATFORM_NAME)/libzeconnect_ffi.a
+DEAD_CODE_STRIPPING = NO
+STRIP_STYLE = non-global
+```
+
+Without `DEAD_CODE_STRIPPING = NO` the release link drops every zeconnect
+function, `-force_load` notwithstanding; without `STRIP_STYLE =
+non-global` the archive `flutter build ipa` makes strips their names.
+`nm -gU build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Runner | grep -c uniffi_zeconnect_ffi`
+must not print 0.
 
 ## License
 

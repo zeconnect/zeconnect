@@ -42,6 +42,7 @@ FUZZ_JOBS="${FUZZ_JOBS:-4}"
 lane_secs() { # the fuzz lanes build first; mutants-core alone takes ~25 min
   case "$1" in
     fuzz-*) echo $((FUZZ_SECS + 1800)) ;;
+    native-release) echo 5400 ;;
     mutants-*) echo 7200 ;;
     *) echo "$LANE_SECS" ;;
   esac
@@ -141,10 +142,17 @@ done
 lane "clippy-web" bash -c "cd web && cargo clippy --all-targets --locked --target wasm32-unknown-unknown -- -D warnings"
 lane "clippy-web-e2e" bash -c "cd web/e2e && cargo clippy --all-targets --locked -- -D warnings"
 # The wallet package's tests load ffi/target/debug/libzeconnect_ffi.dylib
-# (test/support.dart): macOS only. Its Dart binding (lib/src/ffi) is generated,
-# not tracked: build-native.sh package writes it and the host library.
+# (test/support.dart): macOS only. Its Dart binding (lib/src/ffi) is generated
+# and committed: build-native.sh package writes it and the host library, and
+# the lane fails when the committed binding is not the one these sources make.
 lane "test-wallet" bash -c "ffi/tools/build-native.sh package && \
+  git diff --exit-code -- dart/zeconnect_wallet/lib/src/ffi/zeconnect_ffi.dart && \
   (cd mailbox && cargo build --locked --bin zeconnect-mailbox --bin zeconnect-ohttp-relay) && cd dart/zeconnect_wallet && flutter test"
+# The libraries a wallet downloads (macOS: Xcode, the Android NDK, rustup
+# targets for every ABI and iOS slice): built, checked, packed, and compared
+# with dart/zeconnect_wallet/native when that pins these sources and this
+# toolchain (build-native.sh release-check).
+lane "native-release" ffi/tools/build-native.sh release-check
 lane "diff-rust-python" diff/run.sh 64
 lane "proverif-model" model/run.sh
 lane "constant-time-valgrind" ct/tool/run.sh
