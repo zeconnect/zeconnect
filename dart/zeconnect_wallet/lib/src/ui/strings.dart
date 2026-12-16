@@ -173,5 +173,8 @@ class ZeconnectStrings {
   String builtUnsentBody(String? txid, String reason) =>
       'Built but not confirmed sent${txid == null ? '' : ' ($txid)'}. $reason '
       "Don't pay this again until the wallet's history shows how it went.";
+  String get notAnsweredTitle => 'Not sent';
+  String recordsUnreadableBody(String wallet) => '$wallet could not read its records, so nothing was signed '
+      'and the app was told nothing. The request stays open; try again later.';
   String get done => 'Done';
 }

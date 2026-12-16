@@ -931,6 +931,31 @@ void main() {
       await end(t, z, app);
     });
 
+    testWidgets('a swap approved while the records cannot be read says nothing was sent, and stays open', (t) async {
+      final s = Secrets();
+      final z = newSession(t, s);
+      final ui = Wallet()..quoteExpiresAt = DateTime.now().add(const Duration(minutes: 10));
+      final (app, id) = await swapReview(t, z, ui);
+      s.failRead = (k) => k == const SessionKeys().records;
+      await t.ensureVisible(find.byKey(ZeconnectKeys.swapApprove));
+      await t.tap(find.byKey(ZeconnectKeys.swapApprove));
+      await drive(t, () => find.byKey(ZeconnectKeys.swapAnswer).evaluate().isNotEmpty);
+      s.failRead = null;
+      expect(textOf(t, ZeconnectKeys.statusTitle), 'Not sent');
+      expect(textOf(t, ZeconnectKeys.swapAnswer),
+          'Kit Wallet could not read its records, so nothing was signed and the app was told nothing. '
+          'The request stays open; try again later.');
+      expect(find.textContaining('Built'), findsNothing);
+      expect(ui.sends, isEmpty);
+      expect(ui.released, 1);
+      expect(z.connector!.swapRequests.map((r) => r.requestIdHex), [hexOf(id)]);
+      expect(await appEvent(t, app, tries: 20), isNull);
+      await t.tap(find.byKey(ZeconnectKeys.done));
+      await t.pumpAndSettle();
+      expect(find.byType(ZeconnectSwapReview), findsNothing);
+      await end(t, z, app);
+    });
+
     testWidgets('declining a swap releases the quote and answers declined, with no deposit', (t) async {
       final z = newSession(t);
       final ui = Wallet();

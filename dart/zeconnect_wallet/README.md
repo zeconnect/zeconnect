@@ -162,7 +162,9 @@ What the screens decide, so the wallet does not:
   answers nothing: the request stays listed on Connect an app.
 - A swap quote at or past its expiry is never paid: the app hears notBuilt.
   A deposit whose fields a result cannot carry (SWAP §2) is refused before
-  anything is signed.
+  anything is signed. A swap approved while the request records cannot be
+  read signs nothing and answers nothing (`paySwapAndAnswer` throws
+  `RecordsUnreadable`); its review says so and the request stays listed.
 - A request the app ends while its review is open sends nothing.
 - One review is open at a time; the next opens when it closes.
 

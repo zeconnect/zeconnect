@@ -659,9 +659,19 @@ void main() {
       return (end: SendEnd.broadcast, txid: explorer, reason: '');
     }
     s.failRead = (k) => k == const SessionKeys().records;
-    expect(await z.paySwapAndAnswer(r, deposit, pay), isA<BuiltUnsent>());
+    var released = 0;
+    Future<void> release() async => released++;
+    await expectLater(z.paySwapAndAnswer(r, deposit, pay, release: release), throwsA(isA<RecordsUnreadable>()));
+    // two approvals at once: both refused, both proposals released
+    await expectLater(
+        Future.wait([
+          z.paySwapAndAnswer(r, deposit, pay, release: release),
+          z.paySwapAndAnswer(r, deposit, pay, release: release),
+        ]),
+        throwsA(isA<RecordsUnreadable>()));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
     s.failRead = null;
-    expect(sends, 0);
+    expect((sends, released), (0, 3));
     expect(z.connector!.swapRequests, hasLength(1));
     expect(await app.nextEvent(tries: 20), isNull);
     // the store reads again: the next approval pays

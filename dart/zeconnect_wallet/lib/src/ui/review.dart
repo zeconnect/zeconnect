@@ -108,6 +108,10 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
   /// written); the person can try again.
   String? failed;
 
+  /// The approval ended with nothing signed and nothing sent to the app
+  /// ([RecordsUnreadable]); the request stays queued.
+  bool unanswered = false;
+
   @override
   void initState() {
     super.initState();
@@ -229,6 +233,9 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     Answer a;
     try {
       a = await pay(p);
+    } on RecordsUnreadable {
+      if (mounted) setState(() => unanswered = true);
+      return;
     } on Object {
       // The send may have run; the session's record says signing, which a
       // restart answers builtUnsent. Shown as in doubt.
@@ -242,12 +249,20 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     final appName = session.connector?.app?.appName ?? s.theApp;
     final a = answered;
     return PopScope(
-      canPop: !sending || a != null,
+      canPop: !sending || a != null || unanswered,
       child: gone
           ? _Ended(strings: s)
-          : a != null || approving
-              ? _AnswerStatus(answer: a, answerKey: answerKey, strings: s)
-              : Builder(builder: (context) => review(context, appName)),
+          : unanswered
+              ? _StatusScaffold(
+                  icon: Icons.error_outline,
+                  title: s.notAnsweredTitle,
+                  body: s.recordsUnreadableBody(walletName),
+                  bodyKey: answerKey,
+                  done: s.done,
+                )
+              : a != null || approving
+                  ? _AnswerStatus(answer: a, answerKey: answerKey, strings: s)
+                  : Builder(builder: (context) => review(context, appName)),
     );
   }
 

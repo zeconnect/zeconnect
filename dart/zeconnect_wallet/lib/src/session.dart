@@ -143,6 +143,15 @@ const recordsUnreadableReason = 'The wallet could not read its records.';
 const notRecordedReason = 'The request could not be recorded.';
 const sendStoppedReason = 'The wallet stopped while sending.';
 
+/// A swap was approved while the wallet's request records could not be
+/// read ([ZeconnectSession.paySwapAndAnswer]): nothing was signed and the
+/// app was sent nothing.
+class RecordsUnreadable implements Exception {
+  const RecordsUnreadable();
+  @override
+  String toString() => 'RecordsUnreadable: $recordsUnreadableReason';
+}
+
 class ZeconnectSession extends ChangeNotifier {
   /// [hello] is read at each open; it returns null when the wallet's
   /// network cannot pair. [ledger] answers status queries and is required
@@ -474,7 +483,11 @@ class ZeconnectSession extends ChangeNotifier {
       _payAndAnswer(requestId, send, release: release);
 
   /// [payAndAnswer] for a swap request, whose answer carries [deposit]: the
-  /// deposit the wallet's quote named, recorded before signing.
+  /// deposit the wallet's quote named, recorded before signing. When the
+  /// store cannot be read nothing is signed, [release] runs, the app is
+  /// sent nothing, and this throws [RecordsUnreadable]: an answer in doubt
+  /// needs the deposit of a signing that may have happened, which only the
+  /// store holds (SWAP §2, Result). The request stays queued.
   Future<Answer> paySwapAndAnswer(
     Uint8List requestId,
     SwapDeposit deposit,
@@ -491,12 +504,7 @@ class ZeconnectSession extends ChangeNotifier {
   }) {
     final key = hexOf(requestId);
     final running = _paying[key];
-    if (running != null) {
-      return running.then((a) async {
-        await release?.call();
-        return a;
-      });
-    }
+    if (running != null) return running.whenComplete(() => release?.call());
     final paying = _payOnce(requestId, send, release: release, deposit: deposit);
     _paying[key] = paying;
     return paying.whenComplete(() {
@@ -530,11 +538,10 @@ class ZeconnectSession extends ChangeNotifier {
       // (§6.3), held for status queries. A swap answer in doubt needs a
       // deposit, so a swap request stays queued for a later approval.
       await release?.call();
-      final a = BuiltUnsent(reason: recordsUnreadableReason);
-      if (deposit == null) {
-        _unrecorded[hexOf(requestId)] = recordFor(a);
-        await send_(a, null);
-      }
+      if (deposit != null) throw const RecordsUnreadable();
+      const a = BuiltUnsent(reason: recordsUnreadableReason);
+      _unrecorded[hexOf(requestId)] = recordFor(a);
+      await send_(a, null);
       return a;
     }
     if (held != null) {
