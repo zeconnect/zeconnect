@@ -35,6 +35,8 @@ check "leading dash"          "$(refused 'not a lower-case' mailbox -x.example.o
 check "shell separator"       "$(refused 'not a lower-case' mailbox 'mb.example.org;rm')" 1
 check "relay = mailbox host"  "$(refused 'different hosts' relay a.example.org a.example.org)" 1
 check "relay without mailbox" "$(refused usage relay a.example.org)" 1
+check "mailbox without relay address" "$(refused usage mailbox mailbox.example.org)" 1
+check "mailbox relay address not an IP" "$(refused 'not an IP address' mailbox mailbox.example.org relay.example)" 1
 
 # The test CA and the stand-in lego.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=zeconnect test CA" \
@@ -91,29 +93,27 @@ mailbox_lane() {
   local old_hash
   old_hash="$(docker exec $c sh -c 'timeout 3 /root/kit/zeconnect-mailbox 127.0.0.1:18999 --seed-file /root/old.seed | head -1' || true)"
   check "$v old seed's keys_hash read" "$(echo "$old_hash" | grep -cE '^keys_hash [0-9a-f]{64}$')" 1
-  check "$v missing token stops with 3" "$(code $c /root/kit/install.sh mailbox mailbox.example.org)" 3
+  check "$v missing token stops with 3" "$(code $c /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10)" 3
   put_token $c
-  out="$(docker exec $c /root/kit/install.sh mailbox mailbox.example.org 2>&1 || true)"
+  out="$(docker exec $c /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10 2>&1 || true)"
   check "$v install prints relay" "$(echo "$out" | grep -c '^relay=https://mailbox.example.org:8443$')" 1
   check "$v install prints keys_hash" "$(echo "$out" | grep -cE '^keys_hash=[0-9a-f]{64}$')" 1
   check "$v keys_hash kept from the earlier layout" "$(echo "$out" | sed -n 's/^keys_hash=//p')" "${old_hash#keys_hash }"
   check "$v gateway seed moved" "$(code $c cmp -s /root/old.seed /opt/zeconnect/var/mailbox/gateway.seed)" 0
   check "$v nothing left in var/" "$(docker exec $c sh -c 'ls /opt/zeconnect/var | tr "\n" " "')" "lego mailbox tls "
   check "$v earlier user removed" "$(code $c id zeconnect)" 1
-  check "$v re-run" "$(code $c /root/kit/install.sh mailbox mailbox.example.org)" 0
+  check "$v re-run" "$(code $c /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10)" 0
   check "$v mailbox runs as its user" "$(docker exec $c ps -o user:32= -C zeconnect-mailbox | tr -d ' \n')" "zeconnect-mailbox"
   check "$v front runs as its user" "$(docker exec $c ps -o user:32= -C zeconnect-tls-front | tr -d ' \n')" "zeconnect-front"
-  check "$v front reserves nothing without a relay address" "$(docker exec $c grep -c -- '--reserve' /etc/systemd/system/zeconnect-tls-front.service)" 0
+  check "$v front reserves the relay's slots" "$(docker exec $c grep -c -- ' --reserve 192.0.2.10$' /etc/systemd/system/zeconnect-tls-front.service)" 1
   for bad in relay.example 192.0.2.10:8443 192.0.2.0/24 "192.0.2.10 --upload-rate 1" "2001:DB8::1"; do
     check "$v relay address $bad refused" "$(code $c /root/kit/install.sh mailbox mailbox.example.org "$bad")" 2
   done
-  check "$v relay address taken" "$(code $c /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10)" 0
-  check "$v front reserves the relay's slots" "$(docker exec $c grep -c -- ' --reserve 192.0.2.10$' /etc/systemd/system/zeconnect-tls-front.service)" 1
   check "$v front runs with the reserve" "$(docker exec $c sh -c 'tr "\0" " " < /proc/$(systemctl show -p MainPID --value zeconnect-tls-front)/cmdline' | grep -c -- '--reserve 192.0.2.10')" 1
   check "$v IPv6 relay address taken" "$(code $c /root/kit/install.sh mailbox mailbox.example.org 2001:db8::7)" 0
   check "$v front reserves an IPv6 relay" "$(docker exec $c grep -c -- ' --reserve 2001:db8::7$' /etc/systemd/system/zeconnect-tls-front.service)" 1
-  check "$v re-run without a relay address" "$(code $c /root/kit/install.sh mailbox mailbox.example.org)" 0
-  check "$v front reserve removed" "$(docker exec $c grep -c -- '--reserve' /etc/systemd/system/zeconnect-tls-front.service)" 0
+  check "$v re-run without a relay address refused" "$(code $c /root/kit/install.sh mailbox mailbox.example.org)" 2
+  check "$v front reserve kept" "$(docker exec $c grep -c -- ' --reserve 2001:db8::7$' /etc/systemd/system/zeconnect-tls-front.service)" 1
   check "$v listeners added" "$(docker exec $c sh -c 'awk "\$4==\"0A\"{print \$2}" /proc/net/tcp | sort -u | grep -vxF -f /root/listen | tr "\n" " "')" \
     "00000000:20FB 0100007F:2253 "
   check "$v users added" "$(docker exec $c sh -c 'getent passwd | cut -d: -f1 | grep -vxF -f /root/users | sort | tr "\n" " "')" \
@@ -194,7 +194,7 @@ mailbox_lane() {
   check "$v nginx files unchanged" "$(code $c md5sum -c --quiet /root/nginx.md5)" 0
   check "$v nginx not restarted" "$(code $c sh -c '[ "$(pidof nginx)" = "$(cat /root/nginx.pid)" ]')" 0
   docker exec $c sh -c 'printf "[Service]\nExecStart=/bin/true\n" > /etc/systemd/system/zeconnect-cert.timer'
-  check "$v foreign unit of the same name refused" "$(code $c /root/kit/install.sh mailbox mailbox.example.org)" 2
+  check "$v foreign unit of the same name refused" "$(code $c /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10)" 2
   docker exec $c /root/kit/uninstall.sh >/dev/null 2>&1 || true
   check "$v foreign unit left by uninstall" "$(code $c test -e /etc/systemd/system/zeconnect-cert.timer)" 0
   docker exec $c rm /etc/systemd/system/zeconnect-cert.timer
@@ -207,18 +207,18 @@ mailbox_lane() {
   # change, and left by uninstall. Home elsewhere, then a login shell.
   for how in "--home-dir /var/empty --shell /usr/sbin/nologin" "--home-dir /opt/zeconnect --shell /bin/sh"; do
     docker exec $c sh -c "useradd --system --no-create-home $how zeconnect-front"
-    check "$v foreign user ($how) refused" "$(docker exec $c /root/kit/install.sh mailbox mailbox.example.org 2>&1 | grep -c '^user zeconnect-front exists and is not a zeconnect user$')" 1
+    check "$v foreign user ($how) refused" "$(docker exec $c /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10 2>&1 | grep -c '^user zeconnect-front exists and is not a zeconnect user$')" 1
     check "$v foreign user ($how): nothing installed" "$(code $c test -e /opt/zeconnect)" 1
     docker exec $c /root/kit/uninstall.sh >/dev/null 2>&1 || true
     check "$v foreign user ($how) left by uninstall" "$(code $c id zeconnect-front)" 0
     docker exec $c userdel zeconnect-front
   done
   docker exec $c sh -c "useradd --system --no-create-home --shell /usr/sbin/nologin zeconnect-relay"
-  check "$v static zeconnect-relay refused" "$(docker exec $c /root/kit/install.sh mailbox mailbox.example.org 2>&1 | grep -c '^user zeconnect-relay exists and is not a zeconnect user$')" 1
+  check "$v static zeconnect-relay refused" "$(docker exec $c /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10 2>&1 | grep -c '^user zeconnect-relay exists and is not a zeconnect user$')" 1
   docker exec $c userdel zeconnect-relay
   # A gateway seed both in var/ and in var/mailbox/: refused, neither moved.
   docker exec $c sh -c 'mkdir -p /opt/zeconnect/var/mailbox; echo a > /opt/zeconnect/var/gateway.seed; echo b > /opt/zeconnect/var/mailbox/gateway.seed'
-  check "$v two gateway seeds refused" "$(docker exec $c /root/kit/install.sh mailbox mailbox.example.org 2>&1 | grep -c 'gateway.seed both exist$')" 1
+  check "$v two gateway seeds refused" "$(docker exec $c /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10 2>&1 | grep -c 'gateway.seed both exist$')" 1
   check "$v two gateway seeds left" "$(docker exec $c cat /opt/zeconnect/var/gateway.seed /opt/zeconnect/var/mailbox/gateway.seed | tr -d '\n')" ab
   docker exec $c /root/kit/uninstall.sh >/dev/null 2>&1 || true
   check "$v uninstall after the refusal: users as before" "$(docker exec $c sh -c 'getent passwd | cut -d: -f1 | cmp -s - /root/users && echo same')" same
@@ -232,7 +232,7 @@ done
 start zc-test-22 22.04 || exit 1
 docker exec -d zc-test-22 openssl s_server -quiet -accept 8443 -cert /ca/ca.pem -key /ca/ca.key
 sleep 2
-docker exec zc-test-22 /root/kit/install.sh mailbox mailbox.example.org >/dev/null 2>&1 && r=0 || r=$?
+docker exec zc-test-22 /root/kit/install.sh mailbox mailbox.example.org 192.0.2.10 >/dev/null 2>&1 && r=0 || r=$?
 check "22.04 8443 held by another process refused" "$r" 2
 docker exec zc-test-22 pkill -x openssl || true
 check "22.04 relay missing token stops with 3" "$(code zc-test-22 /root/kit/install.sh relay relay.zeconnect-test.invalid mailbox.zeconnect-test.invalid)" 3
