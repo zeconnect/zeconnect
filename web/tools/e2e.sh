@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# README's Usage block in headless Chrome against a local mailbox and relay
+# README's Usage and access modules blocks in headless Chrome against a local mailbox and relay
 # (web/e2e/src/main.rs), loading the package from its npm tarball. CHROME names the browser (default google-chrome).
 set -euo pipefail
 web="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

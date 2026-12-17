@@ -2,7 +2,8 @@
 # Runs every lane locally and prints a tally; exits non-zero when any lane fails.
 #
 #   ./ci.sh            tests, the browser lanes (wasm32 build, core and web
-#                      tests and web/README's Usage block in headless Chrome),
+#                      tests and web/README's Usage and access modules
+#                      blocks in headless Chrome),
 #                      differential, model, constant time (Valgrind in
 #                      Docker, ct/tool/run.sh), supply chain (deny, audit,
 #                      vet against each crate's supply-chain/), a short fuzz pass

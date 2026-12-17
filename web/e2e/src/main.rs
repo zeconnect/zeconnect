@@ -1,17 +1,21 @@
 //! zeconnect_web_e2e MAILBOX_BIN_DIR PKG_DIR README IMPORT_MAP
 //!
 //! Runs the first `js` block under README's `## Usage` in headless Chrome
-//! (`$CHROME`, default `google-chrome`) as it stands, and plays the wallet
-//! with the core. MAILBOX_BIN_DIR holds `zeconnect-mailbox` and
+//! (`$CHROME`, default `google-chrome`) as it stands, then that block
+//! followed by the first `js` block under `## Access modules`, and plays
+//! the wallet with the core. MAILBOX_BIN_DIR holds `zeconnect-mailbox` and
 //! `zeconnect-ohttp-relay`; PKG_DIR is the unpacked npm package of
 //! `web/tools/build.sh` built with `--features dev-relay`, served at `/pkg/`,
 //! and IMPORT_MAP the import map naming its entry points. The page, the mailbox and the relay each
 //! listen on their own loopback port, so every mailbox call the page makes
-//! is a cross-origin fetch. The page loses calls to the relay: one in four
-//! is never sent and one in four loses its answer after reaching the
-//! mailbox. Exits 0 when the page paired, got the wallet's result and the
-//! answer to its status query, the wallet saw the request the page made,
-//! and both kinds of lost call happened; otherwise 1, naming the step.
+//! is a cross-origin fetch. The page loses calls to the relay: each is,
+//! with chance one in four, never sent, and with chance one in four loses
+//! its answer after reaching the mailbox (a fixed-seed draw). Exits 0 when
+//! the page paired, got the wallet's result and the answer to its status
+//! query, the wallet saw the request the page made, the access block
+//! paired view-only, asked for the address and history and logged the
+//! wallet's answers, and both kinds of lost call happened; otherwise 1,
+//! naming the step.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -22,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use zcash_address::unified::{self, Encoding, Receiver as Rcv, Revision, Uitem};
 use zcash_protocol::consensus::NetworkType;
+use zeconnect::access::{HistoryAnswer, HistoryEntry, HistoryState, Modules};
 use zeconnect::crypto::OsEntropy;
 use zeconnect::handshake::WalletPairing;
 use zeconnect::messages::*;
@@ -44,17 +49,21 @@ const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join(""
 const bytes = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
 try {
   const q = new URLSearchParams(location.search);
-  // Calls through the relay that get no answer: one in four is never sent,
-  // and one in four reaches the mailbox and loses its answer.
+  // Calls through the relay that get no answer: each call is never sent
+  // with chance 1/4, and reaches the mailbox and loses its answer with
+  // chance 1/4, drawn from a fixed-seed xorshift32. A fixed period would
+  // fault the same call of every retry cycle whose length it divides: a
+  // lost PUT is retried as PUT, 409, GET, two calls a cycle.
   const realFetch = globalThis.fetch;
   const faults = { unsent: 0, lost: 0 };
-  let calls = 0;
+  let seed = 0x2545f491;
+  const draw = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % 4; };
   globalThis.fetch = async (url, init) => {
     if (String(url) !== q.get("ohttp")) return realFetch(url, init);
-    calls++;
-    if (calls % 4 === 2) { faults.unsent++; throw new TypeError("no answer (injected)"); }
+    const d = draw();
+    if (d === 0) { faults.unsent++; throw new TypeError("no answer (injected)"); }
     const r = await realFetch(url, init);
-    if (calls % 4 === 0) { await r.arrayBuffer(); faults.lost++; throw new TypeError("answer lost (injected)"); }
+    if (d === 1) { await r.arrayBuffer(); faults.lost++; throw new TypeError("answer lost (injected)"); }
     return r;
   };
   const { pair, pay, status } = await import("./pkg/usage.js");
@@ -77,6 +86,13 @@ try {
   } catch (e) {
     await report("mismatch", `retry ${e.retry}`);
   }
+  // The access block runs at import, with this page's `mailbox` and `page`;
+  // what it logs is reported, bytes as hex.
+  const logs = [];
+  console.log = (...a) => logs.push(a.map((x) => (x instanceof Uint8Array ? hex(x) : String(x))).join(" "));
+  Object.assign(globalThis, { mailbox, page });
+  await import("./pkg/access.js");
+  await report("access", logs.join("\n"));
   await report("done", `${faults.unsent} ${faults.lost}`);
 } catch (e) {
   await report("error", String((e && e.stack) || e));
@@ -121,27 +137,36 @@ fn bound(cmd: &mut Command, name: &str) -> Result<(Child, u16)> {
     }
 }
 
-/// The first ```js block after `## Usage`.
-fn usage_block(readme: &str) -> Result<String> {
-    let at = readme.find("\n## Usage\n").ok_or("README has no ## Usage")?;
+/// The first ```js block after the line `heading`.
+fn js_block(readme: &str, heading: &str) -> Result<String> {
+    let at = readme.find(&format!("\n{heading}\n")).ok_or(format!("README has no {heading}"))?;
     let rest = &readme[at..];
-    let start = rest.find("```js\n").ok_or("## Usage has no js block")? + "```js\n".len();
+    let start = rest.find("```js\n").ok_or(format!("{heading} has no js block"))? + "```js\n".len();
     let len = rest[start..].find("\n```").ok_or("unterminated js block")?;
     Ok(rest[start..start + len + 1].to_owned())
 }
 
-/// Serves the harness at `/`, the README block at `/pkg/usage.js`, the
-/// files of `pkg`, and takes the page's reports at `POST /report`.
-fn serve_page(listener: TcpListener, pkg: PathBuf, page: String, usage: String, reports: Sender<(String, String)>) {
+/// The README modules the page imports: `usage.js`, and `access.js`, the
+/// access block after the Usage block whose functions it calls.
+struct Blocks {
+    usage: String,
+    access: String,
+}
+
+/// Serves the harness at `/`, the README blocks at `/pkg/usage.js` and
+/// `/pkg/access.js`, the files of `pkg`, and takes the page's reports at
+/// `POST /report`.
+fn serve_page(listener: TcpListener, pkg: PathBuf, page: String, blocks: Blocks, reports: Sender<(String, String)>) {
+    let blocks = std::sync::Arc::new(blocks);
     for stream in listener.incoming().flatten() {
-        let (pkg, page, usage, reports) = (pkg.clone(), page.clone(), usage.clone(), reports.clone());
+        let (pkg, page, blocks, reports) = (pkg.clone(), page.clone(), blocks.clone(), reports.clone());
         std::thread::spawn(move || {
-            let _ = answer(stream, &pkg, &page, &usage, &reports);
+            let _ = answer(stream, &pkg, &page, &blocks, &reports);
         });
     }
 }
 
-fn answer(mut s: TcpStream, pkg: &Path, page: &str, usage: &str, reports: &Sender<(String, String)>) -> std::io::Result<()> {
+fn answer(mut s: TcpStream, pkg: &Path, page: &str, blocks: &Blocks, reports: &Sender<(String, String)>) -> std::io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
     let mut line = String::new();
     r.read_line(&mut line)?;
@@ -162,7 +187,8 @@ fn answer(mut s: TcpStream, pkg: &Path, page: &str, usage: &str, reports: &Sende
     let path = path.split('?').next().unwrap_or("");
     let (status, ctype, out): (&str, &str, Vec<u8>) = match (method, path) {
         ("GET", "/") => ("200 OK", "text/html", page.as_bytes().to_vec()),
-        ("GET", "/pkg/usage.js") => ("200 OK", "text/javascript", usage.as_bytes().to_vec()),
+        ("GET", "/pkg/usage.js") => ("200 OK", "text/javascript", blocks.usage.as_bytes().to_vec()),
+        ("GET", "/pkg/access.js") => ("200 OK", "text/javascript", blocks.access.as_bytes().to_vec()),
         ("POST", "/report") => {
             let text = String::from_utf8_lossy(&body).into_owned();
             let (kind, value) = text.split_once('\n').unwrap_or((&text, ""));
@@ -240,6 +266,29 @@ impl Net {
     }
 }
 
+/// Pairs as a wallet declaring `caps` with the page's next offer, and
+/// returns the wallet's session once the page shows the same code.
+fn pair_wallet(net: &Net, reports: &Receiver<(String, String)>, caps: u32, end: Instant) -> Result<Session> {
+    let offer = expect(reports, "offer", end)?;
+    println!("page: offer shown");
+    let hello = WalletHello { wallet_name: "Example Wallet".into(), network: Network::Test, caps, max_payments: 0 };
+    let mut wp = WalletPairing::from_offer_text(&offer, now(), hello).map_err(|e| format!("offer: {e:?}"))?;
+    if wp.route().keys_hash != net.hash {
+        return Err("the offer names another gateway configuration".into());
+    }
+    let m0 = net.wait(&wp.msg0_id(), end, "message 0")?;
+    let m1 = wp.on_msg0(&m0, now(), &mut OsEntropy).map_err(|e| format!("message 0: {e:?}"))?;
+    net.put(&m1.id, &m1.frame)?;
+    let m2 = net.wait(&wp.msg2_id(), end, "message 2")?;
+    let paired = wp.on_msg2(&m2, now()).map_err(|e| format!("message 2: {e:?}"))?;
+    let code = expect(reports, "code", end)?;
+    if code != paired.confirmation_code {
+        return Err(format!("the page shows {code}, the wallet {}", paired.confirmation_code));
+    }
+    println!("paired: both sides show {code}");
+    Ok(paired.session)
+}
+
 fn expect(reports: &Receiver<(String, String)>, kind: &str, end: Instant) -> Result<String> {
     let left = end.saturating_duration_since(Instant::now());
     match reports.recv_timeout(left) {
@@ -264,7 +313,10 @@ fn run() -> Result<()> {
         return Err("the import map holds markup".into());
     }
     let page = HARNESS.replace("__IMPORT_MAP__", &import_map);
-    let usage = usage_block(&std::fs::read_to_string(readme).map_err(|e| format!("{readme}: {e}"))?)?;
+    let readme = std::fs::read_to_string(readme).map_err(|e| format!("{readme}: {e}"))?;
+    let usage = js_block(&readme, "## Usage")?;
+    let access = usage.clone() + &js_block(&readme, "## Access modules: explorers, dapps, sign-in")?;
+    let blocks = Blocks { usage, access };
     let chrome = std::env::var("CHROME").unwrap_or_else(|_| "google-chrome".into());
     let end = Instant::now() + TIMEOUT;
 
@@ -294,7 +346,7 @@ fn run() -> Result<()> {
     let page_port = page_listener.local_addr().map_err(|e| e.to_string())?.port();
     let (tx, reports) = channel();
     let pkg = PathBuf::from(pkg);
-    std::thread::spawn(move || serve_page(page_listener, pkg, page, usage, tx));
+    std::thread::spawn(move || serve_page(page_listener, pkg, page, blocks, tx));
 
     let address = unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Rcv::Orchard([7; 43]))])
         .map_err(|e| e.to_string())?
@@ -314,27 +366,8 @@ fn run() -> Result<()> {
             .map_err(|e| format!("{chrome}: {e}"))?,
     );
 
-    // Pairing, as the wallet.
-    let offer = expect(&reports, "offer", end)?;
-    println!("page: offer shown");
-    let hello = WalletHello { wallet_name: "Example Wallet".into(), network: Network::Test, caps: CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES, max_payments: 0 };
-    let mut wp = WalletPairing::from_offer_text(&offer, now(), hello).map_err(|e| format!("offer: {e:?}"))?;
-    let route = wp.route();
-    if hex(&route.keys_hash) != printed {
-        return Err("the offer names another gateway configuration".into());
-    }
-    let net = Net { agent, relay, keys, hash: route.keys_hash };
-    let m0 = net.wait(&wp.msg0_id(), end, "message 0")?;
-    let m1 = wp.on_msg0(&m0, now(), &mut OsEntropy).map_err(|e| format!("message 0: {e:?}"))?;
-    net.put(&m1.id, &m1.frame)?;
-    let m2 = net.wait(&wp.msg2_id(), end, "message 2")?;
-    let paired = wp.on_msg2(&m2, now()).map_err(|e| format!("message 2: {e:?}"))?;
-    let code = expect(&reports, "code", end)?;
-    if code != paired.confirmation_code {
-        return Err(format!("the page shows {code}, the wallet {}", paired.confirmation_code));
-    }
-    println!("paired: both sides show {code}");
-    let mut w = paired.session;
+    let net = Net { agent, relay, hash: keys_hash(&keys), keys };
+    let mut w = pair_wallet(&net, &reports, CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES, end)?;
 
     // The request, and the wallet's result.
     let Event::PaymentRequest { request_id, payments, .. } = net.next_event(&mut w, end, "payment request")? else {
@@ -375,6 +408,51 @@ fn run() -> Result<()> {
         return Err(format!("a key configuration other than the offer's gave {mismatch}, want a refusal not to retry"));
     }
     println!("page: other key configuration refused, not retried");
+
+    // The access block: a view-only pairing, the grant it asks for, the
+    // address and a page of history.
+    let mut v = pair_wallet(&net, &reports, CAP_ACCESS | CAP_VIEW_ONLY, end)?;
+    if v.app_hello().max_zat != 0 || !v.is_view_only() {
+        return Err(format!("the access block paired with max_zat {}, want a view-only pairing", v.app_hello().max_zat));
+    }
+    let since = now();
+    let Event::AccessRequest(req) = net.next_event(&mut v, end, "access request")? else {
+        return Err("the wallet received something other than an access request".into());
+    };
+    let asked = Modules::ADDRESS.union(Modules::APP_HISTORY);
+    if req.modules != asked {
+        return Err(format!("the page asked for modules {}, want {}", req.modules.bits(), asked.bits()));
+    }
+    let supported = asked.union(Modules::CAN_PAY);
+    let out = v.grant_access(Some(req.request_id), supported, asked, 0).map_err(|e| format!("{e:?}"))?;
+    net.put(&out.id, &out.frame)?;
+    println!("wallet: granted address and appHistory");
+    let Event::AddressQuery(q) = net.next_event(&mut v, end, "address query")? else {
+        return Err("the wallet received something other than an address query".into());
+    };
+    let out = v.answer_address(q.query_id, &address).map_err(|e| format!("{e:?}"))?;
+    net.put(&out.id, &out.frame)?;
+    let Event::HistoryQuery { query, full: false } = net.next_event(&mut v, end, "history query")? else {
+        return Err("the wallet received something other than an appHistory query".into());
+    };
+    if query.cursor != 0 {
+        return Err(format!("the page asked for history from cursor {}, want 0", query.cursor));
+    }
+    let expired = [0x43; 32];
+    let entries = vec![
+        HistoryEntry { txid: TXID, state: HistoryState::Mined, height: HEIGHT, time: since, in_zat: AMOUNT_ZAT, out_zat: 0 },
+        HistoryEntry { txid: expired, state: HistoryState::Expired, height: 0, time: since, in_zat: 0, out_zat: AMOUNT_ZAT },
+    ];
+    let answer = HistoryAnswer { query_id: query.query_id, read: true, since, next: 0, entries };
+    let out = v.answer_history(&answer).map_err(|e| format!("{e:?}"))?;
+    net.put(&out.id, &out.frame)?;
+    let got = expect(&reports, "access", end)?;
+    let want = format!("{address}\n{} mined {AMOUNT_ZAT} 0\n{} expired 0 {AMOUNT_ZAT}", hex(&TXID), hex(&expired));
+    if got != want {
+        return Err(format!("the access block logged {got:?}, want {want:?}"));
+    }
+    println!("page: access block logged the address and {} history entries", answer.entries.len());
+
     let faults = expect(&reports, "done", end)?;
     let (unsent, lost) = faults.split_once(' ').unwrap_or(("0", "0"));
     if unsent == "0" || lost == "0" {

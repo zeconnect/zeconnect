@@ -195,6 +195,10 @@ same person by key. The binding checks the signature before reporting
 `signed`; the server checks it again against the statement of ACCESS
 §5.3.
 
+`web/e2e` runs this block after the Usage block, whose functions it
+calls, with `mailbox` and `page` the page's own, against the core's
+wallet side.
+
 ```js
 export async function ask(session, mailbox, sent, kind, page) {
   await page.save(session.toBytes());
@@ -238,6 +242,6 @@ pairs again with a new offer.
   `tests/app.rs` in a headless browser, against the core's wallet side.
 - `tools/types-test.sh`: `tests/types/consumer.ts` type-checks against
   the packed package, and `tests/types/refused.ts` does not.
-- `tools/e2e.sh`: the Usage block above in headless Chrome, loaded from
-  the packed package, through a
+- `tools/e2e.sh`: the Usage block above, then the access modules block,
+  in headless Chrome, loaded from the packed package, through a
   local mailbox and relay on other origins.
