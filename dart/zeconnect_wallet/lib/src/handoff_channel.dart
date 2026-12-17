@@ -84,8 +84,13 @@ bool _concurrent(HandoffEvent e) => e is HandoffRefusal && e.cause is Concurrent
 /// the same launching package, is that one offer handed over twice and
 /// leaves it waiting; a wake or a refused handoff, neither of which is an
 /// offer, does not replace a waiting offer or that refusal; anything else is
-/// replaced by [next].
-HandoffEvent heldHandoff(HandoffEvent held, HandoffEvent next) {
+/// replaced by [next]. A waiting offer whose expiry is before [now], unix
+/// seconds, has ended its pairing (§2.2), and [next] replaces it.
+HandoffEvent heldHandoff(HandoffEvent held, HandoffEvent next, {required int now}) {
+  if (held is HandoffOffer) {
+    final expiry = offerExpiry(held.text);
+    if (expiry != null && now > expiry) return next;
+  }
   final offerWaits = held is HandoffOffer || _concurrent(held);
   if (!offerWaits) return next;
   if (held is HandoffOffer &&
@@ -135,7 +140,7 @@ class _Latest {
       _c.add(e);
     } else {
       final h = _held;
-      _held = h == null ? e : heldHandoff(h, e);
+      _held = h == null ? e : heldHandoff(h, e, now: DateTime.now().millisecondsSinceEpoch ~/ 1000);
     }
   }
 

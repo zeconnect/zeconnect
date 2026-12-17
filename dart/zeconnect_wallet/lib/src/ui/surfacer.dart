@@ -125,7 +125,7 @@ class _SurfacerState extends State<ZeconnectRequestSurfacer> {
   void _onEvent(HandoffEvent e) {
     if (e is WakeReceived) return;
     final h = _held;
-    _held = h == null ? e : heldHandoff(h, e);
+    _held = h == null ? e : heldHandoff(h, e, now: DateTime.now().millisecondsSinceEpoch ~/ 1000);
     _surface();
   }
 

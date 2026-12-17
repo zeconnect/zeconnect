@@ -1,5 +1,7 @@
 // ZeconnectHandoff against a mocked platform channel: what the Android and
 // iOS code send and are asked, and what reaches Dart from each.
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +12,17 @@ const prefix = 'https://wallet.example/zeconnect/pair';
 
 /// An offer text of the shortest length §2 allows. Only its shape is read
 /// here; the core is not involved.
-final offer = '$offerTextPrefix${'A' * 170}';
+/// An offer's bytes (§2): version, psk, commit, then the expiry as a u64.
+String offerUntil(int expiry, {int fill = 0}) {
+  final b = List<int>.filled(127, fill)..[0] = 1;
+  for (var i = 0; i < 8; i++) {
+    b[65 + i] = (expiry >> (56 - 8 * i)) & 0xff;
+  }
+  return '$offerTextPrefix${base64Url.encode(b).replaceAll('=', '')}';
+}
+
+/// Never past its expiry while these run.
+final offer = offerUntil(0x7fffffffffffffff);
 final retText = 'zeconnect1r:${'B' * 43}';
 const returnLink = 'https://app.example/zeconnect/return';
 
@@ -175,9 +187,26 @@ void main() {
         }
       }
       // with no launching package either time (iOS, or an Android app that shares none)
-      expect(heldHandoff(HandoffOffer(offer), HandoffOffer(offer)), isA<HandoffOffer>());
+      expect(heldHandoff(HandoffOffer(offer), HandoffOffer(offer), now: 0), isA<HandoffOffer>());
       // once refused, the same offer again stays refused
-      expect(identical(heldHandoff(concurrentOffersRefusal, HandoffOffer(offer)), concurrentOffersRefusal), isTrue);
+      expect(heldHandoff(concurrentOffersRefusal, HandoffOffer(offer), now: 0), same(concurrentOffersRefusal));
+    });
+
+    test('a held offer past its expiry is replaced; one not yet past is kept', () {
+      final fresh = HandoffOffer(offerUntil(2000, fill: 7));
+      expect(offerExpiry(offerUntil(1000)), 1000);
+      expect(offerExpiry(offerUntil(0x7fffffffffffffff)), 0x7fffffffffffffff);
+      expect(offerExpiry('${offerTextPrefix}AAAA'), isNull, reason: 'too short to carry one');
+      // past it: the new offer takes its place, and a wake or refusal ends it too
+      expect(identical(heldHandoff(HandoffOffer(offerUntil(1000)), fresh, now: 1001), fresh), isTrue);
+      const wake = WakeReceived();
+      expect(identical(heldHandoff(HandoffOffer(offerUntil(1000)), wake, now: 1001), wake), isTrue);
+      // at its expiry it is still live, as the core decides (now > expiry)
+      expect(heldHandoff(HandoffOffer(offerUntil(1000)), fresh, now: 1000), same(concurrentOffersRefusal));
+      expect(heldHandoff(HandoffOffer(offerUntil(1000)), wake, now: 999), isA<HandoffOffer>());
+      // an expiry the text does not carry leaves the old rule
+      final short = HandoffOffer('${offerTextPrefix}AAAA');
+      expect(heldHandoff(short, fresh, now: 1 << 40), same(concurrentOffersRefusal));
     });
 
     test('an offer held while nobody listens is not replaced by a wake or a refused handoff', () async {

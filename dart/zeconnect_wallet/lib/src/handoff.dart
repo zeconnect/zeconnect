@@ -4,6 +4,8 @@
 /// decodes and refuses anything malformed or expired.
 library;
 
+import 'dart:convert';
+
 /// The intent action an app starts, with the wallet's package set.
 const zeconnectPairAction = 'zeconnect.action.PAIR';
 
@@ -96,4 +98,25 @@ String offerFromLink(String link, String prefix) {
     throw const HandoffRefused('That is not a connect link for this wallet.');
   }
   return checkOfferText(link.substring(prefix.length + 1));
+}
+
+/// The expiry of the offer [text] carries (§2), in unix seconds: the u64
+/// after the version byte, the psk and the commit. Null when [text] is not
+/// an offer text that long, or the value does not fit 63 bits, which the
+/// core refuses as too far ahead. An offer is expired once the clock is past
+/// it, as the core decides.
+int? offerExpiry(String text) {
+  if (!text.startsWith(offerTextPrefix)) return null;
+  final List<int> bytes;
+  try {
+    bytes = base64Url.decode(base64Url.normalize(text.substring(offerTextPrefix.length)));
+  } on FormatException {
+    return null;
+  }
+  if (bytes.length < 73) return null;
+  var expiry = 0;
+  for (var i = 65; i < 73; i++) {
+    expiry = (expiry << 8) | bytes[i];
+  }
+  return expiry < 0 ? null : expiry;
 }

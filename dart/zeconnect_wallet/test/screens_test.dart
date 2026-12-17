@@ -5,6 +5,7 @@
 // Real I/O runs in tester.runAsync; what the wallet's session does in the
 // test zone runs on tester.pump, so every wait below alternates the two.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -552,6 +553,30 @@ void main() {
       await drive(t, () => z.connector!.phase == WalletPhase.idle);
       two.close();
       three.close();
+      await end(t, z, app);
+    });
+
+    testWidgets('an offer held past its expiry does not refuse the next one', (t) async {
+      final z = newSession(t);
+      var may = false;
+      final app = returningApp();
+      // An offer whose expiry (§2: after the version, psk and commit) passed
+      // at unix second 1, handed over while nothing may open.
+      final stale = List<int>.filled(127, 3)..[0] = 1;
+      for (var i = 65; i < 73; i++) {
+        stale[i] = i == 72 ? 1 : 0;
+      }
+      final staleText = '$offerTextPrefix${base64Url.encode(stale).replaceAll('=', '')}';
+      await t.pumpWidget(host(z, Wallet(), connect: false, canSurface: () => may));
+      await t.runAsync(() => intent(staleText, 'org.example.stale'));
+      await t.runAsync(() async => intent(await app.offer(), 'org.example.app'));
+      await t.pump(const Duration(milliseconds: 200));
+      expect(find.byType(ZeconnectConnectScreen), findsNothing);
+      may = true;
+      await t.pump(const Duration(seconds: 1));
+      await drive(t, () => z.connector?.phase == WalletPhase.handshaking);
+      expect(find.byKey(ZeconnectKeys.error), findsNothing);
+      expect(z.returnPackage, 'org.example.app');
       await end(t, z, app);
     });
 

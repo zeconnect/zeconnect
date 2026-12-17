@@ -33,8 +33,63 @@ internal class HandoffTest {
         assertEquals("zeconnect1:AA", Handoff.offerExtra { "zeconnect1:AA" })
     }
 
-    private val offer = "zeconnect1:" + "A".repeat(170)
-    private val offer2 = "zeconnect1:" + "B".repeat(170)
+    /** An offer text of 127 bytes, each [fill], whose expiry (§2) is [expiry]. */
+    private fun offerUntil(expiry: Long, fill: Int = 0): String {
+        val b = IntArray(127) { fill }
+        b[0] = 1
+        for (i in 0 until 8) b[65 + i] = ((expiry shr (56 - 8 * i)) and 0xff).toInt()
+        val a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        val out = StringBuilder("zeconnect1:")
+        var acc = 0
+        var bits = 0
+        for (x in b) {
+            acc = (acc shl 8) or x
+            bits += 8
+            while (bits >= 6) {
+                bits -= 6
+                out.append(a[(acc shr bits) and 63])
+            }
+        }
+        if (bits > 0) out.append(a[(acc shl (6 - bits)) and 63])
+        return out.toString()
+    }
+
+    // Never past their expiry while these run.
+    private val offer = offerUntil(Long.MAX_VALUE)
+    private val offer2 = offerUntil(Long.MAX_VALUE, fill = 9)
+
+    @Test
+    fun offer_expiry_is_read_as_dart_reads_it() {
+        assertEquals(1000L, Handoff.offerExpiry(offerUntil(1000)))
+        assertEquals(Long.MAX_VALUE, Handoff.offerExpiry(offer))
+        assertEquals(0x0102030405060708L, Handoff.offerExpiry(offerUntil(0x0102030405060708L, fill = 0xff)))
+        assertNull(Handoff.offerExpiry(offerUntil(-1)), "over 63 bits")
+        assertNull(Handoff.offerExpiry("zeconnect1:AA"), "not an offer text")
+        assertNull(Handoff.offerExpiry(null))
+    }
+
+    @Test
+    fun inbox_replaces_a_held_offer_past_its_expiry() {
+        for ((now, want) in listOf(1001L to "next", 1000L to "concurrent", 999L to "concurrent")) {
+            val inbox = PairInbox()
+            val got = mutableListOf<Map<String, String?>>()
+            inbox.put(offerUntil(1000), "stale.app", now)
+            inbox.put(offer2, "fresh.app", now)
+            inbox.attach { got.add(it) }
+            if (want == "next") {
+                assertEquals(listOf(mapOf<String, String?>("extra" to offer2, "from" to "fresh.app")), got, "now $now")
+            } else {
+                assertEquals(listOf(PairInbox.CONCURRENT), got, "now $now")
+            }
+        }
+        // a wake after an expired offer is what waits
+        val inbox = PairInbox()
+        val got = mutableListOf<Map<String, String?>>()
+        inbox.put(offerUntil(1000), "stale.app", 2000)
+        inbox.put("zeconnect1w", "a.app", 2000)
+        inbox.attach { got.add(it) }
+        assertEquals(listOf(mapOf<String, String?>("extra" to "zeconnect1w", "from" to "a.app")), got)
+    }
 
     @Test
     fun offer_shape_follows_dart_check_offer_text() {
@@ -58,7 +113,7 @@ internal class HandoffTest {
         inbox.put(offer, null)
         assertTrue(got.isEmpty())
         inbox.attach(sink)
-        assertEquals(listOf(mapOf("extra" to offer, "from" to null)), got)
+        assertEquals(listOf(mapOf<String, String?>("extra" to offer, "from" to null)), got)
         inbox.detach(sink)
         inbox.attach(sink)
         assertEquals(1, got.size, "a held intent is delivered once")
