@@ -19,7 +19,7 @@ import PackageDescription
 // They are literals because SwiftPM reuses an evaluated manifest until the
 // manifest's own text or the environment changes.
 let nativeVersion = "0.1.0"
-let nativeChecksum = "2adf749ff5af7c081aec639dccc06ac801fde9214de9ab0b5c051be0530378b3"
+let nativeChecksum = "d76891d217985c0a8726f70d72e972290adf09aa38f98bceb6d6df43827a7c16"
 
 let environment = Context.environment
 
