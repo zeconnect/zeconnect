@@ -658,6 +658,10 @@ fn debug_output_names_no_secret() {
     assert_eq!(shown, format!("SessionBytes({} bytes)", state.bytes.len()));
     let hex: String = state.bytes[7..39].iter().map(|b| format!("{b}")).collect::<Vec<_>>().join(", ");
     assert!(!shown.contains(&hex), "SessionBytes Debug shows the root key");
+    let decision = SignInDecision { query_id: vec![1; 16], approved: true, seed: vec![0xab; 32], account: 3, now: NOW };
+    let shown = format!("{decision:?}");
+    assert_eq!(shown, "SignInDecision { approved: true, .. }");
+    assert!(!shown.contains("171"), "SignInDecision Debug shows the seed");
 }
 
 /// `sent_request` answers across the boundary: true for a request the

@@ -3251,3 +3251,29 @@ fn saved_access_state_refusals() {
     assert_eq!(with(&opens(5, false)), Some(Error::Malformed("open access requests")));
     assert_eq!(with(&opens(2, true)), Some(Error::Malformed("open access requests")));
 }
+
+#[test]
+fn full_history_since_is_the_grants_on_both_sides() {
+    let (mut a, mut w) = access_pair(121);
+    grant(&mut a, &mut w, Modules::ADDRESS, Modules::ADDRESS, 0);
+    assert_eq!((a.full_history_since(), w.full_history_since()), (0, 0));
+    let (mut a, mut w) = access_pair(122);
+    grant(&mut a, &mut w, Modules::FULL_HISTORY, Modules::FULL_HISTORY, NOW - 1000);
+    assert_eq!((a.full_history_since(), w.full_history_since()), (NOW - 1000, NOW - 1000));
+}
+
+#[test]
+fn a_wider_grant_keeps_the_open_queries_it_still_covers() {
+    let (mut a, mut w) = access_pair(123);
+    grant(&mut a, &mut w, Modules::ADDRESS, Modules::ADDRESS, 0);
+    let (qid, q) = a.query_address(&mut rng()).unwrap();
+    assert!(matches!(w.receive(&q.id, &q.frame, &mut rng()).unwrap(), Event::AddressQuery(_)));
+    // the wallet adds SIGN_IN; the address query stays open on both sides
+    grant(&mut a, &mut w, Modules::SIGN_IN, Modules::ADDRESS.union(Modules::SIGN_IN), 0);
+    assert_eq!(a.pending_queries().len(), 1);
+    assert_eq!(w.pending_queries().len(), 1);
+    let f = w.answer_address(qid, &test_ua(5)).unwrap();
+    let Event::Address(got) = deliver(&mut w, &mut a, &f).unwrap() else { panic!() };
+    assert_eq!(got.address, test_ua(5));
+    assert!(a.pending_queries().is_empty());
+}

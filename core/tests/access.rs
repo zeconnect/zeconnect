@@ -310,3 +310,105 @@ fn address_answer_rules() {
     assert_eq!(AddressAnswer::decode(&b, Network::Test), Err(Error::WrongNetwork));
     assert_eq!(AddressAnswer { address: String::new(), ..a }.encode(Network::Main), Err(Error::NotShielded));
 }
+
+#[test]
+fn module_set_operations() {
+    let ab = Modules::from_bits(0b0011);
+    let bc = Modules::from_bits(0b0110);
+    assert_eq!(ab.intersection(bc), Modules::from_bits(0b0010));
+    assert_eq!(ab.difference(bc), Modules::from_bits(0b0001));
+    assert_eq!(bc.difference(ab), Modules::from_bits(0b0100));
+    assert_eq!(ab.difference(Modules::NONE), ab);
+    assert_eq!(ab.intersection(Modules::NONE), Modules::NONE);
+    assert_eq!(Modules::HISTORY.bits(), 0b1_0100);
+}
+
+#[test]
+fn time_bounds_are_24_hours() {
+    // ACCESS §5.3 and §8: 24 hours, in seconds
+    assert_eq!(SIGN_IN_MAX_VALIDITY, 86_400);
+    assert_eq!(CAN_PAY_WINDOW, 86_400);
+    let ok = request(&[1]);
+    assert!(SignInRequest { expires: ok.issued_at + 86_400, ..ok.clone() }.encode().is_ok());
+    assert_eq!(SignInRequest { expires: ok.issued_at + 86_401, ..ok }.encode(), Err(Error::Access("validity")));
+    let t = 1_000_000;
+    let mut l = CanPayLedger::default();
+    for z in 1..=4 {
+        assert!(l.admit(z, t));
+    }
+    assert!(!l.admit(5, t + 86_399));
+    assert!(l.admit(5, t + 86_400));
+}
+
+#[test]
+fn sign_in_request_algorithm_count_from_a_peer() {
+    let ok = request(&[1]);
+    let count = Err(Error::Access("algorithm count"));
+    // eight ids decode
+    let eight = SignInRequest { algs: (1..=8).collect(), ..ok.clone() };
+    assert_eq!(SignInRequest::decode(&eight.encode().unwrap()).unwrap(), eight);
+    // a count over eight is refused before any id is read
+    for n in [9u16, 0xffff] {
+        let mut b = ok.encode().unwrap();
+        b.truncate(b.len() - 4);
+        b.extend_from_slice(&n.to_be_bytes());
+        assert_eq!(SignInRequest::decode(&b), count, "{n}");
+    }
+}
+
+#[test]
+fn a_signed_part_names_an_algorithm_and_carries_bytes() {
+    let req = request(&[1]);
+    let p = sign_in_parts(req.query_id, &signed(&req)).remove(0);
+    let status = Err(Error::Access("sign-in part status"));
+    assert_eq!(p.status, 0);
+    assert!(p.encode().is_ok());
+    assert_eq!(SignInPart { alg: 0, ..p.clone() }.encode(), status);
+    assert_eq!(SignInPart { bytes: vec![], ..p.clone() }.encode(), status);
+    assert_eq!(SignInPart { alg: 0, bytes: vec![], ..p.clone() }.encode(), status);
+    let mut b = p.encode().unwrap();
+    b[17..19].copy_from_slice(&0u16.to_be_bytes());
+    assert_eq!(SignInPart::decode(&b).err(), status.err());
+}
+
+#[test]
+fn history_amounts_up_to_max_money_and_every_state_decode() {
+    const MAX: u64 = 21_000_000 * 100_000_000;
+    let at = |in_zat, out_zat| HistoryAnswer {
+        query_id: [1; 16],
+        read: true,
+        since: 0,
+        next: 0,
+        entries: vec![HistoryEntry { in_zat, out_zat, ..entry(1, 10) }],
+    };
+    let amount = Err(Error::Amount("history amount"));
+    for a in [at(MAX, 0), at(0, MAX), at(MAX, MAX)] {
+        assert_eq!(HistoryAnswer::decode(&a.encode().unwrap()).unwrap(), a);
+    }
+    assert_eq!(at(MAX + 1, 0).encode(), amount);
+    assert_eq!(at(0, MAX + 1).encode(), amount);
+    assert_eq!(at(MAX + 2, 0).encode(), amount);
+    // every state, and an unread answer, decode as sent
+    let states = HistoryAnswer {
+        query_id: [1; 16],
+        read: true,
+        since: 0,
+        next: 7,
+        entries: vec![
+            entry(1, 30),
+            HistoryEntry { state: HistoryState::Waiting, height: 0, ..entry(2, 20) },
+            HistoryEntry { state: HistoryState::Expired, height: 0, ..entry(3, 10) },
+        ],
+    };
+    assert_eq!(HistoryAnswer::decode(&states.encode().unwrap()).unwrap(), states);
+    let unread = HistoryAnswer { read: false, next: 0, entries: vec![], ..states };
+    assert_eq!(HistoryAnswer::decode(&unread.encode().unwrap()).unwrap(), unread);
+}
+
+#[test]
+fn every_can_pay_answer_decodes() {
+    for answer in [CanPay::Yes, CanPay::No, CanPay::Unread, CanPay::Limited] {
+        let a = CanPayAnswer { query_id: [1; 16], answer };
+        assert_eq!(CanPayAnswer::decode(&a.encode()).unwrap(), a);
+    }
+}
