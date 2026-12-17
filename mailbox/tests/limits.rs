@@ -227,35 +227,14 @@ impl Drop for Kill {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
-fn wait_up(port: u16) {
-    for _ in 0..100 {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("port {port} never opened");
-}
-
 /// The mailbox binary under a descriptor limit of 64: 200 connections at
 /// once exhaust it; once they close, it answers again.
 #[test]
 fn descriptor_exhaustion_does_not_end_the_server() {
-    let port = free_port();
-    let _mb = Kill(
-        Command::new("sh")
-            .arg("-c")
-            .arg(format!("ulimit -n 64 && exec '{}' 127.0.0.1:{port}", env!("CARGO_BIN_EXE_zeconnect-mailbox")))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_up(port);
+    let mut sh = Command::new("sh");
+    let script = format!("ulimit -n 64 && exec '{}' 127.0.0.1:0", env!("CARGO_BIN_EXE_zeconnect-mailbox"));
+    let (mb, port) = support::bound(sh.arg("-c").arg(script).stdout(Stdio::null()));
+    let _mb = Kill(mb);
     let get = format!("GET {GATEWAY_PATH} HTTP/1.1\r\nHost: x\r\n\r\n");
     let held: Vec<_> = (0..200).filter_map(|_| TcpStream::connect(("127.0.0.1", port)).ok()).collect();
     std::thread::sleep(Duration::from_millis(500));
@@ -275,15 +254,9 @@ fn descriptor_exhaustion_does_not_end_the_server() {
 /// The relay binary refuses a huge Content-Length unread and stays up.
 #[test]
 fn the_relay_refuses_a_huge_content_length_and_stays_up() {
-    let port = free_port();
-    let _rl = Kill(
-        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
-            .args([format!("127.0.0.1:{port}"), format!("http://127.0.0.1:1{GATEWAY_PATH}")])
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_up(port);
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"));
+    let (rl, port) = support::bound(relay.args(["127.0.0.1:0".to_owned(), format!("http://127.0.0.1:1{GATEWAY_PATH}")]));
+    let _rl = Kill(rl);
     for cl in ["4611686018427387904", "18446744073709551615"] {
         let line = raw(port, format!("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: {cl}\r\n\r\nab").as_bytes());
         assert!(refused(&line), "{cl}: {line:?}");

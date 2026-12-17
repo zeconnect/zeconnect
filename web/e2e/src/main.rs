@@ -70,18 +70,29 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn free_port() -> Result<u16> {
-    Ok(TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port())
-}
-
-fn wait_up(port: u16) -> Result<()> {
-    for _ in 0..200 {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return Ok(());
+/// Starts `cmd`, whose listen address is `127.0.0.1:0`, and returns it with
+/// the port it bound: the one named by the `… on 127.0.0.1:<port>` line it
+/// prints on stderr once it holds the port. Its other stderr is read and
+/// dropped, so a full pipe never stalls it.
+fn bound(cmd: &mut Command, name: &str) -> Result<(Child, u16)> {
+    let mut c = cmd.stderr(Stdio::piped()).spawn().map_err(|e| format!("{name}: {e}"))?;
+    let mut err = BufReader::new(c.stderr.take().ok_or(format!("no {name} stderr"))?);
+    let mut seen = String::new();
+    loop {
+        let mut line = String::new();
+        if err.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            let _ = c.kill();
+            let _ = c.wait();
+            return Err(format!("{name} exited before it listened: {seen:?}"));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        let port =
+            line.split_once(" on 127.0.0.1:").and_then(|(_, r)| r.split(|ch: char| !ch.is_ascii_digit()).next()?.parse().ok());
+        if let Some(port) = port {
+            std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::sink()));
+            return Ok((c, port));
+        }
+        seen.push_str(&line);
     }
-    Err(format!("port {port} never opened"))
 }
 
 /// The first ```js block after `## Usage`.
@@ -226,27 +237,16 @@ fn run() -> Result<()> {
     let chrome = std::env::var("CHROME").unwrap_or_else(|_| "google-chrome".into());
     let end = Instant::now() + TIMEOUT;
 
-    let (mp, rp) = (free_port()?, free_port()?);
-    let mut m = Command::new(Path::new(bins).join("zeconnect-mailbox"))
-        .arg(format!("127.0.0.1:{mp}"))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("zeconnect-mailbox: {e}"))?;
+    let mut mailbox = Command::new(Path::new(bins).join("zeconnect-mailbox"));
+    let (mut m, mp) = bound(mailbox.arg("127.0.0.1:0").stdout(Stdio::piped()), "zeconnect-mailbox")?;
     let mut line = String::new();
     BufReader::new(m.stdout.take().ok_or("no mailbox stdout")?).read_line(&mut line).map_err(|e| e.to_string())?;
     let _mailbox = Kill(m);
     let printed = line.trim().strip_prefix("keys_hash ").ok_or(format!("mailbox printed {line:?}"))?.to_owned();
-    wait_up(mp)?;
     let gateway = format!("http://127.0.0.1:{mp}{GATEWAY_PATH}");
-    let _relay = Kill(
-        Command::new(Path::new(bins).join("zeconnect-ohttp-relay"))
-            .args([format!("127.0.0.1:{rp}"), gateway.clone()])
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("zeconnect-ohttp-relay: {e}"))?,
-    );
-    wait_up(rp)?;
+    let mut relay = Command::new(Path::new(bins).join("zeconnect-ohttp-relay"));
+    let (relay, rp) = bound(relay.args(["127.0.0.1:0".to_owned(), gateway.clone()]), "zeconnect-ohttp-relay")?;
+    let _relay = Kill(relay);
     let relay = format!("http://127.0.0.1:{rp}/");
 
     let agent: ureq::Agent = ureq::Agent::config_builder()

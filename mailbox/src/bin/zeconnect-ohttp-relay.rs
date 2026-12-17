@@ -66,7 +66,9 @@ fn main() {
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .into();
-    eprintln!("zeconnect-ohttp-relay on {listen} -> {gateway}");
+    // The address bound, which names the port the OS chose for `:0`.
+    let bound = listener.local_addr().map_or_else(|_| listen.clone(), |a| a.to_string());
+    eprintln!("zeconnect-ohttp-relay on {bound} -> {gateway}");
     let gateway: Arc<str> = gateway.into();
     let upstream = Arc::new(tokio::sync::Semaphore::new(UPSTREAM));
     let served = zeconnect_mailbox::http::run(listener, LIMITS, ENC_REQUEST_LEN + 1, move |r: Req| {

@@ -124,6 +124,8 @@ fn main() {
     let gateway = Gateway::from_seed(key_id, &seed).unwrap_or_else(|_| fail("gateway key"));
     let hash: String = keys_hash(gateway.keys()).iter().map(|b| format!("{b:02x}")).collect();
     let listener = std::net::TcpListener::bind(&addr).unwrap_or_else(|e| fail(&format!("bind {addr}: {e}")));
+    // The address bound, which names the port the OS chose for `:0`.
+    let bound = listener.local_addr().unwrap_or_else(|e| fail(&format!("bind {addr}: {e}")));
     if store_key_file.is_some() && store_file.is_none() {
         fail("--store-key-file needs --store-file");
     }
@@ -148,7 +150,7 @@ fn main() {
         }
     };
     eprintln!(
-        "zeconnect-mailbox listening on {addr}, retention {} s, at most {max_frames} frames{}{kept}",
+        "zeconnect-mailbox listening on {bound}, retention {} s, at most {max_frames} frames{}{kept}",
         retention.as_secs(),
         match (&store_file, &store_key_file) {
             (None, _) => "",

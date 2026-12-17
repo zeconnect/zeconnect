@@ -377,7 +377,9 @@ fn main() {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap_or_else(|e| fail(&format!("runtime: {e}")));
     rt.block_on(async move {
         let listener = TcpListener::bind(&listen).await.unwrap_or_else(|e| fail(&format!("bind {listen}: {e}")));
-        eprintln!("zeconnect-tls-front on {listen} -> {upstream}");
+        // The address bound, which names the port the OS chose for `:0`.
+        let bound = listener.local_addr().map_or_else(|_| listen.clone(), |a| a.to_string());
+        eprintln!("zeconnect-tls-front on {bound} -> {upstream}");
         let admission = Admission::new(reserve);
         let budgets = rate.map(|r| Arc::new(Budgets::new(r, Instant::now())));
         loop {

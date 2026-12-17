@@ -16,53 +16,29 @@ impl Drop for Kill {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
-fn wait_up(port: u16) {
-    for _ in 0..100 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("port {port} never opened");
-}
-
 #[test]
 fn through_the_relay_and_a_persisted_key() {
     let dir = std::env::temp_dir().join(format!("zc-relay-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let seed = dir.join("gateway.seed");
     let _ = std::fs::remove_file(&seed);
-    let (mp, rp) = (free_port(), free_port());
     let start_mailbox = || {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
-            .args([format!("127.0.0.1:{mp}"), "--seed-file".into(), seed.display().to_string()])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut mailbox = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"));
+        let args = ["127.0.0.1:0".to_owned(), "--seed-file".into(), seed.display().to_string()];
+        let (mut c, mp) = support::bound(mailbox.args(args).stdout(Stdio::piped()));
         let mut line = String::new();
         BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let printed = line
             .trim()
             .strip_prefix("keys_hash ")
-            .unwrap_or_else(|| panic!("mailbox did not start on {mp} (port taken?): {line:?}"));
-        wait_up(mp);
-        (Kill(c), printed.to_owned())
+            .unwrap_or_else(|| panic!("mailbox on {mp} printed no keys_hash: {line:?}"));
+        (Kill(c), printed.to_owned(), mp)
     };
-    let (mailbox, printed) = start_mailbox();
+    let (mailbox, printed, mp) = start_mailbox();
     let gateway = format!("http://127.0.0.1:{mp}{GATEWAY_PATH}");
-    let _relay = Kill(
-        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
-            .args([format!("127.0.0.1:{rp}"), gateway.clone()])
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_up(rp);
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"));
+    let (relay, rp) = support::bound(relay.args(["127.0.0.1:0".to_owned(), gateway.clone()]));
+    let _relay = Kill(relay);
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let keys = agent.get(&gateway).call().unwrap().body_mut().read_to_vec().unwrap();
     let hash = keys_hash(&keys);
@@ -104,13 +80,13 @@ fn through_the_relay_and_a_persisted_key() {
     let meta = std::fs::metadata(&seed).unwrap();
     assert_eq!((meta.len(), meta.permissions().mode() & 0o777), (32, 0o600));
     drop(mailbox);
-    let (_mailbox, printed2) = start_mailbox();
+    let (_mailbox, printed2, _) = start_mailbox();
     assert_eq!(printed2, printed);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn exit_with_seed(seed: &std::path::Path) -> (Option<i32>, String) {
-    exit_with(&[&format!("127.0.0.1:{}", free_port()), "--seed-file", &seed.display().to_string()])
+    exit_with(&["127.0.0.1:0", "--seed-file", &seed.display().to_string()])
 }
 
 #[test]
@@ -159,7 +135,7 @@ fn exit_with(args: &[&str]) -> (Option<i32>, String) {
 
 #[test]
 fn retention_must_be_seconds_of_at_least_resend() {
-    let addr = format!("127.0.0.1:{}", free_port());
+    let addr = "127.0.0.1:0".to_owned();
     let below = (zeconnect::session::REKEY_RESEND_SECS - 1).to_string();
     for bad in ["0", "-1", "x", "", "1", below.as_str()] {
         let (code, err) = exit_with(&[&addr, "--retention-secs", bad]);
@@ -175,27 +151,15 @@ fn started(args: &[&str]) -> (Kill, Vec<u8>) {
     (k, keys)
 }
 
-/// [`started`], with the port it listens on. The mailbox prints its
-/// `keys_hash` line once it holds the port; without it the port was taken
-/// between [`free_port`] and the bind, and another port is tried.
+/// [`started`], with the port it listens on: one the OS chose, which the
+/// mailbox names once it holds it.
 fn started_on(args: &[&str]) -> (Kill, Vec<u8>, u16) {
-    let (c, port) = (0..5)
-        .find_map(|_| {
-            let port = free_port();
-            let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
-                .arg(format!("127.0.0.1:{port}"))
-                .args(args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let mut line = String::new();
-            BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
-            let c = Kill(c);
-            line.starts_with("keys_hash ").then_some((c, port))
-        })
-        .expect("the mailbox never held a free port in five tries");
-    wait_up(port);
+    let mut mailbox = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"));
+    let (mut c, port) = support::bound(mailbox.arg("127.0.0.1:0").args(args).stdout(Stdio::piped()));
+    let mut line = String::new();
+    BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let c = Kill(c);
+    assert!(line.starts_with("keys_hash "), "mailbox on {port} printed no keys_hash: {line:?}");
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let keys =
         agent.get(&format!("http://127.0.0.1:{port}{GATEWAY_PATH}")).call().unwrap().body_mut().read_to_vec().unwrap();
@@ -235,7 +199,7 @@ fn max_frames_and_a_store_file_are_used() {
 
 #[test]
 fn max_frames_must_fit_a_slot_number_and_the_store_file_must_open() {
-    let addr = format!("127.0.0.1:{}", free_port());
+    let addr = "127.0.0.1:0".to_owned();
     for bad in ["0", "-1", "x", "", "4294967296"] {
         let (code, err) = exit_with(&[&addr, "--max-frames", bad]);
         assert_eq!(code, Some(2), "{bad:?}");
@@ -260,13 +224,22 @@ fn a_retention_of_resend_or_more_starts() {
     assert!(!keys.is_empty());
 }
 
+/// A server that exits before it listens fails the test with what it said,
+/// rather than leaving it waiting for a port.
+#[test]
+#[should_panic(expected = "exited before it listened: \"--key-id needs")]
+fn a_server_that_never_listens_is_reported() {
+    let mut mailbox = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"));
+    let _ = support::bound(mailbox.args(["127.0.0.1:0", "--key-id", "256"]).stdout(Stdio::null()));
+}
+
 #[test]
 fn the_key_id_given_is_the_configuration_served() {
     // application/ohttp-keys: a 2-byte length, then the configuration,
     // which begins with its key id (RFC 9458 §3; core/src/ohttp.rs from_seed).
     assert_eq!(started(&["--key-id", "7"]).1[2], 7);
     assert_eq!(started(&[]).1[2], 1, "the default key id");
-    let (code, err) = exit_with(&[&format!("127.0.0.1:{}", free_port()), "--key-id", "256"]);
+    let (code, err) = exit_with(&["127.0.0.1:0", "--key-id", "256"]);
     assert_eq!(code, Some(2));
     assert!(err.contains("--key-id needs"), "{err}");
 }
@@ -313,15 +286,9 @@ fn echo_type_gateway() -> u16 {
 #[test]
 fn the_relay_answers_with_the_gateway_type_or_octet_stream() {
     let gp = echo_type_gateway();
-    let rp = free_port();
-    let _relay = Kill(
-        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
-            .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_up(rp);
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"));
+    let (relay, rp) = support::bound(relay.args(["127.0.0.1:0".to_owned(), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")]));
+    let _relay = Kill(relay);
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let relay = format!("http://127.0.0.1:{rp}/");
     for (sent, answered) in [
@@ -384,7 +351,7 @@ fn a_store_key_file_keeps_frames_across_a_restart() {
     }
     // that file was sealed under a key held only in memory: the kept key refuses it
     let before = std::fs::read(&store).unwrap();
-    let addr = format!("127.0.0.1:{}", free_port());
+    let addr = "127.0.0.1:0".to_owned();
     let (code, err) = exit_with(&[&addr, "--store-file", &store, "--store-key-file", &k]);
     assert_eq!(code, Some(2));
     assert!(err.contains("written under another key"), "{err}");
@@ -461,15 +428,9 @@ fn the_relay_follows_no_redirect_from_the_gateway() {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     for status in [301u16, 302, 303, 307, 308] {
         let gp = redirecting_gateway(status, &format!("http://127.0.0.1:{ip}/latest/meta-data"));
-        let rp = free_port();
-        let _relay = Kill(
-            Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
-                .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        wait_up(rp);
+        let mut relay = Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"));
+        let (relay, rp) = support::bound(relay.args(["127.0.0.1:0".to_owned(), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")]));
+        let _relay = Kill(relay);
         let mut r = agent
             .post(&format!("http://127.0.0.1:{rp}/"))
             .header("Content-Type", "message/ohttp-req")
@@ -482,15 +443,9 @@ fn the_relay_follows_no_redirect_from_the_gateway() {
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "the internal service was never reached");
     // honest: a gateway answering 200 is still relayed
     let gp = echo_type_gateway();
-    let rp = free_port();
-    let _relay = Kill(
-        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
-            .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_up(rp);
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"));
+    let (relay, rp) = support::bound(relay.args(["127.0.0.1:0".to_owned(), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")]));
+    let _relay = Kill(relay);
     let r = agent
         .post(&format!("http://127.0.0.1:{rp}/"))
         .header("Content-Type", "message/ohttp-req")
@@ -505,31 +460,25 @@ fn with_a_relay_key_only_the_relay_reaches_the_store() {
     std::fs::create_dir_all(&dir).unwrap();
     let key_file = dir.join("relay.key");
     let _ = std::fs::remove_file(&key_file);
-    let (mp, rp, bare) = (free_port(), free_port(), free_port());
-    let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
-        .args([format!("127.0.0.1:{mp}"), "--relay-key-file".into(), key_file.display().to_string()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut mailbox = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"));
+    let args = ["127.0.0.1:0".to_owned(), "--relay-key-file".into(), key_file.display().to_string()];
+    let (mut c, mp) = support::bound(mailbox.args(args).stdout(Stdio::piped()));
     let mut line = String::new();
     BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let _mailbox = Kill(c);
-    wait_up(mp);
     let key = std::fs::read(&key_file).unwrap();
     assert_eq!(key.len(), 32, "the mailbox made the key file");
     let gateway = format!("http://127.0.0.1:{mp}{GATEWAY_PATH}");
-    let relay_with = |port: u16, key: Option<&std::path::Path>| {
-        let mut args = vec![format!("127.0.0.1:{port}"), gateway.clone()];
+    let relay_with = |key: Option<&std::path::Path>| {
+        let mut args = vec!["127.0.0.1:0".to_owned(), gateway.clone()];
         if let Some(k) = key {
             args.extend(["--relay-key-file".to_owned(), k.display().to_string()]);
         }
-        let k = Kill(Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay")).args(args).stderr(Stdio::null()).spawn().unwrap());
-        wait_up(port);
-        k
+        let (c, port) = support::bound(Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay")).args(args));
+        (Kill(c), port)
     };
-    let _relay = relay_with(rp, Some(&key_file));
-    let _bare = relay_with(bare, None);
+    let (_relay, rp) = relay_with(Some(&key_file));
+    let (_bare, bare) = relay_with(None);
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     // honest: the key configuration is anybody's to fetch
     let mut got = agent.get(&gateway).call().unwrap();
@@ -599,28 +548,17 @@ fn the_relay_key_from_the_environment_is_sent_and_a_malformed_one_stops_it() {
     std::fs::create_dir_all(&dir).unwrap();
     let key_file = dir.join("relay.key");
     let _ = std::fs::remove_file(&key_file);
-    let (mp, rp) = (free_port(), free_port());
-    let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
-        .args([format!("127.0.0.1:{mp}"), "--relay-key-file".into(), key_file.display().to_string()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut mailbox = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"));
+    let args = ["127.0.0.1:0".to_owned(), "--relay-key-file".into(), key_file.display().to_string()];
+    let (mut c, mp) = support::bound(mailbox.args(args).stdout(Stdio::piped()));
     let mut line = String::new();
     BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let _mailbox = Kill(c);
-    wait_up(mp);
     let hex: String = std::fs::read(&key_file).unwrap().iter().map(|b| format!("{b:02x}")).collect();
     let gateway = format!("http://127.0.0.1:{mp}{GATEWAY_PATH}");
-    let _relay = Kill(
-        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
-            .args([format!("127.0.0.1:{rp}"), gateway.clone()])
-            .env("ZECONNECT_RELAY_KEY", &hex)
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_up(rp);
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"));
+    let (relay, rp) = support::bound(relay.args(["127.0.0.1:0".to_owned(), gateway.clone()]).env("ZECONNECT_RELAY_KEY", &hex));
+    let _relay = Kill(relay);
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let keys = agent.get(&gateway).call().unwrap().body_mut().read_to_vec().unwrap();
     let hash = keys_hash(&keys);
@@ -676,15 +614,9 @@ fn recording_gateway() -> (u16, std::sync::mpsc::Receiver<String>) {
 #[test]
 fn the_relay_forwards_only_message_ohttp_req_and_never_its_parameters() {
     let (gp, seen) = recording_gateway();
-    let rp = free_port();
-    let _relay = Kill(
-        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
-            .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_up(rp);
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"));
+    let (relay, rp) = support::bound(relay.args(["127.0.0.1:0".to_owned(), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")]));
+    let _relay = Kill(relay);
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let relay = format!("http://127.0.0.1:{rp}/");
     let post = |ct: Option<&str>| {
@@ -745,26 +677,15 @@ const ORIGIN: &str = "https://app.example";
 /// and every answer, refusals included, carries Access-Control-Allow-Origin.
 #[test]
 fn a_page_can_reach_the_relay_and_the_key_configuration() {
-    let (mp, rp) = (free_port(), free_port());
-    let mut m = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
-        .arg(format!("127.0.0.1:{mp}"))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut mailbox = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"));
+    let (mut m, mp) = support::bound(mailbox.arg("127.0.0.1:0").stdout(Stdio::piped()));
     let mut line = String::new();
     BufReader::new(m.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let _mailbox = Kill(m);
-    wait_up(mp);
     let gateway = format!("http://127.0.0.1:{mp}{GATEWAY_PATH}");
-    let _relay = Kill(
-        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
-            .args([format!("127.0.0.1:{rp}"), gateway.clone()])
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_up(rp);
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"));
+    let (relay, rp) = support::bound(relay.args(["127.0.0.1:0".to_owned(), gateway.clone()]));
+    let _relay = Kill(relay);
     let relay = format!("http://127.0.0.1:{rp}/");
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let acao = |r: &ureq::http::Response<ureq::Body>| {
@@ -846,16 +767,9 @@ fn silent_gateway() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
 }
 
 fn relay_to(gp: u16) -> (Kill, u16) {
-    let rp = free_port();
-    let relay = Kill(
-        Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"))
-            .args([format!("127.0.0.1:{rp}"), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")])
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_up(rp);
-    (relay, rp)
+    let mut relay = Command::new(env!("CARGO_BIN_EXE_zeconnect-ohttp-relay"));
+    let (relay, rp) = support::bound(relay.args(["127.0.0.1:0".to_owned(), format!("http://127.0.0.1:{gp}{GATEWAY_PATH}")]));
+    (Kill(relay), rp)
 }
 
 const OHTTP_POST: &[u8] = b"POST / HTTP/1.1\r\nHost: r\r\nContent-Type: message/ohttp-req\r\nContent-Length: 4\r\n\r\nabcd";

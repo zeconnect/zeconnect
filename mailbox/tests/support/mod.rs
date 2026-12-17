@@ -54,3 +54,31 @@ pub fn serve_with(max_frames: usize, limits: zeconnect_mailbox::http::Limits) ->
     });
     format!("http://127.0.0.1:{port}")
 }
+
+/// Starts `cmd`, whose listen address is `127.0.0.1:0`, and returns it with
+/// the port it bound: the one named by the `… on 127.0.0.1:<port>` line it
+/// prints on stderr once it holds the port. Its other stderr is read and
+/// dropped, so a full pipe never stalls it.
+// The caller owns the child and waits on it (each test's `Kill`).
+#[allow(clippy::zombie_processes)]
+pub fn bound(cmd: &mut std::process::Command) -> (std::process::Child, u16) {
+    use std::io::BufRead;
+    let mut c = cmd.stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut err = std::io::BufReader::new(c.stderr.take().unwrap());
+    let mut seen = String::new();
+    loop {
+        let mut line = String::new();
+        if err.read_line(&mut line).unwrap() == 0 {
+            let _ = c.kill();
+            let _ = c.wait();
+            panic!("exited before it listened: {seen:?}");
+        }
+        let port =
+            line.split_once(" on 127.0.0.1:").and_then(|(_, r)| r.split(|ch: char| !ch.is_ascii_digit()).next()?.parse().ok());
+        if let Some(port) = port {
+            std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::sink()));
+            return (c, port);
+        }
+        seen.push_str(&line);
+    }
+}

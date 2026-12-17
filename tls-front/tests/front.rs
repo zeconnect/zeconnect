@@ -66,19 +66,15 @@ fn echo() -> u16 {
     port
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+fn front(upstream: u16, cert: &Path, key: &Path) -> (Kill, u16) {
+    front_with(upstream, cert, key, true, &[])
 }
 
-fn front(listen: u16, upstream: u16, cert: &Path, key: &Path) -> Kill {
-    front_with(listen, upstream, cert, key, true, &[])
-}
-
-/// The front, its stderr drained to the end when [drain], or closed after
-/// its first line otherwise.
-fn front_with(listen: u16, upstream: u16, cert: &Path, key: &Path, drain: bool, extra: &[&str]) -> Kill {
+/// The front on a port the OS chose, with that port; its stderr drained to
+/// the end when [drain], or closed after its first line otherwise.
+fn front_with(upstream: u16, cert: &Path, key: &Path, drain: bool, extra: &[&str]) -> (Kill, u16) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-tls-front"))
-        .args([format!("127.0.0.1:{listen}"), format!("127.0.0.1:{upstream}")])
+        .args(["127.0.0.1:0".to_owned(), format!("127.0.0.1:{upstream}")])
         .arg("--cert")
         .arg(cert)
         .arg("--key")
@@ -87,15 +83,18 @@ fn front_with(listen: u16, upstream: u16, cert: &Path, key: &Path, drain: bool, 
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // It names its address on stderr once listening.
+    // It names the address it bound on stderr once listening.
     let mut err = BufReader::new(c.stderr.take().unwrap());
     let mut line = String::new();
     err.read_line(&mut line).unwrap();
-    assert!(line.starts_with("zeconnect-tls-front on"), "{line}");
+    let port = line
+        .strip_prefix("zeconnect-tls-front on 127.0.0.1:")
+        .and_then(|r| r.split(' ').next()?.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"));
     if drain {
         std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::sink()));
     }
-    Kill(c)
+    (Kill(c), port)
 }
 
 /// Sends `ping` through the front trusting only `trusted`, and returns what
@@ -133,8 +132,7 @@ fn passes_bytes_and_reloads_a_renewed_pair() {
     let (cert, key) = (d.join("live.crt"), d.join("live.key"));
     std::fs::copy(&a_cert, &cert).unwrap();
     std::fs::copy(&a_key, &key).unwrap();
-    let port = free_port();
-    let _f = front(port, echo(), &cert, &key);
+    let (_f, port) = front(echo(), &cert, &key);
 
     assert_eq!(ping(port, &a_cert).unwrap(), b"ping");
     assert!(ping(port, &b_cert).is_err(), "only the pair in use is presented");
@@ -158,7 +156,7 @@ fn needs_both_files_and_two_addresses() {
     let d = dir("args");
     let (cert, key) = pair(&d, "a");
     let up = format!("127.0.0.1:{}", echo());
-    let listen = format!("127.0.0.1:{}", free_port());
+    let listen = "127.0.0.1:0".to_owned();
     let run = |args: &[&std::ffi::OsStr]| {
         let out = Command::new(env!("CARGO_BIN_EXE_zeconnect-tls-front")).args(args).output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -235,8 +233,7 @@ fn tls_to(port: u16, trusted: &Path) -> rustls::StreamOwned<rustls::ClientConnec
 fn upstream_closing_ends_the_connection_though_the_client_holds_it() {
     let d = dir("upstream-closes");
     let (cert, key) = pair(&d, "a");
-    let port = free_port();
-    let _front = front(port, answering_upstream(b"bye", true), &cert, &key);
+    let (_front, port) = front(answering_upstream(b"bye", true), &cert, &key);
     let mut tls = tls_to(port, &cert);
     let mut got = [0u8; 3];
     tls.read_exact(&mut got).unwrap();
@@ -269,8 +266,7 @@ fn upstream_closing_ends_the_connection_though_the_client_holds_it() {
 fn a_client_that_ends_its_side_still_gets_the_answer() {
     let d = dir("half-close");
     let (cert, key) = pair(&d, "a");
-    let port = free_port();
-    let _front = front(port, answering_upstream(b"done", false), &cert, &key);
+    let (_front, port) = front(answering_upstream(b"done", false), &cert, &key);
     let mut tls = tls_to(port, &cert);
     tls.write_all(b"request").unwrap();
     tls.conn.send_close_notify();
@@ -288,8 +284,7 @@ fn a_broken_renewal_with_stderr_closed_still_serves_the_previous_pair() {
     let (cert, key) = (d.join("live.crt"), d.join("live.key"));
     std::fs::copy(&a_cert, &cert).unwrap();
     std::fs::copy(&a_key, &key).unwrap();
-    let port = free_port();
-    let _f = front_with(port, echo(), &cert, &key, false, &[]);
+    let (_f, port) = front_with(echo(), &cert, &key, false, &[]);
     std::fs::write(&cert, b"not a certificate").unwrap();
     let f = std::fs::File::options().write(true).open(&cert).unwrap();
     f.set_modified(SystemTime::now() + Duration::from_secs(10)).unwrap();
@@ -315,8 +310,7 @@ fn closed_within(s: &mut TcpStream, wait: Duration) -> bool {
 fn one_address_holds_at_most_128_connections() {
     let d = dir("per-address");
     let (cert, key) = pair(&d, "a");
-    let port = free_port();
-    let _front = front(port, echo(), &cert, &key);
+    let (_front, port) = front(echo(), &cert, &key);
     let open = || TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut held: Vec<TcpStream> = (0..128).map(|_| open()).collect();
     assert!(!closed_within(held.last_mut().unwrap(), Duration::from_millis(300)), "the 128th is held");
@@ -365,8 +359,7 @@ fn an_upload_rate_holds_an_address_to_its_budget() {
     // 2048 B/s holds 8 s of it: 16384 bytes. TLS records add a few dozen
     // bytes each, charged too.
     let (rate, burst) = (2048usize, 16384usize);
-    let port = free_port();
-    let _limited = front_with(port, echo(), &cert, &key, true, &["--upload-rate", "2048"]);
+    let (_limited, port) = front_with(echo(), &cert, &key, true, &["--upload-rate", "2048"]);
     let first = round_trip(port, &cert, burst / 2);
     assert!(first < Duration::from_millis(1500), "inside the burst: {first:?}");
     // the rest of the burst and 2 s more: about 2 s
@@ -376,8 +369,7 @@ fn an_upload_rate_holds_an_address_to_its_budget() {
     let next = round_trip(port, &cert, rate);
     assert!(next >= Duration::from_millis(800), "{next:?}");
     // the same uploads without the flag pass at once
-    let open_port = free_port();
-    let _open = front(open_port, echo(), &cert, &key);
+    let (_open, open_port) = front(echo(), &cert, &key);
     let free = round_trip(open_port, &cert, burst + 3 * rate);
     assert!(free < Duration::from_millis(1500), "{free:?}");
     let _ = std::fs::remove_dir_all(&d);
