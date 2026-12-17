@@ -25,7 +25,9 @@ holds spending keys.
   waiting, expired, absent, unread) with what each brought to its account.
 
 Specification: [docs/CONNECT.md](docs/CONNECT.md); the optional swap
-extension: [docs/SWAP.md](docs/SWAP.md).
+extension: [docs/SWAP.md](docs/SWAP.md); optional access modules for
+addresses, sign-in, history and funds checks, not yet implemented:
+[docs/ACCESS.md](docs/ACCESS.md).
 
 ## Layout
 
@@ -33,6 +35,7 @@ extension: [docs/SWAP.md](docs/SWAP.md).
 |---|---|
 | `docs/CONNECT.md` | protocol specification, v1 draft |
 | `docs/SWAP.md` | swap payment extension (types 0x16, 0x17), draft |
+| `docs/ACCESS.md` | access modules (types 0x40..=0x49), draft, not implemented |
 | `tools/zip-drafts.py` | writes `docs/CONNECT.md` and `docs/SWAP.md` into a zcash/zips checkout as draft ZIPs (`write ZIPS`), or checks the drafts there are current (`check ZIPS`) |
 | `model/` | ProVerif model of pairing, handshake with its confirmation code and hellos, request/result, a status query/answer, rekey from either side with the tie rule, and revocation (`model/run.sh`) |
 | `core/` | Rust implementation (crate `zeconnect`) |
