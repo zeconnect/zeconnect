@@ -18,10 +18,15 @@ export const GATEWAY_PATH = "/.well-known/ohttp-gateway";
 const TIMEOUT_MS = 15000;
 
 export class MailboxError extends Error {
-  /** `status` is the mailbox's HTTP status, or 0 when no mailbox answer arrived. */
-  constructor(status, what) {
+  /**
+   * `status` is the mailbox's HTTP status, or 0 when no mailbox answer
+   * arrived. `retry` is true when no answer arrived and the same call may
+   * be made again: every operation is safe to repeat (§3).
+   */
+  constructor(status, what, retry = false) {
     super(`mailbox ${what} failed (${status})`);
     this.status = status;
+    this.retry = retry;
   }
 }
 
@@ -76,7 +81,7 @@ export class Mailbox {
       const base = this.route.relay.replace(/\/$/, "");
       keys = await fetchCapped(base + GATEWAY_PATH, { headers: { Accept: "application/ohttp-keys" } }, MAX_KEYS_LEN);
     } catch {
-      throw new MailboxError(0, `${what} keys`);
+      throw new MailboxError(0, `${what} keys`, true);
     }
     // Only the configuration the offer pins is used, whatever the status.
     if (!equal(ohttpKeysHash(keys), this.route.keysHash)) {
@@ -97,14 +102,14 @@ export class Mailbox {
         ENC_RESPONSE_LEN,
       );
     } catch {
-      throw new MailboxError(0, what);
+      throw new MailboxError(0, what, true);
     }
     // Whatever the relay's status, only an answer that opens under this
     // request's key is a mailbox answer (§3.1); anything else is lost.
     try {
       return req.open(body);
     } catch {
-      throw new MailboxError(0, what);
+      throw new MailboxError(0, what, true);
     } finally {
       req.free();
     }

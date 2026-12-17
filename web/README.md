@@ -54,7 +54,10 @@ Oblivious HTTP relay, and the 32-byte hash its gateway prints at start.
 Pair, ask for one payment, and ask later what became of it. `page.show`
 displays the offer, `page.confirm` the confirmation code the wallet also
 shows, and `page.save` stores the session; a frame is sent only after the
-change that sealed it is stored (CONNECT §3). `web/e2e` runs this block
+change that sealed it is stored (CONNECT §3). A mailbox call that got no
+answer is made again (`retry`): on a phone the browser pauses the page
+while the wallet is open, and every mailbox operation is safe to repeat
+(§3). `web/e2e` runs this block
 as it stands in a browser against a local mailbox and relay, with the
 wallet side played by the core.
 
@@ -66,20 +69,32 @@ const now = () => BigInt(Math.floor(Date.now() / 1000));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+// A mailbox call that got no answer is made again.
+async function retry(call) {
+  for (;;) {
+    try {
+      return await call();
+    } catch (e) {
+      if (!e.retry) throw e;
+      await sleep(1000);
+    }
+  }
+}
+
 export async function pair(mailbox, appName, maxZat, page) {
   const route = mailbox.route;
   const pairing = new AppPairing(route.relay, route.ohttpRelay, route.keysHash, appName, maxZat, now(), 300n);
   const m0 = pairing.msg0();
-  await mailbox.put(m0.id, m0.frame);
+  await retry(() => mailbox.put(m0.id, m0.frame));
   page.show(pairing.offerText());
   const id = pairing.msg1Id();
   let frame;
-  while (!(frame = await mailbox.get(id))) await sleep(1000);
+  while (!(frame = await retry(() => mailbox.get(id)))) await sleep(1000);
   const paired = pairing.onMsg1(id, frame, now());
   const session = pairing.takeSession();
   await page.save(session.toBytes());
-  await mailbox.put(paired.msg2.id, paired.msg2.frame);
-  await mailbox.delete(id);
+  await retry(() => mailbox.put(paired.msg2.id, paired.msg2.frame));
+  await retry(() => mailbox.delete(id));
   page.confirm(paired.confirmationCode);
   return session;
 }
@@ -88,12 +103,12 @@ export async function pair(mailbox, appName, maxZat, page) {
 async function next(session, mailbox, page) {
   for (;;) {
     for (const id of session.pollIds(4n)) {
-      const frame = await mailbox.get(id);
+      const frame = await retry(() => mailbox.get(id));
       if (!frame) continue;
       const ev = session.receive(id, frame);
       await page.save(session.toBytes());
-      await mailbox.delete(id);
-      if (ev.reply) await mailbox.put(ev.reply.id, ev.reply.frame);
+      await retry(() => mailbox.delete(id));
+      if (ev.reply) await retry(() => mailbox.put(ev.reply.id, ev.reply.frame));
       if (ev.kind === "revoked") throw new Error("the wallet revoked the session");
       return ev;
     }
@@ -104,7 +119,7 @@ async function next(session, mailbox, page) {
 export async function pay(session, mailbox, payees, page) {
   const sent = session.requestPayment(payees);
   await page.save(session.toBytes());
-  await mailbox.put(sent.outgoing.id, sent.outgoing.frame);
+  await retry(() => mailbox.put(sent.outgoing.id, sent.outgoing.frame));
   for (;;) {
     const ev = await next(session, mailbox, page);
     if (ev.kind === "paymentResult" && same(ev.requestId, sent.id)) return ev;
@@ -114,7 +129,7 @@ export async function pay(session, mailbox, payees, page) {
 export async function status(session, mailbox, requestId, page) {
   const sent = session.queryRequestStatus(requestId);
   await page.save(session.toBytes());
-  await mailbox.put(sent.outgoing.id, sent.outgoing.frame);
+  await retry(() => mailbox.put(sent.outgoing.id, sent.outgoing.frame));
   for (;;) {
     const ev = await next(session, mailbox, page);
     if (ev.kind === "requestStatus" && same(ev.queryId, sent.id)) return ev;

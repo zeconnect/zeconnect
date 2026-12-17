@@ -6,9 +6,11 @@
 //! `zeconnect-ohttp-relay`; PKG_DIR is `web/tools/build.sh`'s output built
 //! with `--features dev-relay`. The page, the mailbox and the relay each
 //! listen on their own loopback port, so every mailbox call the page makes
-//! is a cross-origin fetch. Exits 0 when the page paired, got the wallet's
-//! result and the answer to its status query, and the wallet saw the
-//! request the page made; otherwise 1, naming the step.
+//! is a cross-origin fetch. The page loses calls to the relay: one in four
+//! is never sent and one in four loses its answer after reaching the
+//! mailbox. Exits 0 when the page paired, got the wallet's result and the
+//! answer to its status query, the wallet saw the request the page made,
+//! and both kinds of lost call happened; otherwise 1, naming the step.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -40,6 +42,19 @@ const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join(""
 const bytes = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
 try {
   const q = new URLSearchParams(location.search);
+  // Calls through the relay that get no answer: one in four is never sent,
+  // and one in four reaches the mailbox and loses its answer.
+  const realFetch = globalThis.fetch;
+  const faults = { unsent: 0, lost: 0 };
+  let calls = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url) !== q.get("ohttp")) return realFetch(url, init);
+    calls++;
+    if (calls % 4 === 2) { faults.unsent++; throw new TypeError("no answer (injected)"); }
+    const r = await realFetch(url, init);
+    if (calls % 4 === 0) { await r.arrayBuffer(); faults.lost++; throw new TypeError("answer lost (injected)"); }
+    return r;
+  };
   const { pair, pay, status } = await import("./pkg/usage.js");
   const { Payee, Session } = await import("./pkg/zeconnect_web.js");
   const { Mailbox } = await import("./pkg/mailbox.js");
@@ -51,7 +66,16 @@ try {
   await report("result", `${r.status} ${hex(r.txid)} ${hex(r.requestId)}`);
   const s = await status(Session.fromBytes(saved), mailbox, r.requestId, page);
   await report("status", `${s.status} ${s.height} ${hex(s.txid)}`);
-  await report("done");
+  // A key configuration other than the offer's is refused, not retried.
+  const other = bytes(q.get("keysHash"));
+  other[0] ^= 1;
+  try {
+    await new Mailbox({ relay: q.get("relay"), ohttpRelay: q.get("ohttp"), keysHash: other }).get(new Uint8Array(16));
+    await report("mismatch", "used");
+  } catch (e) {
+    await report("mismatch", `retry ${e.retry}`);
+  }
+  await report("done", `${faults.unsent} ${faults.lost}`);
 } catch (e) {
   await report("error", String((e && e.stack) || e));
 }
@@ -339,7 +363,17 @@ fn run() -> Result<()> {
         return Err(format!("the page read the status as {got}, want {want}"));
     }
     println!("page: status {got}");
-    expect(&reports, "done", end)?;
+    let mismatch = expect(&reports, "mismatch", end)?;
+    if mismatch != "retry false" {
+        return Err(format!("a key configuration other than the offer's gave {mismatch}, want a refusal not to retry"));
+    }
+    println!("page: other key configuration refused, not retried");
+    let faults = expect(&reports, "done", end)?;
+    let (unsent, lost) = faults.split_once(' ').unwrap_or(("0", "0"));
+    if unsent == "0" || lost == "0" {
+        return Err(format!("the page injected no fault of one kind (unsent {unsent}, lost {lost})"));
+    }
+    println!("page: retried {unsent} unsent and {lost} lost calls");
     let _ = std::fs::remove_dir_all(&profile);
     Ok(())
 }
