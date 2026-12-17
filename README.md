@@ -2,10 +2,13 @@
 
 # zeconnect
 
-An encrypted session between an app and a Zcash wallet, with post-quantum
-key agreement (X25519 + ML-KEM-768). The app asks; the wallet shows its own
-approval screen, builds, signs and broadcasts, and answers. The app never
-holds spending keys.
+An encrypted session between any app and a Zcash wallet, with post-quantum
+key agreement (X25519 + ML-KEM-768): a bill splitter, a shop, a block
+explorer or a website. The app asks; the wallet shows its own approval
+screen and answers. For a payment the wallet builds, signs and broadcasts;
+with the access modules an app can also be given an address, a sign-in, a
+view of history or a yes-or-no funds check, or pair as view only. The app
+never holds spending keys or a viewing key.
 
 - Key agreement: X-Wing (X25519 + ML-KEM-768); handshake is the KEM form of
   Noise `NKpsk0`, bootstrapped by a QR or link offer (`zeconnect1:`).
@@ -26,7 +29,7 @@ holds spending keys.
 
 Specification: [docs/CONNECT.md](docs/CONNECT.md); the optional swap
 extension: [docs/SWAP.md](docs/SWAP.md); optional access modules for
-addresses, sign-in, history and funds checks, not yet implemented:
+addresses, sign-in, history, funds checks and view-only pairing:
 [docs/ACCESS.md](docs/ACCESS.md).
 
 ## Layout
@@ -35,7 +38,7 @@ addresses, sign-in, history and funds checks, not yet implemented:
 |---|---|
 | `docs/CONNECT.md` | protocol specification, v1 draft |
 | `docs/SWAP.md` | swap payment extension (types 0x16, 0x17), draft |
-| `docs/ACCESS.md` | access modules (types 0x40..=0x49), draft, not implemented |
+| `docs/ACCESS.md` | access modules (types 0x40..=0x49), draft |
 | `tools/zip-drafts.py` | writes `docs/CONNECT.md` and `docs/SWAP.md` into a zcash/zips checkout as draft ZIPs (`write ZIPS`), or checks the drafts there are current (`check ZIPS`) |
 | `model/` | ProVerif model of pairing, handshake with its confirmation code and hellos, request/result, a status query/answer, rekey from either side with the tie rule, and revocation (`model/run.sh`) |
 | `core/` | Rust implementation (crate `zeconnect`) |
