@@ -1,10 +1,11 @@
-//! zeconnect_web_e2e MAILBOX_BIN_DIR PKG_DIR README
+//! zeconnect_web_e2e MAILBOX_BIN_DIR PKG_DIR README IMPORT_MAP
 //!
 //! Runs the first `js` block under README's `## Usage` in headless Chrome
 //! (`$CHROME`, default `google-chrome`) as it stands, and plays the wallet
 //! with the core. MAILBOX_BIN_DIR holds `zeconnect-mailbox` and
-//! `zeconnect-ohttp-relay`; PKG_DIR is `web/tools/build.sh`'s output built
-//! with `--features dev-relay`. The page, the mailbox and the relay each
+//! `zeconnect-ohttp-relay`; PKG_DIR is the unpacked npm package of
+//! `web/tools/build.sh` built with `--features dev-relay`, served at `/pkg/`,
+//! and IMPORT_MAP the import map naming its entry points. The page, the mailbox and the relay each
 //! listen on their own loopback port, so every mailbox call the page makes
 //! is a cross-origin fetch. The page loses calls to the relay: one in four
 //! is never sent and one in four loses its answer after reaching the
@@ -36,6 +37,7 @@ const HEIGHT: u32 = 3_000_000;
 
 const HARNESS: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8">
+<script type="importmap">__IMPORT_MAP__</script>
 <script type="module">
 const report = (kind, value = "") => fetch("/report", { method: "POST", body: kind + "\n" + value });
 const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -56,8 +58,8 @@ try {
     return r;
   };
   const { pair, pay, status } = await import("./pkg/usage.js");
-  const { Payee, Session } = await import("./pkg/zeconnect_web.js");
-  const { Mailbox } = await import("./pkg/mailbox.js");
+  const { Payee, Session } = await import("@zeconnect/web");
+  const { Mailbox } = await import("@zeconnect/web/mailbox");
   const mailbox = new Mailbox({ relay: q.get("relay"), ohttpRelay: q.get("ohttp"), keysHash: bytes(q.get("keysHash")) });
   let saved = null;
   const page = { show: (t) => report("offer", t), confirm: (c) => report("code", c), save: async (b) => { saved = b; } };
@@ -130,16 +132,16 @@ fn usage_block(readme: &str) -> Result<String> {
 
 /// Serves the harness at `/`, the README block at `/pkg/usage.js`, the
 /// files of `pkg`, and takes the page's reports at `POST /report`.
-fn serve_page(listener: TcpListener, pkg: PathBuf, usage: String, reports: Sender<(String, String)>) {
+fn serve_page(listener: TcpListener, pkg: PathBuf, page: String, usage: String, reports: Sender<(String, String)>) {
     for stream in listener.incoming().flatten() {
-        let (pkg, usage, reports) = (pkg.clone(), usage.clone(), reports.clone());
+        let (pkg, page, usage, reports) = (pkg.clone(), page.clone(), usage.clone(), reports.clone());
         std::thread::spawn(move || {
-            let _ = answer(stream, &pkg, &usage, &reports);
+            let _ = answer(stream, &pkg, &page, &usage, &reports);
         });
     }
 }
 
-fn answer(mut s: TcpStream, pkg: &Path, usage: &str, reports: &Sender<(String, String)>) -> std::io::Result<()> {
+fn answer(mut s: TcpStream, pkg: &Path, page: &str, usage: &str, reports: &Sender<(String, String)>) -> std::io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
     let mut line = String::new();
     r.read_line(&mut line)?;
@@ -159,7 +161,7 @@ fn answer(mut s: TcpStream, pkg: &Path, usage: &str, reports: &Sender<(String, S
     r.read_exact(&mut body)?;
     let path = path.split('?').next().unwrap_or("");
     let (status, ctype, out): (&str, &str, Vec<u8>) = match (method, path) {
-        ("GET", "/") => ("200 OK", "text/html", HARNESS.as_bytes().to_vec()),
+        ("GET", "/") => ("200 OK", "text/html", page.as_bytes().to_vec()),
         ("GET", "/pkg/usage.js") => ("200 OK", "text/javascript", usage.as_bytes().to_vec()),
         ("POST", "/report") => {
             let text = String::from_utf8_lossy(&body).into_owned();
@@ -254,9 +256,14 @@ fn now() -> u64 {
 
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [bins, pkg, readme] = &args[..] else {
-        return Err("usage: zeconnect_web_e2e MAILBOX_BIN_DIR PKG_DIR README".into());
+    let [bins, pkg, readme, import_map] = &args[..] else {
+        return Err("usage: zeconnect_web_e2e MAILBOX_BIN_DIR PKG_DIR README IMPORT_MAP".into());
     };
+    let import_map = std::fs::read_to_string(import_map).map_err(|e| format!("{import_map}: {e}"))?;
+    if import_map.contains('<') {
+        return Err("the import map holds markup".into());
+    }
+    let page = HARNESS.replace("__IMPORT_MAP__", &import_map);
     let usage = usage_block(&std::fs::read_to_string(readme).map_err(|e| format!("{readme}: {e}"))?)?;
     let chrome = std::env::var("CHROME").unwrap_or_else(|_| "google-chrome".into());
     let end = Instant::now() + TIMEOUT;
@@ -287,7 +294,7 @@ fn run() -> Result<()> {
     let page_port = page_listener.local_addr().map_err(|e| e.to_string())?.port();
     let (tx, reports) = channel();
     let pkg = PathBuf::from(pkg);
-    std::thread::spawn(move || serve_page(page_listener, pkg, usage, tx));
+    std::thread::spawn(move || serve_page(page_listener, pkg, page, usage, tx));
 
     let address = unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Rcv::Orchard([7; 43]))])
         .map_err(|e| e.to_string())?

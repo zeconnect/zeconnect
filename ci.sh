@@ -136,6 +136,7 @@ lane "wasm-build" bash -c "cd core && cargo build --locked --target wasm32-unkno
 lane "browser-core" web/tools/browser-test.sh core
 lane "browser-web" web/tools/browser-test.sh web
 lane "browser-e2e" web/tools/e2e.sh
+lane "browser-types" web/tools/types-test.sh
 for c in core ffi mailbox tls-front; do
   lane "clippy-$c" bash -c "cd $c && cargo clippy --all-targets --locked -- -D warnings"
 done

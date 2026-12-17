@@ -1,22 +1,29 @@
 # zeconnect for web pages
 
-The app side of zeconnect ([docs/CONNECT.md](../docs/CONNECT.md)) as
+The app side of zeconnect ([docs/CONNECT.md](https://github.com/zeconnect/zeconnect/blob/main/docs/CONNECT.md)) as
 WebAssembly: a web page pairs with a Zcash wallet, asks it for payments,
 and reads the results. The wallet builds, signs and broadcasts; the page
 holds no spending key. The wallet side is not in this package.
 
 - `src/lib.rs`: the binding (wasm-bindgen). It does no I/O.
 - `js/mailbox.js`: the page's mailbox client (`fetch`, CONNECT §3.1).
-- `tools/build.sh [OUT_DIR [cargo args]]`: builds `pkg/` with
-  `zeconnect_web.js`, `zeconnect_web_bg.wasm`, their TypeScript types,
-  and `mailbox.js`. It needs
-  the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` at the
-  version of `wasm-bindgen` in `Cargo.lock`.
+- `tools/build.sh [OUT_DIR [cargo args]]`: builds the npm package
+  `@zeconnect/web` in `pkg/`: `zeconnect_web.js`, `zeconnect_web_bg.wasm`,
+  `mailbox.js`, their TypeScript types and `package.json`. It needs the
+  `wasm32-unknown-unknown` target and `wasm-bindgen-cli` at the version of
+  `wasm-bindgen` in `Cargo.lock`.
+
+The package has two entry points: `@zeconnect/web` (the binding) and
+`@zeconnect/web/mailbox` (the mailbox client). They are ES modules for
+the browser; the binding loads `zeconnect_web_bg.wasm` from beside
+itself, so a bundler or server must serve that file with the module.
+`npm pack` in `pkg/` makes the tarball. The binding's types use
+`Symbol.dispose`: TypeScript needs `lib` `esnext` (or `esnext.disposable`).
 
 The page reaches the mailbox and the relay across origins: both answer
 CORS preflights and send `Access-Control-Allow-Origin: *`
 (`mailbox/src/http.rs`). What a web app is trusted with is in
-[SECURITY.md](../SECURITY.md#web-apps).
+[SECURITY.md](https://github.com/zeconnect/zeconnect/blob/main/SECURITY.md#web-apps).
 
 ## API
 
@@ -62,7 +69,7 @@ as it stands in a browser against a local mailbox and relay, with the
 wallet side played by the core.
 
 ```js
-import init, { AppPairing } from "./zeconnect_web.js";
+import init, { AppPairing } from "@zeconnect/web";
 
 await init();
 const now = () => BigInt(Math.floor(Date.now() / 1000));
@@ -140,6 +147,9 @@ export async function status(session, mailbox, requestId, page) {
 A page calls it as:
 
 ```js
+import { Payee } from "@zeconnect/web";
+import { Mailbox } from "@zeconnect/web/mailbox";
+
 const mailbox = new Mailbox(route); // one per route: it fetches the gateway's keys once
 const session = await pair(mailbox, "Example Shop", 50_000_000n, page);
 const result = await pay(session, mailbox, [new Payee(address, 10_000n, "Order 17")], page);
@@ -167,5 +177,8 @@ pairs again with a new offer.
 - `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
   WASM_BINDGEN_USE_BROWSER=1 cargo test --target wasm32-unknown-unknown`:
   `tests/app.rs` in a headless browser, against the core's wallet side.
-- `tools/e2e.sh`: the Usage block above in headless Chrome, through a
+- `tools/types-test.sh`: `tests/types/consumer.ts` type-checks against
+  the packed package, and `tests/types/refused.ts` does not.
+- `tools/e2e.sh`: the Usage block above in headless Chrome, loaded from
+  the packed package, through a
   local mailbox and relay on other origins.
