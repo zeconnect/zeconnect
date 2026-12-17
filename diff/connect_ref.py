@@ -624,6 +624,31 @@ MAX_BODY = FRAME - 16 - 2 - 1
 TX_ENTRY = 32 + 1 + 4 + 8
 # Largest n with 16 (query id) + 2 (count) + n entries inside one body.
 MAX_TXIDS = (MAX_BODY - 16 - 2) // TX_ENTRY
+class SentRecord:
+    """A's record of the request ids it sent: every one still without a
+    result (§6.2 rule 12: at most 1024, and a send past that is refused) and
+    the last 1024 sent (§6.4), newest last. A RequestStatusQuery may name
+    only an id in one of them."""
+    CAP = 1024
+
+    def __init__(self):
+        self.pending, self.recent = [], []
+
+    def send(self, request_id):
+        assert len(self.pending) < self.CAP, "PendingLimit"
+        self.pending.append(request_id)
+        self.recent.append(request_id)
+        if len(self.recent) > self.CAP:
+            del self.recent[0]
+
+    def answered(self, request_id):
+        assert request_id in self.pending, "UnknownRequest"
+        self.pending.remove(request_id)
+
+    def may_query(self, request_id):
+        return request_id in self.pending or request_id in self.recent
+
+
 REQUEST_STATES = range(7)  # broadcast, declined, not built, built not sent, mined, expired, unknown
 TX_STATES = range(5)       # mined, waiting, expired, absent, unread
 
@@ -855,6 +880,7 @@ def check_case(c):
     holder = None                   # the accepter, until the offerer's first frame of e+1
     open_queries = {}
     sent, received = set(), set()   # request ids: sealed by A; delivered to W
+    record = SentRecord()           # what A may still ask about (§6.4)
     swap_sent = set()               # the ids in `sent` that are swap requests (SWAP §2)
     for s in c["session"]:
         ty = s["type"]
@@ -868,6 +894,7 @@ def check_case(c):
         if ty == 0x10:
             body = b(s["request_id"]) + str16(s["uri"])
             assert request_code(code_key, b(s["request_id"])) == s["code"], "RequestCode"
+            record.send(s["request_id"])
             sent.add(s["request_id"])
             if s.get("delivered", True):
                 received.add(s["request_id"])
@@ -877,6 +904,7 @@ def check_case(c):
             body = swap_request(*fields, i["max_zat"])
             assert parse_swap_request(body, i["max_zat"]) == fields, "swap request fields"
             assert body.hex() == s["body"], "swap request body"
+            record.send(s["request_id"])
             sent.add(s["request_id"])
             swap_sent.add(s["request_id"])
             received.add(s["request_id"])
@@ -887,6 +915,7 @@ def check_case(c):
             body = swap_result(*fields)
             assert parse_swap_result(b(s["body"])) == fields, "swap result fields"
             assert body.hex() == s["body"], "swap result body"
+            record.answered(s["request_id"])
         elif ty == 0x11:
             assert s["request_id"] not in swap_sent, "ResultKind"
             fields = (b(s["request_id"]), s["status"], b(s["txid"]), s["reason"])
@@ -894,8 +923,9 @@ def check_case(c):
             body = payment_result(*fields)
             assert parsed == fields, "result fields"
             assert body.hex() == s["body"], "result body"
+            record.answered(s["request_id"])
         elif ty == 0x12:
-            assert s["request_id"] in sent, "UnknownRequest"
+            assert record.may_query(s["request_id"]), "UnknownRequest"
             body = request_status_query(b(s["query_id"]), b(s["request_id"]))
             assert body.hex() == s["body"], "query body"
             assert s["query_id"] not in open_queries, "DuplicateQuery"

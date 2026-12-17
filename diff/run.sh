@@ -60,6 +60,41 @@ case "$out" in
   *OrchardNeedsNu63*) echo "control: Orchard payee without nu63 refused" ;;
   *) echo "control FAILED: refused for another reason: $out"; exit 1 ;;
 esac
+# controls: §6.2 rule 12 and §6.4 — the sent record the replay keeps: at most
+# 1024 pending, and a status query only for a pending id or one of the last
+# 1024 sent.
+"$venv/bin/python" -I - "$root/diff" <<'PY'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import connect_ref as r
+def refused(f, reason):
+    try:
+        f()
+    except AssertionError as e:
+        assert str(e).startswith(reason), "refused for another reason: %s" % e
+        return
+    raise SystemExit("control FAILED: %s accepted" % reason)
+ids = ["%032x" % i for i in range(1200)]
+rec = r.SentRecord()
+for i in ids[:1024]:
+    rec.send(i)
+refused(lambda: rec.send(ids[1024]), "PendingLimit")
+rec.answered(ids[0])
+rec.send(ids[1024])                      # one answered: room for one more
+refused(lambda: rec.answered(ids[0]), "UnknownRequest")
+rec = r.SentRecord()
+rec.send(ids[0])                         # never answered
+for i in ids[1:1101]:
+    rec.send(i)
+    rec.answered(i)
+# 1101 sent: the last 1024 are ids[77:1101]
+assert not rec.may_query(ids[76]), "an answered id past the last 1024 is refused"
+assert rec.may_query(ids[77]) and rec.may_query(ids[1100]), "the last 1024 sent are asked about"
+assert rec.may_query(ids[0]), "a pending id is asked about however old"
+assert not rec.may_query(ids[1101]), "an id never sent is refused"
+print("control: sent record holds 1024 pending and the last 1024 sent")
+PY
 # controls: §6.2 rule 3 and §6.1 — a zero amount and a max_zat outside
 # 1..=21e14 are refused by the Python side, and the honest bounds pass.
 "$venv/bin/python" -I - "$root/diff" <<'PY'
