@@ -38,6 +38,10 @@ site serves on every load. What follows holds in addition to CONNECT §8.
   server and every script that server lets run. The wallet still shows
   each request and the person approves it there; the keys let their
   holder send requests and read results in this session, not spend.
+  Encrypting the stored bytes under a non-extractable WebCrypto key does
+  not change this: the browser keeps that key in the same origin's
+  storage (Chrome 159 writes its bytes to the origin's IndexedDB files),
+  and any script in the origin can use it.
 - The browser sends an `Origin` header naming the site with every
   cross-origin call: to the relay with each mailbox operation, and to the
   directory with the fetch of the gateway's key configuration. The relay
