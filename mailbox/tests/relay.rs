@@ -46,8 +46,12 @@ fn through_the_relay_and_a_persisted_key() {
             .unwrap();
         let mut line = String::new();
         BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let printed = line
+            .trim()
+            .strip_prefix("keys_hash ")
+            .unwrap_or_else(|| panic!("mailbox did not start on {mp} (port taken?): {line:?}"));
         wait_up(mp);
-        (Kill(c), line.trim().strip_prefix("keys_hash ").unwrap().to_owned())
+        (Kill(c), printed.to_owned())
     };
     let (mailbox, printed) = start_mailbox();
     let gateway = format!("http://127.0.0.1:{mp}{GATEWAY_PATH}");
@@ -171,23 +175,31 @@ fn started(args: &[&str]) -> (Kill, Vec<u8>) {
     (k, keys)
 }
 
-/// [`started`], with the port it listens on.
+/// [`started`], with the port it listens on. The mailbox prints its
+/// `keys_hash` line once it holds the port; without it the port was taken
+/// between [`free_port`] and the bind, and another port is tried.
 fn started_on(args: &[&str]) -> (Kill, Vec<u8>, u16) {
-    let port = free_port();
-    let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
-        .arg(format!("127.0.0.1:{port}"))
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let (c, port) = (0..5)
+        .find_map(|_| {
+            let port = free_port();
+            let mut c = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"))
+                .arg(format!("127.0.0.1:{port}"))
+                .args(args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            let c = Kill(c);
+            line.starts_with("keys_hash ").then_some((c, port))
+        })
+        .expect("the mailbox never held a free port in five tries");
     wait_up(port);
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let keys =
         agent.get(&format!("http://127.0.0.1:{port}{GATEWAY_PATH}")).call().unwrap().body_mut().read_to_vec().unwrap();
-    (Kill(c), keys, port)
+    (c, keys, port)
 }
 
 #[test]
