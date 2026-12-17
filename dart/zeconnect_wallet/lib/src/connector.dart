@@ -166,6 +166,72 @@ typedef RequestStatusHandler = Future<RequestReport> Function(Uint8List requestI
 /// of another length, answers [TxReport.unread] for every txid.
 typedef TxStatusHandler = Future<List<TxReport>> Function(List<Uint8List> txids);
 
+/// Module bits of ACCESS §2.1.
+abstract final class AccessModule {
+  /// The session's own shielded address (ACCESS §4).
+  static const address = 1 << 0;
+
+  /// Signing in to an origin with a key of its own (ACCESS §5).
+  static const signIn = 1 << 1;
+
+  /// Transactions of this session's address and requests (ACCESS §6).
+  static const appHistory = 1 << 2;
+
+  /// Whether the account can pay an amount (ACCESS §8).
+  static const canPay = 1 << 3;
+
+  /// Every transaction of the account from a chosen time (ACCESS §7).
+  static const fullHistory = 1 << 4;
+
+  /// Every module this package carries.
+  static const known = address | signIn | appHistory | canPay | fullHistory;
+}
+
+/// What a [HistoryHandler] is asked for (ACCESS §6, §7).
+final class HistoryScope {
+  const HistoryScope({required this.cursor, required this.full, required this.since});
+
+  /// 0 for the newest page; otherwise a [HistoryPage.next] this wallet gave.
+  final int cursor;
+
+  /// Under `fullHistory`: every transaction of the account. Otherwise only
+  /// those that paid the session's address and those built for its
+  /// payment requests, with amounts as ACCESS §6 says.
+  final bool full;
+
+  /// Unix seconds; no entry before it. The grant's under `fullHistory`,
+  /// the pairing time otherwise.
+  final int since;
+}
+
+/// One page of history, newest first by time (equal times allowed): at
+/// most 60 entries, none before [HistoryScope.since], no txid twice.
+final class HistoryPage {
+  const HistoryPage(this.entries, {this.next = 0});
+  final List<HistoryEntry> entries;
+
+  /// Cursor of the following page; 0 when there is none.
+  final int next;
+}
+
+/// The session's own address (ACCESS §4): a Unified Address with a Sapling
+/// or Orchard receiver and no transparent one, for the session's network,
+/// given to no other session. Asked once per session; the answer is kept
+/// and given to every later AddressQuery of the session. Throwing leaves
+/// the query unanswered and is asked again at the next query.
+typedef SessionAddressHandler = Future<String> Function();
+
+/// Answers a page of history (ACCESS §6, §7). Throwing, or a page the core
+/// refuses, answers unread.
+typedef HistoryHandler = Future<HistoryPage> Function(HistoryScope scope);
+
+/// Whether the account's spendable shielded balance covers [zat] plus the
+/// fee of one payment (ACCESS §8): [CanPay.yes] or [CanPay.no], or
+/// [CanPay.unread] when the balance is not known. Throwing answers unread;
+/// past the limit of ACCESS §8 the answer is [CanPay.limited] whatever this
+/// returns.
+typedef CanPayHandler = Future<CanPay> Function(int zat);
+
 enum SessionEnd { byApp, byWallet }
 
 /// The wake to deliver to the app once message 1 is stored, in a pairing of
@@ -192,12 +258,32 @@ class WalletConnector extends ChangeNotifier {
     this.approveTimeout = const Duration(seconds: 120),
     this.requestStatus,
     this.txStatus,
+    this.accessModules = 0,
+    this.sessionAddress,
+    this.history,
+    this.canPay,
     @visibleForTesting Mailbox Function(MailboxRoute route, http.Client client)? mailboxFactory,
   })  : _http = httpClient ?? http.Client(),
         _newMailbox = mailboxFactory ?? ((route, client) => Mailbox(route, client: client)),
         _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch ~/ 1000) {
     if (wallet.queries && (requestStatus == null || txStatus == null)) {
       throw ArgumentError('a wallet that declares queries answers them: pass requestStatus and txStatus');
+    }
+    if (accessModules & ~AccessModule.known != 0) {
+      throw ArgumentError.value(accessModules, 'accessModules', 'names a module this package does not carry');
+    }
+    if (accessModules != 0 && !wallet.access) {
+      throw ArgumentError.value(accessModules, 'accessModules', 'needs a hello that declares access');
+    }
+    const history = AccessModule.appHistory | AccessModule.fullHistory;
+    for (final (bit, handler, name) in [
+      (AccessModule.address, sessionAddress, 'sessionAddress'),
+      (history, this.history, 'history'),
+      (AccessModule.canPay, canPay, 'canPay'),
+    ]) {
+      if (accessModules & bit != 0 && handler == null) {
+        throw ArgumentError('a wallet that supports this module answers it: pass $name');
+      }
     }
   }
 
@@ -211,6 +297,22 @@ class WalletConnector extends ChangeNotifier {
   /// Answers TxStatusQuery (§6.5); required when [wallet] declares
   /// `queries`.
   final TxStatusHandler? txStatus;
+
+  /// The modules of ACCESS §2.1 this wallet offers ([AccessModule] bits);
+  /// nonzero only with a hello that declares `access`. Each needs its
+  /// handler: [sessionAddress] for address, [history] for appHistory and
+  /// fullHistory, [canPay] for canPay. signIn is answered by the person
+  /// ([answerSignIn]).
+  final int accessModules;
+
+  /// Answers AddressQuery (ACCESS §4).
+  final SessionAddressHandler? sessionAddress;
+
+  /// Answers HistoryQuery (ACCESS §6, §7).
+  final HistoryHandler? history;
+
+  /// Answers CanPayQuery (ACCESS §8).
+  final CanPayHandler? canPay;
   final WalletStore store;
   final Duration pollEvery;
 
@@ -308,6 +410,10 @@ class WalletConnector extends ChangeNotifier {
   final Set<StoredFrame> _durable = Set.identity();
   final List<IncomingRequest> _requests = [];
   final List<IncomingSwapRequest> _swapRequests = [];
+  final List<IncomingAccessRequest> _accessRequests = [];
+  final List<IncomingSignIn> _signIns = [];
+  String? _sessionAddress;
+  int? _pairedAt;
   final List<MailboxRef> _deletes = [];
   MailboxException? _deleteFailure;
   Uint8List? _saved;
@@ -326,6 +432,25 @@ class WalletConnector extends ChangeNotifier {
   /// Swap payment requests waiting for the person's decision, oldest first
   /// (SWAP §2). Only arrive when [wallet] declares `swaps`.
   List<IncomingSwapRequest> get swapRequests => List.unmodifiable(_swapRequests);
+
+  /// AccessRequests waiting for the person, oldest first (ACCESS §2.2). Show
+  /// one screen per request listing each module of [IncomingAccessRequest.modules]
+  /// that is in [accessModules] and not in [grantedModules], each with its own
+  /// choice and none preselected; answer with [grantAccess].
+  List<IncomingAccessRequest> get accessRequests => List.unmodifiable(_accessRequests);
+
+  /// SignInRequests waiting for the person, oldest first (ACCESS §5); answer
+  /// with [answerSignIn].
+  List<IncomingSignIn> get signInRequests => List.unmodifiable(_signIns);
+
+  /// Modules the session holds (ACCESS §2.1); 0 without a session.
+  int get grantedModules => _session?.info().granted ?? 0;
+
+  /// The `since` of the session's `fullHistory` grant; 0 when not granted.
+  int get fullHistorySince => _session?.info().fullHistorySince ?? 0;
+
+  /// The session pairs an app that asks for no payments (ACCESS §3).
+  bool get viewOnly => _session?.info().viewOnly ?? false;
 
   /// Frames sealed and not yet stored at the mailbox.
   int get outboxLength => _outbox.length;
@@ -414,6 +539,10 @@ class WalletConnector extends ChangeNotifier {
       requests: _requests,
       swapRequests: _swapRequests,
       deletes: _deletes,
+      accessRequests: _accessRequests,
+      signIns: _signIns,
+      sessionAddress: _session == null ? null : _sessionAddress,
+      pairedAt: _session == null ? null : _pairedAt,
     );
     if (st.isEmpty) {
       if (_saved != null) {
@@ -470,6 +599,10 @@ class WalletConnector extends ChangeNotifier {
           _inbox.addAll(st.inbox);
           _requests.addAll(st.requests);
           _swapRequests.addAll(st.swapRequests);
+          _accessRequests.addAll(st.accessRequests);
+          _signIns.addAll(st.signIns);
+          _sessionAddress = st.sessionAddress;
+          _pairedAt = st.pairedAt;
           phase = WalletPhase.paired;
         }
         return const Done(null);
@@ -700,11 +833,14 @@ class WalletConnector extends ChangeNotifier {
         }
         _session = _unconfirmed;
         _relay = _scanned!.route.relay;
+        _pairedAt = _clock();
+        _sessionAddress = null;
         try {
           await _save();
         } on Object {
           _session = null;
           _relay = null;
+          _pairedAt = null;
           rethrow;
         }
         final p = _pairing;
@@ -818,6 +954,84 @@ class WalletConnector extends ChangeNotifier {
         return _send(StoredFrame(_relay!, out.id, out.frame));
       });
 
+  /// Answers AccessRequest [requestId] once (ACCESS §2.2) with the modules
+  /// the person chose, [AccessModule] bits; 0 declines. Only modules the
+  /// request asked for and [accessModules] holds are added to what the
+  /// session already holds. [since], unix seconds, is the person's choice
+  /// for `fullHistory` (ACCESS §7) and required when it is newly granted;
+  /// while the session holds it, its `since` stays.
+  Future<Outcome<void>> grantAccess(Uint8List requestId, int chosen, {int since = 0}) => _act(() async {
+        final s = _session;
+        if (phase != WalletPhase.paired || s == null) throw StateError('no session');
+        final key = hexOf(requestId);
+        final i = _accessRequests.indexWhere((r) => r.requestIdHex == key);
+        if (i < 0) throw const ConnectErrorExceptionUnknownRequest();
+        final info = s.info();
+        final granted = info.granted | (chosen & _accessRequests[i].modules & accessModules);
+        final full = granted & AccessModule.fullHistory != 0;
+        final held = info.granted & AccessModule.fullHistory != 0;
+        if (full && !held && since == 0) {
+          throw ArgumentError.value(since, 'since', 'required when fullHistory is granted');
+        }
+        final Outgoing out;
+        try {
+          out = _grant(s, requestId, granted, !full ? 0 : (held ? info.fullHistorySince : since));
+        } on ConnectErrorExceptionUnknownRequest {
+          // The core forgot it (more requests arrived): never answerable.
+          _accessRequests.removeAt(i);
+          rethrow;
+        }
+        _accessRequests.removeAt(i);
+        return _send(StoredFrame(_relay!, out.id, out.frame));
+      });
+
+  /// Withdraws [modules] from the session (ACCESS §2.3), from the wallet's
+  /// settings. The session stays paired; withdrawing the session is
+  /// [revoke]. Sign-ins waiting for the person are dropped with signIn.
+  Future<Outcome<void>> withdrawAccess(int modules) => _act(() async {
+        final s = _session;
+        if (phase != WalletPhase.paired || s == null) throw StateError('no session');
+        final info = s.info();
+        final granted = info.granted & ~modules;
+        final since = granted & AccessModule.fullHistory != 0 ? info.fullHistorySince : 0;
+        final out = _grant(s, null, granted, since);
+        if (granted & AccessModule.signIn == 0) _signIns.clear();
+        return _send(StoredFrame(_relay!, out.id, out.frame));
+      });
+
+  /// Answers sign-in [queryId] once (ACCESS §5). With [approved], signs with
+  /// the key of the request's origin for [account], derived from [seed],
+  /// the wallet's 32..=252-byte seed; the core zeroes its copy, the caller
+  /// owns this one. Refused with [ConnectErrorExceptionExpired] past the
+  /// request's `expires`: answer it declined.
+  Future<Outcome<void>> answerSignIn(Uint8List queryId, {required bool approved, Uint8List? seed, int account = 0}) =>
+      _act(() async {
+        final s = _session;
+        if (phase != WalletPhase.paired || s == null) throw StateError('no session');
+        final key = hexOf(queryId);
+        final i = _signIns.indexWhere((r) => r.queryIdHex == key);
+        if (i < 0) throw const ConnectErrorExceptionUnknownQuery();
+        if (approved != (seed != null)) {
+          throw ArgumentError.value(seed, 'seed', approved ? 'required to sign' : 'only to sign');
+        }
+        final Frames frames;
+        try {
+          frames = s.answerSignIn(SignInDecision(
+              queryId: queryId, approved: approved, seed: seed ?? Uint8List(0), account: account, now: _clock()));
+        } on ConnectErrorExceptionUnknownQuery {
+          // The core forgot it (more than MAX_QUERIES opened): never answerable.
+          _signIns.removeAt(i);
+          rethrow;
+        }
+        _signIns.removeAt(i);
+        for (final o in frames.frames) {
+          _outbox.add(StoredFrame(_relay!, o.id, o.frame));
+        }
+        await _save();
+        await _flush();
+        return const Done(null);
+      });
+
   /// Sends Revoke and deletes the session here (§5.4).
   Future<Outcome<void>> revoke() => _act(() async {
         final s = _session;
@@ -835,6 +1049,10 @@ class WalletConnector extends ChangeNotifier {
     _inbox.clear();
     _requests.clear();
     _swapRequests.clear();
+    _accessRequests.clear();
+    _signIns.clear();
+    _sessionAddress = null;
+    _pairedAt = null;
     app = null;
     phase = WalletPhase.idle;
     ended = by;
@@ -993,8 +1211,42 @@ class WalletConnector extends ChangeNotifier {
         _outbox.add(StoredFrame(f.relay, out.id, out.frame));
       case EventRekeyed(:final reply):
         if (reply != null) _outbox.add(StoredFrame(f.relay, reply.id, reply.frame));
+      case EventAccessRequest(:final requestId, :final modules):
+        // The core opened it, forgetting its oldest open request past 4
+        // (ACCESS §2.2), whether or not the person is asked.
+        if (_accessRequests.length >= 4) _accessRequests.removeAt(0);
+        if (modules & accessModules & ~s.info().granted == 0) {
+          // Nothing to show: modules 0 (how the app learns what is
+          // supported), or nothing this wallet offers that the session
+          // lacks. Answered at once with the grant unchanged (ACCESS §2.2).
+          try {
+            final out = _grant(s, requestId, s.info().granted, s.info().fullHistorySince);
+            _outbox.add(StoredFrame(f.relay, out.id, out.frame));
+          } on ConnectErrorException catch (e) {
+            lastError = e;
+          }
+        } else {
+          _accessRequests.add(IncomingAccessRequest(requestId, modules));
+        }
+      case EventSignInRequest(:final request):
+        _signIns.add(IncomingSignIn(request));
+      case EventAddressQuery(:final queryId):
+        final out = await _answerAddress(s, queryId);
+        if (out != null) _outbox.add(StoredFrame(f.relay, out.id, out.frame));
+      case EventHistoryQuery(:final queryId, :final cursor, :final full):
+        final out = await _answerHistory(s, queryId, cursor, full);
+        _outbox.add(StoredFrame(f.relay, out.id, out.frame));
+      case EventCanPayQuery(:final queryId, :final zat):
+        final out = await _answerCanPay(s, queryId, zat);
+        _outbox.add(StoredFrame(f.relay, out.id, out.frame));
       case EventRevoked():
         _endSession(SessionEnd.byApp);
+      case EventAccessGrant():
+      case EventAddress():
+      case EventSignInPending():
+      case EventSignIn():
+      case EventHistory():
+      case EventCanPay():
       case EventPaymentResult():
       case EventSwapPaymentResult():
       case EventRequestStatus():
@@ -1054,6 +1306,57 @@ class WalletConnector extends ChangeNotifier {
     } on ConnectErrorException catch (e) {
       lastError = e;
       return s.answerTxStatus(answer(unread()));
+    }
+  }
+
+  Outgoing _grant(Session s, Uint8List? requestId, int granted, int since) => s.grantAccess(
+      AccessDecision(requestId: requestId, supported: accessModules, granted: granted, since: since));
+
+  /// Asks [sessionAddress] once per session and answers with what it gave.
+  /// A handler that throws, or an address the core refuses, leaves the query
+  /// unanswered: AddressAnswer has no unread state.
+  Future<Outgoing?> _answerAddress(Session s, Uint8List queryId) async {
+    try {
+      final address = _sessionAddress ?? await sessionAddress!();
+      final out = s.answerAddress(AddressAnswer(queryId: queryId, address: address));
+      _sessionAddress = address;
+      return out;
+    } on Object catch (e) {
+      lastError = e;
+      return null;
+    }
+  }
+
+  /// Asks [history] and seals its page. A handler that throws, or a page the
+  /// core refuses, is answered unread.
+  Future<Outgoing> _answerHistory(Session s, Uint8List queryId, int cursor, bool full) async {
+    final since = full ? s.info().fullHistorySince : (_pairedAt ?? 0);
+    HistoryAnswer unread() => HistoryAnswer(queryId: queryId, read: false, since: since, next: 0, entries: const []);
+    try {
+      final page = await history!(HistoryScope(cursor: cursor, full: full, since: since));
+      return s.answerHistory(
+          HistoryAnswer(queryId: queryId, read: true, since: since, next: page.next, entries: page.entries));
+    } on Object catch (e) {
+      lastError = e;
+      return s.answerHistory(unread());
+    }
+  }
+
+  /// Asks [canPay] and seals its answer. A handler that throws answers
+  /// unread; past the core's limit (ACCESS §8) the answer is limited.
+  Future<Outgoing> _answerCanPay(Session s, Uint8List queryId, int zat) async {
+    CanPay answer;
+    try {
+      answer = await canPay!(zat);
+    } on Object catch (e) {
+      lastError = e;
+      answer = CanPay.unread;
+    }
+    try {
+      return s.answerCanPay(CanPayAnswer(queryId: queryId, answer: answer), _clock());
+    } on ConnectErrorException catch (e) {
+      lastError = e;
+      return s.answerCanPay(CanPayAnswer(queryId: queryId, answer: CanPay.limited), _clock());
     }
   }
 

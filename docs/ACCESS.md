@@ -139,11 +139,19 @@ message types; it changes no other module.
   withdraws one or the session is revoked (CONNECT §5.4).
 - A MUST NOT send a module's messages unless the latest AccessGrant holds
   its bit; W MUST refuse a module message whose bit is not granted.
-- A MUST refuse an AccessGrant whose `granted` holds a bit not in
-  `supported`, or one whose `request_id` is neither all zero (§2.3) nor that of an
-  open request.
+- W MUST refuse an AccessRequest whose `request_id` is all zero or is that
+  of an open request.
+- `granted` holds only bits of `supported`, and only modules the session
+  already held or the answered request asked for: a grant never adds a
+  module nobody asked for, and a withdrawal (§2.3) only narrows. While
+  `fullHistory` stays granted its `since` does not change. `since` is
+  nonzero exactly when `fullHistory` is granted. A MUST refuse an
+  AccessGrant that breaks any of these, or whose `request_id` is neither all
+  zero (§2.3) nor that of an open request.
 - Each side holds at most 4 open AccessRequests; opening another forgets
-  the oldest.
+  the oldest. A grant closes its request.
+- When a grant removes a module, both sides drop that module's open
+  queries.
 
 ### 2.3 Withdrawal
 
@@ -159,8 +167,9 @@ With W's `viewOnly` bit set, A MAY send `max_zat` = 0 in its AppHello. W's
 pairing screen then says that the app cannot request payments, and W MUST
 refuse every PaymentRequest (0x10) and SwapPaymentRequest (0x16) in the
 session. A view-only app uses §6.5 TxStatusQuery and the modules of this ZIP
-only. A W without `viewOnly` refuses `max_zat` = 0 as CONNECT §6.1 already
-requires.
+only; `canPay` (§8) has no amount it may ask about. A W without `viewOnly`
+refuses `max_zat` = 0 as CONNECT §6.1 already requires, and A does not send
+a view-only AppHello to such a W: it ends the pairing at message 1.
 
 ## 4. Module `address`
 
@@ -170,8 +179,10 @@ AddressAnswer (0x43): query_id [16]
                       address  str16 (1..=512)
 ```
 
-`address` is a Unified Address with no transparent receiver, encoded for the
-session's network (CONNECT §6.1). W MUST give each session an address that it
+`address` is a Unified Address with a Sapling or Orchard receiver and no
+transparent receiver, encoded for the session's network (CONNECT §6.1);
+receivers of other types may be present. Both sides refuse any other
+address. W MUST give each session an address that it
 has given to no other session, and MUST give the same address for the life of
 the session. A receives payments to it as to any address; what arrives is
 visible to A only through §6.
@@ -188,7 +199,7 @@ SignInRequest (0x44): query_id  [16]
                       nonce     [32]             chosen by the verifier
                       issued_at u64              unix seconds
                       expires   u64              unix seconds, after issued_at
-                      algs      u16 count (1..=8) || count × u16   accepted algorithms, preferred first
+                      algs      u16 count (1..=8) || count × u16   accepted algorithms, preferred first; nonzero, distinct
 SignInPart    (0x45): query_id  [16]
                       status    u8               0 signed, 1 declined, 2 no accepted algorithm
                       alg       u16              the algorithm used; 0 unless status 0
@@ -206,7 +217,9 @@ SignInPart    (0x45): query_id  [16]
 | 0x0003 | ML-DSA-87 [^fips204] | 2592 | 4627 |
 
 Sizes are in bytes. W uses the first algorithm in `algs` that it implements;
-if none, it answers status 2 in one part with no bytes. An algorithm is added
+if none, it answers status 2 in one part with no bytes. A decline is status
+1, likewise one part with no bytes; both have `alg` 0. A signed answer has a
+nonzero `alg` and no empty part. An algorithm is added
 by a new row; ids are never reused. A verifier stops accepting an algorithm
 by leaving it out of `algs`.
 
@@ -235,10 +248,16 @@ links the two public keys itself: both answers arrive over the same session.
 
 ### 5.3 The signed statement
 
+W signs, and A and the verifier verify, with FIPS 204 ML-DSA.Sign and
+ML-DSA.Verify (the pure variant, hedged signing) [^fips204], context string
+`ctx` = `"zeconnect/v1/sign-in"` (20 bytes) and message
+
 ```
-"zeconnect/v1/sign-in" || u16(alg) || str16(origin) || nonce
-                       || u64(issued_at) || u64(expires) || public_key
+M = u16(alg) || str16(origin) || nonce || u64(issued_at) || u64(expires) || public_key
 ```
+
+A MUST refuse a signed answer whose signature does not verify against its
+own request.
 
 W MUST refuse a request whose `expires` has passed or is more than 24 hours
 after `issued_at`. W shows `origin` on its approval screen.
@@ -264,8 +283,13 @@ entry               = txid     [32]  explorer byte order
 Under `appHistory` an answer covers only transactions that paid the session's
 §4 address, and transactions W built for this session's payment requests;
 `in_zat` is what reached the §4 address and `out_zat` what the requests paid.
-`since` is the session's pairing time. Status 1 (unread) has no entries and
-MUST NOT be read as an empty history (CONNECT §6.5, state 4).
+`since` is the session's pairing time. Status 1 (unread) has no entries, has
+`next` = 0, and MUST NOT be read as an empty history (CONNECT §6.5, state 4).
+
+Both sides refuse an answer whose entries are not newest first by `time`
+(equal times allowed) or have a `time` before `since`, repeat a `txid` or
+have an all-zero one, set `height` other than exactly when mined, or carry
+an amount over 21,000,000 ZEC.
 
 ## 7. Module `fullHistory`
 
@@ -277,7 +301,8 @@ answers follow `fullHistory`.
 
 W's approval screen for `fullHistory` MUST state that the app will see
 amounts and times of every transaction from `since` on, and that it can keep
-them.
+them. Every answer under `fullHistory` carries the grant's `since`; A MUST
+refuse one that does not.
 
 ## 8. Module `canPay`
 
@@ -291,7 +316,8 @@ CanPayAnswer (0x49): query_id [16]
 `yes` means the account's spendable shielded balance covers `zat` plus a fee
 for one payment. W answers at most 4 distinct `zat` values in any 24 hours of
 a session and answers 3 to any further value, so a session learns at most
-4 bits of the balance a day.
+4 bits of the balance a day. A value already answered in the window may be
+answered again; answers 2 and 3 do not count.
 
 ## 9. Type registry
 
@@ -356,7 +382,9 @@ Three layers can each be replaced without the others:
   is folded into CONNECT §6.1 and §7.
 - Whether an origin can be verified, for example by a signed statement the
   wallet fetches from the origin, is open.
-- No reference implementation exists.
+- The reference implementation is `core/src/access.rs`; `diff/access_ref.py`
+  is a second one, of the bodies, the §4 rule and the §5 keys, statement,
+  signature and parts.
 
 
 # References

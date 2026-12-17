@@ -14,7 +14,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use zeconnect as core;
-use zeconnect::crypto::OsEntropy;
+use zeconnect::crypto::{Entropy, OsEntropy};
 
 uniffi::setup_scaffolding!();
 
@@ -47,6 +47,12 @@ pub enum ConnectError {
     SwapsUnsupported,
     /// A swap request or result field breaks SWAP §2.
     Swap { detail: String },
+    /// An access module rule refused it (ACCESS §2-§8), or the session is
+    /// view-only (ACCESS §3).
+    Access { detail: String },
+    /// An access message to or from a wallet that did not declare `access`,
+    /// or a view-only pairing with one that did not declare `viewOnly`.
+    AccessUnsupported,
 }
 
 impl std::fmt::Display for ConnectError {
@@ -82,6 +88,8 @@ impl From<core::Error> for ConnectError {
             E::TooManyPayments { max } => ConnectError::TooManyPayments { max },
             E::SwapsUnsupported => ConnectError::SwapsUnsupported,
             E::Swap(d) => ConnectError::Swap { detail: d.to_owned() },
+            E::Access(d) => ConnectError::Access { detail: d.to_owned() },
+            E::AccessUnsupported => ConnectError::AccessUnsupported,
         }
     }
 }
@@ -150,12 +158,21 @@ pub struct WalletHello {
     /// Takes the return of a same-device pairing without a code
     /// (`handoffReturn`, §2.2).
     pub handoff_return: bool,
+    /// Takes AccessRequests (`access`, ACCESS §1). Defaults to false, so a
+    /// wallet written before ACCESS declares the same hello.
+    #[uniffi(default = false)]
+    pub access: bool,
+    /// Pairs an app that asks for no payments, `max_zat` 0 (`viewOnly`,
+    /// ACCESS §3).
+    #[uniffi(default = false)]
+    pub view_only: bool,
 }
 
 impl From<WalletHello> for core::messages::WalletHello {
     fn from(h: WalletHello) -> Self {
         use core::messages::{
-            CAP_HANDOFF_RETURN, CAP_MAX_PAYMENTS, CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_SWAPS,
+            CAP_ACCESS, CAP_HANDOFF_RETURN, CAP_MAX_PAYMENTS, CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_SWAPS,
+            CAP_VIEW_ONLY,
         };
         let mut caps = 0;
         if h.multi_recipient {
@@ -176,6 +193,12 @@ impl From<WalletHello> for core::messages::WalletHello {
         if h.handoff_return {
             caps |= CAP_HANDOFF_RETURN;
         }
+        if h.access {
+            caps |= CAP_ACCESS;
+        }
+        if h.view_only {
+            caps |= CAP_VIEW_ONLY;
+        }
         Self { wallet_name: h.wallet_name, network: h.network.into(), caps, max_payments: h.max_payments }
     }
 }
@@ -191,6 +214,8 @@ impl From<&core::messages::WalletHello> for WalletHello {
             max_payments: h.max_payments(),
             swaps: h.swaps(),
             handoff_return: h.handoff_return(),
+            access: h.access(),
+            view_only: h.view_only(),
         }
     }
 }
@@ -199,7 +224,8 @@ impl From<&core::messages::WalletHello> for WalletHello {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AppHello {
     pub app_name: String,
-    /// Largest total one request may ask for, in zatoshi.
+    /// Largest total one request may ask for, in zatoshi; 0 for a
+    /// view-only pairing (ACCESS §3), to a wallet that declared `viewOnly`.
     pub max_zat: u64,
     /// The app's own link the wallet returns through in a same-device
     /// pairing without a code (§2.2); `None` in every other pairing.
@@ -618,6 +644,245 @@ impl From<core::messages::SwapPaymentResult> for SwapPaymentResult {
     }
 }
 
+// ----------------------------------------------------------- access modules
+//
+// Module sets are `u32` bit sets of the registry (ACCESS §2.1): bit 0
+// address, 1 signIn, 2 appHistory, 3 canPay, 4 fullHistory. A bit this
+// library does not know is carried in a request and never granted.
+
+/// The modules a session now holds (ACCESS §2). `withdrawal` when the
+/// wallet narrowed them on its own (ACCESS §2.3).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccessGrant {
+    pub request_id: Vec<u8>,
+    pub withdrawal: bool,
+    pub supported: u32,
+    pub granted: u32,
+    /// `fullHistory`'s start, unix seconds, when granted; else 0.
+    pub since: u64,
+}
+
+impl From<core::access::AccessGrant> for AccessGrant {
+    fn from(g: core::access::AccessGrant) -> Self {
+        Self {
+            request_id: g.request_id.to_vec(),
+            withdrawal: g.is_withdrawal(),
+            supported: g.supported.bits(),
+            granted: g.granted.bits(),
+            since: g.since,
+        }
+    }
+}
+
+/// Wallet: the answer to an AccessRequest, or with `request_id` None a
+/// withdrawal. `granted` is the whole set the session holds from now.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccessDecision {
+    pub request_id: Option<Vec<u8>>,
+    pub supported: u32,
+    pub granted: u32,
+    pub since: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AddressAnswer {
+    pub query_id: Vec<u8>,
+    pub address: String,
+}
+
+/// A sign-in to `origin` (ACCESS §5): `nonce` from the verifier, the
+/// statement valid `issued_at..=expires` (unix seconds, at most 24 h),
+/// `algs` the accepted algorithm ids, preferred first (§5.1: 1 ML-DSA-44,
+/// 2 ML-DSA-65, 3 ML-DSA-87).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SignInRequest {
+    pub query_id: Vec<u8>,
+    pub origin: String,
+    pub nonce: Vec<u8>,
+    pub issued_at: u64,
+    pub expires: u64,
+    pub algs: Vec<u16>,
+}
+
+impl From<core::access::SignInRequest> for SignInRequest {
+    fn from(r: core::access::SignInRequest) -> Self {
+        Self {
+            query_id: r.query_id.to_vec(),
+            origin: r.origin,
+            nonce: r.nonce.to_vec(),
+            issued_at: r.issued_at,
+            expires: r.expires,
+            algs: r.algs,
+        }
+    }
+}
+
+/// Wallet: the person's decision on a sign-in. With `approved`, signs with
+/// the key derived from `seed` for `account` and the request's origin
+/// (ACCESS §5.2). The seed is wiped after use.
+#[derive(uniffi::Record)]
+pub struct SignInDecision {
+    pub query_id: Vec<u8>,
+    pub approved: bool,
+    pub seed: Vec<u8>,
+    pub account: u32,
+    pub now: u64,
+}
+
+impl std::fmt::Debug for SignInDecision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignInDecision").field("approved", &self.approved).finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SignInOutcome {
+    /// `signature` over the statement of ACCESS §5.3, verified.
+    Signed { alg: u16, public_key: Vec<u8>, signature: Vec<u8> },
+    Declined,
+    NoAcceptedAlgorithm,
+}
+
+impl From<core::access::SignInOutcome> for SignInOutcome {
+    fn from(o: core::access::SignInOutcome) -> Self {
+        use core::access::SignInOutcome as O;
+        match o {
+            O::Signed { alg, public_key, signature } => Self::Signed { alg: alg.id(), public_key, signature },
+            O::Declined => Self::Declined,
+            O::NoAcceptedAlgorithm => Self::NoAcceptedAlgorithm,
+        }
+    }
+}
+
+/// Frames to PUT, in order.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Frames {
+    pub frames: Vec<Outgoing>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HistoryState {
+    Mined,
+    Waiting,
+    Expired,
+}
+
+/// One transaction of the account (ACCESS §6): `height` set exactly when
+/// mined, `time` unix seconds, amounts in zatoshi.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HistoryEntry {
+    pub txid: Vec<u8>,
+    pub state: HistoryState,
+    pub height: u32,
+    pub time: u64,
+    pub in_zat: u64,
+    pub out_zat: u64,
+}
+
+/// A page of history, newest first; `next` the cursor of the next page or
+/// 0 for the last; `read` false while the wallet cannot read it yet.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HistoryAnswer {
+    pub query_id: Vec<u8>,
+    pub read: bool,
+    pub since: u64,
+    pub next: u64,
+    pub entries: Vec<HistoryEntry>,
+}
+
+impl TryFrom<HistoryAnswer> for core::access::HistoryAnswer {
+    type Error = ConnectError;
+    fn try_from(a: HistoryAnswer) -> Result<Self> {
+        use core::access::HistoryState as S;
+        let entries = a
+            .entries
+            .into_iter()
+            .map(|e| {
+                Ok(core::access::HistoryEntry {
+                    txid: fixed(&e.txid, "txid")?,
+                    state: match e.state {
+                        HistoryState::Mined => S::Mined,
+                        HistoryState::Waiting => S::Waiting,
+                        HistoryState::Expired => S::Expired,
+                    },
+                    height: e.height,
+                    time: e.time,
+                    in_zat: e.in_zat,
+                    out_zat: e.out_zat,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { query_id: fixed(&a.query_id, "query id")?, read: a.read, since: a.since, next: a.next, entries })
+    }
+}
+
+impl From<core::access::HistoryAnswer> for HistoryAnswer {
+    fn from(a: core::access::HistoryAnswer) -> Self {
+        use core::access::HistoryState as S;
+        Self {
+            query_id: a.query_id.to_vec(),
+            read: a.read,
+            since: a.since,
+            next: a.next,
+            entries: a
+                .entries
+                .into_iter()
+                .map(|e| HistoryEntry {
+                    txid: e.txid.to_vec(),
+                    state: match e.state {
+                        S::Mined => HistoryState::Mined,
+                        S::Waiting => HistoryState::Waiting,
+                        S::Expired => HistoryState::Expired,
+                    },
+                    height: e.height,
+                    time: e.time,
+                    in_zat: e.in_zat,
+                    out_zat: e.out_zat,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CanPay {
+    Yes,
+    No,
+    /// The wallet has not read its balance yet.
+    Unread,
+    /// Past the limit of ACCESS §8.
+    Limited,
+}
+
+impl From<core::access::CanPay> for CanPay {
+    fn from(c: core::access::CanPay) -> Self {
+        use core::access::CanPay as C;
+        match c {
+            C::Yes => Self::Yes,
+            C::No => Self::No,
+            C::Unread => Self::Unread,
+            C::Limited => Self::Limited,
+        }
+    }
+}
+
+impl From<CanPay> for core::access::CanPay {
+    fn from(c: CanPay) -> Self {
+        match c {
+            CanPay::Yes => Self::Yes,
+            CanPay::No => Self::No,
+            CanPay::Unread => Self::Unread,
+            CanPay::Limited => Self::Limited,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CanPayAnswer {
+    pub query_id: Vec<u8>,
+    pub answer: CanPay,
+}
+
 /// What a received frame meant.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Event {
@@ -640,6 +905,31 @@ pub enum Event {
     RequestStatus { answer: RequestStatusAnswer },
     /// App side: the answer to a TxStatusQuery this session sent.
     TxStatus { answer: TxStatusAnswer },
+    /// Wallet side: the app asks for `modules` (ACCESS §2), bits of the
+    /// module registry, unknown bits included. Show each supported module
+    /// and answer with `grant_access`.
+    AccessRequest { request_id: Vec<u8>, modules: u32 },
+    /// App side: the modules the session now holds (ACCESS §2, §2.3).
+    AccessGrant { grant: AccessGrant },
+    /// Wallet side: answer with `answer_address` (ACCESS §4).
+    AddressQuery { query_id: Vec<u8> },
+    /// App side: the session's address.
+    Address { answer: AddressAnswer },
+    /// Wallet side: answer with `answer_sign_in` (ACCESS §5).
+    SignInRequest { request: SignInRequest },
+    /// App side: part of a sign-in answer arrived; the rest are to come.
+    SignInPending { query_id: Vec<u8> },
+    /// App side: a sign-in answer; a signed one is already verified.
+    SignIn { query_id: Vec<u8>, outcome: SignInOutcome },
+    /// Wallet side: answer with `answer_history` (ACCESS §6, §7); `full`
+    /// when `fullHistory` is granted.
+    HistoryQuery { query_id: Vec<u8>, cursor: u64, full: bool },
+    /// App side: a page of history.
+    History { answer: HistoryAnswer },
+    /// Wallet side: answer with `answer_can_pay` (ACCESS §8).
+    CanPayQuery { query_id: Vec<u8>, zat: u64 },
+    /// App side: the answer to a CanPayQuery.
+    CanPay { answer: CanPayAnswer },
     Revoked,
     /// At `epoch` after a rekey; `reply`, when present, must be sent. A
     /// reply with the epoch unchanged is a copy of an accept already sent,
@@ -681,6 +971,19 @@ impl From<core::session::Event> for Event {
             },
             E::RequestStatus(a) => Event::RequestStatus { answer: a.into() },
             E::TxStatus(a) => Event::TxStatus { answer: a.into() },
+            E::AccessRequest(r) => Event::AccessRequest { request_id: r.request_id.to_vec(), modules: r.modules.bits() },
+            E::AccessGrant(g) => Event::AccessGrant { grant: g.into() },
+            E::AddressQuery(q) => Event::AddressQuery { query_id: q.query_id.to_vec() },
+            E::Address(a) => Event::Address { answer: AddressAnswer { query_id: a.query_id.to_vec(), address: a.address } },
+            E::SignInRequest(r) => Event::SignInRequest { request: r.into() },
+            E::SignInPending { query_id } => Event::SignInPending { query_id: query_id.to_vec() },
+            E::SignIn { query_id, outcome } => Event::SignIn { query_id: query_id.to_vec(), outcome: outcome.into() },
+            E::HistoryQuery { query, full } => {
+                Event::HistoryQuery { query_id: query.query_id.to_vec(), cursor: query.cursor, full }
+            }
+            E::History(a) => Event::History { answer: a.into() },
+            E::CanPayQuery(q) => Event::CanPayQuery { query_id: q.query_id.to_vec(), zat: q.zat },
+            E::CanPay(a) => Event::CanPay { answer: CanPayAnswer { query_id: a.query_id.to_vec(), answer: a.answer.into() } },
             E::Revoked => Event::Revoked,
             E::Rekeyed { epoch, reply } => Event::Rekeyed { epoch, reply: reply.map(Into::into) },
             E::Ignored => Event::Ignored,
@@ -823,6 +1126,14 @@ pub struct SessionInfo {
     /// Query ids without an answer, oldest first: sent (app) or received
     /// (wallet). At most 16; the oldest is forgotten when another opens.
     pub pending_queries: Vec<Vec<u8>>,
+    /// No payment request of any kind crosses this session (ACCESS §3).
+    pub view_only: bool,
+    /// Modules the session holds, and every module the wallet implements
+    /// as of its latest grant (ACCESS §2).
+    pub granted: u32,
+    pub supported: u32,
+    /// `fullHistory`'s start while granted, else 0.
+    pub full_history_since: u64,
 }
 
 /// Mailbox ids to fetch, skipped ids first.
@@ -1043,6 +1354,10 @@ impl Session {
             app: s.app_hello().into(),
             pending_requests: s.pending_requests().iter().map(|r| r.to_vec()).collect(),
             pending_queries: s.pending_queries().iter().map(|(q, _)| q.to_vec()).collect(),
+            view_only: s.is_view_only(),
+            granted: s.granted_modules().bits(),
+            supported: s.supported_modules().bits(),
+            full_history_since: s.full_history_since(),
         })
     }
 
@@ -1138,6 +1453,92 @@ impl Session {
     /// once it has been outstanding for 14 days (§5.3).
     pub fn start_rekey(&self, now: u64) -> Result<Outgoing> {
         Ok(lock(&self.inner)?.start_rekey(now, &mut OsEntropy)?.into())
+    }
+
+    /// App: asks for `modules` (ACCESS §2), registry bits. An empty set
+    /// asks for nothing and learns what the wallet supports. Only to a
+    /// wallet that declared `access`.
+    pub fn request_access(&self, modules: u32) -> Result<RequestSent> {
+        let m = core::access::Modules::from_bits(modules);
+        let (request_id, out) = lock(&self.inner)?.request_access(m, &mut OsEntropy)?;
+        Ok(RequestSent { request_id: request_id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Wallet: answers an AccessRequest, or reports a withdrawal (ACCESS §2.3).
+    pub fn grant_access(&self, decision: AccessDecision) -> Result<Outgoing> {
+        let rid = decision.request_id.as_deref().map(|r| fixed(r, "request id")).transpose()?;
+        let (supported, granted) =
+            (core::access::Modules::from_bits(decision.supported), core::access::Modules::from_bits(decision.granted));
+        Ok(lock(&self.inner)?.grant_access(rid, supported, granted, decision.since)?.into())
+    }
+
+    /// App: asks for the session's own address (ACCESS §4).
+    pub fn query_address(&self) -> Result<QuerySent> {
+        let (query_id, out) = lock(&self.inner)?.query_address(&mut OsEntropy)?;
+        Ok(QuerySent { query_id: query_id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Wallet: answers an AddressQuery with a unified address of the
+    /// session's own account, shielded receivers only (ACCESS §4).
+    pub fn answer_address(&self, answer: AddressAnswer) -> Result<Outgoing> {
+        let qid = fixed(&answer.query_id, "query id")?;
+        Ok(lock(&self.inner)?.answer_address(qid, &answer.address)?.into())
+    }
+
+    /// App: asks for a sign-in (ACCESS §5). `request.query_id` is ignored;
+    /// the returned one names the answer.
+    pub fn request_sign_in(&self, request: SignInRequest) -> Result<QuerySent> {
+        let nonce = fixed(&request.nonce, "nonce")?;
+        let (query_id, out) = lock(&self.inner)?.request_sign_in(
+            &request.origin,
+            nonce,
+            request.issued_at,
+            request.expires,
+            &request.algs,
+            &mut OsEntropy,
+        )?;
+        Ok(QuerySent { query_id: query_id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Wallet: answers a SignInRequest (ACCESS §5): every frame to PUT, in order.
+    pub fn answer_sign_in(&self, mut decision: SignInDecision) -> Result<Frames> {
+        use zeroize::Zeroize;
+        let qid = fixed(&decision.query_id, "query id");
+        let mut rnd = [0u8; 32];
+        if decision.approved {
+            OsEntropy.fill(&mut rnd);
+        }
+        let out = qid.and_then(|qid| {
+            Ok(lock(&self.inner)?.answer_sign_in(qid, decision.approved, &decision.seed, decision.account, decision.now, rnd)?)
+        });
+        decision.seed.zeroize();
+        rnd.zeroize();
+        Ok(Frames { frames: out?.into_iter().map(Into::into).collect() })
+    }
+
+    /// App: asks for a page of history (ACCESS §6, §7); `cursor` 0 for the newest.
+    pub fn query_history(&self, cursor: u64) -> Result<QuerySent> {
+        let (query_id, out) = lock(&self.inner)?.query_history(cursor, &mut OsEntropy)?;
+        Ok(QuerySent { query_id: query_id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Wallet: answers a HistoryQuery once.
+    pub fn answer_history(&self, answer: HistoryAnswer) -> Result<Outgoing> {
+        let a: core::access::HistoryAnswer = answer.try_into()?;
+        Ok(lock(&self.inner)?.answer_history(&a)?.into())
+    }
+
+    /// App: asks whether the account can pay `zat` now (ACCESS §8).
+    pub fn query_can_pay(&self, zat: u64) -> Result<QuerySent> {
+        let (query_id, out) = lock(&self.inner)?.query_can_pay(zat, &mut OsEntropy)?;
+        Ok(QuerySent { query_id: query_id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Wallet: answers a CanPayQuery once. Yes or No past the limit of
+    /// ACCESS §8 is refused; answer Limited.
+    pub fn answer_can_pay(&self, answer: CanPayAnswer, now: u64) -> Result<Outgoing> {
+        let a = core::access::CanPayAnswer { query_id: fixed(&answer.query_id, "query id")?, answer: answer.answer.into() };
+        Ok(lock(&self.inner)?.answer_can_pay(&a, now)?.into())
     }
 
     /// Sends Revoke and deletes the session keys (§5.4).

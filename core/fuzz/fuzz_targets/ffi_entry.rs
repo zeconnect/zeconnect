@@ -2,7 +2,8 @@
 //! (ffi/src/lib.rs): Session::from_bytes, Session::receive with a fetched
 //! id of any length, the pairing steps' Fetched frames, the offer text,
 //! check_payee, single_payee_uri, and the records a wallet host fills
-//! (answers, request ids, txid lists). Checked: no panic.
+//! (answers, request ids, txid lists, access decisions and answers, a
+//! sign-in seed and account). Checked: no panic.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use zeconnect_ffi as f;
@@ -18,6 +19,8 @@ fn hello() -> f::WalletHello {
         max_payments: 0,
         swaps: true,
         handoff_return: true,
+        access: true,
+        view_only: true,
     }
 }
 
@@ -78,6 +81,20 @@ fuzz_target!(|data: &[u8]| {
                     query_id: qid,
                     entries: vec![f::TxStatus { txid, state: f::TxState::Waiting, height: 0, received_zat: 0 }],
                 });
+                let bits = u32::from_be_bytes(zeconnect_fuzz::fit::<4>(inp.take(4)));
+                let since = u64::from_be_bytes(zeconnect_fuzz::fit::<8>(inp.take(8)));
+                let aid = inp.take(17).to_vec();
+                let request_id = if sel & 8 != 0 { Some(aid.clone()) } else { None };
+                let _ = ws.grant_access(f::AccessDecision { request_id, supported: bits, granted: bits >> 1, since });
+                let _ = ws.answer_address(f::AddressAnswer { query_id: aid.clone(), address: s(inp.take(90)) });
+                let seed = inp.take(40).to_vec();
+                let _ = ws.answer_sign_in(f::SignInDecision { query_id: aid.clone(), approved: sel & 8 != 0, seed, account: bits, now: since });
+                let entry = f::HistoryEntry { txid: inp.take(33).to_vec(), state: f::HistoryState::Mined, height: bits, time: since, in_zat: since, out_zat: 0 };
+                let _ = ws.answer_history(f::HistoryAnswer { query_id: aid.clone(), read: true, since, next: 0, entries: vec![entry] });
+                let _ = ws.answer_can_pay(f::CanPayAnswer { query_id: aid, answer: f::CanPay::Yes }, since);
+                let a = app.session().unwrap();
+                let _ = a.request_access(bits);
+                let _ = a.request_sign_in(f::SignInRequest { query_id: vec![], origin: s(inp.take(40)), nonce: inp.take(33).to_vec(), issued_at: since, expires: since.wrapping_add(bits as u64), algs: vec![bits as u16] });
                 let txids: Vec<Vec<u8>> = inp.0.chunks(31).map(|c| c.to_vec()).collect();
                 let _ = app.session().unwrap().query_tx_status(f::TxIds { txids });
                 let _ = f::Session::from_bytes(ws.to_bytes().unwrap()).unwrap();

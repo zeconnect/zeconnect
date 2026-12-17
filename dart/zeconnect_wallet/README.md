@@ -758,6 +758,84 @@ list of the wrong length, or an answer the core refuses is sent as
 dies before the answer is saved, the query frame is still in the persisted
 inbox and the handler runs again on the next poll.
 
+## Access modules (optional)
+
+Apps that are not payment apps (explorers, sites, dapps) ask for access
+modules (docs/ACCESS.md): the session's own address, a sign-in, history,
+whether an amount can be paid. Set `access` in your hello, list the modules
+you offer in `accessModules`, and pass a handler for each one you answer
+without the person: `sessionAddress` for `address`, `history` for
+`appHistory` and `fullHistory`, `canPay` for `canPay`. A missing handler
+is refused when the connector is made. `viewOnly` also pairs apps whose
+hello asks for no payments; the core refuses every payment request in such
+a session.
+
+The person decides `accessRequests` and `signInRequests`, which persist
+until answered. A request that asks for nothing you offer and the session
+lacks is answered at once, without a screen.
+
+```dart
+import 'dart:typed_data';
+
+import 'package:zeconnect_wallet/zeconnect_wallet.dart';
+
+/// What the wallet already has, for the modules it offers.
+abstract class MyAccessWallet {
+  /// A fresh shielded address of the account: used by no other session.
+  Future<String> newShieldedAddress();
+  Future<HistoryPage> history(HistoryScope scope);
+  Future<CanPay> covers(int zat);
+  Future<Uint8List> seed();
+}
+
+WalletConnector accessConnector(MyAccessWallet wallet, WalletStore store) => WalletConnector(
+      wallet: const WalletHello(
+        walletName: 'My Wallet',
+        network: Network.main,
+        multiRecipient: true,
+        nu63: true,
+        queries: false,
+        maxPayments: 0,
+        swaps: false,
+        handoffReturn: false,
+        access: true,
+        viewOnly: true, // also pairs apps that ask for no payments
+      ),
+      store: store,
+      accessModules: AccessModule.address | AccessModule.signIn | AccessModule.appHistory | AccessModule.canPay,
+      sessionAddress: wallet.newShieldedAddress, // asked once per session
+      history: wallet.history, // throws: answered unread
+      canPay: wallet.covers, // past 4 amounts a day: answered limited
+    );
+
+/// After a poll: the person decides what waits.
+Future<void> decide(WalletConnector c, MyAccessWallet wallet, {required bool Function(int module) approve}) async {
+  for (final r in c.accessRequests) {
+    var chosen = 0; // none preselected (ACCESS §2.2)
+    for (final m in [AccessModule.address, AccessModule.signIn, AccessModule.appHistory, AccessModule.canPay]) {
+      if (r.modules & c.accessModules & ~c.grantedModules & m != 0 && approve(m)) chosen |= m;
+    }
+    await c.grantAccess(r.requestId, chosen);
+  }
+  for (final s in c.signInRequests) {
+    // show s.request.origin
+    final ok = approve(AccessModule.signIn);
+    await c.answerSignIn(s.queryId, approved: ok, seed: ok ? await wallet.seed() : null);
+  }
+}
+```
+
+- `grantAccess(requestId, chosen)` grants only modules the request asked for
+  and you offer, on top of what the session holds; `0` declines.
+  `fullHistory` needs the person's `since`.
+- `withdrawAccess(modules)`, from your settings, narrows the grant. The
+  session stays paired; `revoke()` ends it.
+- `answerSignIn` with a seed signs with a key derived for that origin
+  alone. Past the request's `expires` it is refused; answer it declined.
+- The session address is asked once and kept. `answerAddress` has no
+  unread answer: a handler that throws, or an address with a transparent
+  receiver, leaves the query unanswered and the next one asks again.
+
 ## 9. Outcomes
 
 Every action returns one of three outcomes:

@@ -37,7 +37,7 @@ throws an `Error` whose message names the core's error, for example
 | `pairing.msg0()` | `{id, frame}` to PUT before the offer is shown |
 | `pairing.offerText()` | the `zeconnect1:` offer, for a QR code or a link |
 | `pairing.msg1Id()` | the id to GET until message 1 is there |
-| `pairing.onMsg1(id, frame, now)` | `{walletName, network, multiRecipient, nu63, queries, maxPayments, confirmationCode, msg2}` |
+| `pairing.onMsg1(id, frame, now)` | `{walletName, network, multiRecipient, nu63, queries, maxPayments, access, viewOnly, confirmationCode, msg2}` |
 | `pairing.takeSession()` | the `Session`, once |
 | `new Payee(address, amountZat, label?)` | one payee |
 | `session.requestPayment([payee, …])` | `{id, outgoing}`: every payee in one transaction |
@@ -46,13 +46,20 @@ throws an `Error` whose message names the core's error, for example
 | `session.receive(id, frame)` | an event: `{kind, requestId, queryId, status, txid, height, reason, epoch, reply}` |
 | `session.requestCode(requestId)` | the code the wallet also shows for that request |
 | `session.toBytes()`, `Session.fromBytes(bytes)` | every session secret, to store and restore |
+| `session.requestAccess(modules)` | `{id, outgoing}`: asks for access modules; only when the wallet declared `access` |
+| `session.grantedModules()`, `session.supportedModules()`, `session.viewOnly()` | the modules held, the wallet's modules, and whether payments are off |
+| `session.queryAddress()` | `{id, outgoing}`; needs `address` granted |
+| `session.requestSignIn(origin, nonce, issuedAt, expires, algs)` | `{id, outgoing}`; needs `signIn` granted |
+| `session.queryHistory(cursor)` | `{id, outgoing}`; `cursor` `0n` for the newest page; needs `appHistory` or `fullHistory` |
+| `session.queryCanPay(zat)` | `{id, outgoing}`; needs `canPay` granted |
 | `session.rekeyDue(now)`, `session.startRekey(now)`, `session.revoke()` | rekey (§5.3) and revoke (§5.4) |
 | `new Mailbox({relay, ohttpRelay, keysHash})` | `put(id, frame)`, `get(id)` (null when empty), `delete(id)` |
 | `devRelay()` | true in a build that accepts `http://` relays; a deployed page refuses it |
 
 `kind` is `paymentResult` (`status`: `broadcast`, `declined`, `notBuilt`,
 `builtUnsent`), `requestStatus` (the same, or `mined`, `expired`,
-`unknown`), `rekeyed`, `revoked` or `ignored`. `txid` is in explorer byte
+`unknown`), `rekeyed`, `revoked` or `ignored`, or one of the access
+module answers below. `txid` is in explorer byte
 order. The route is the mailbox operator's: its directory URL, its
 Oblivious HTTP relay, and the 32-byte hash its gateway prints at start.
 
@@ -154,6 +161,58 @@ const mailbox = new Mailbox(route); // one per route: it fetches the gateway's k
 const session = await pair(mailbox, "Example Shop", 50_000_000n, page);
 const result = await pay(session, mailbox, [new Payee(address, 10_000n, "Order 17")], page);
 // result.status === "broadcast": result.txid is the transaction
+```
+
+## Access modules: explorers, dapps, sign-in
+
+A page that only reads, such as an explorer, pairs with `maxZat` `0n`: a
+view-only pairing ([docs/ACCESS.md](https://github.com/zeconnect/zeconnect/blob/main/docs/ACCESS.md) §3).
+Only a wallet whose `onMsg1` would report `viewOnly` completes it; any
+other throws `AccessUnsupported`, and no payment request crosses the
+session. Any page, paying or not, asks for modules once paired, when the
+wallet reports `access`:
+
+| Bit | Module | What the page gets |
+|---|---|---|
+| `1` | `address` | `queryAddress()` → `kind` `address`: `address`, a unified address with shielded receivers only |
+| `2` | `signIn` | `requestSignIn(…)` → `signInPending` per part, then `signIn`: `status` `signed` (`alg`, `publicKey`, `signature`, checked), `declined` or `noAcceptedAlgorithm` |
+| `4` | `appHistory` | `queryHistory(cursor)` → `history`: `read`, `since`, `next`, `entries` (`txid`, `state`, `height`, `time`, `inZat`, `outZat`), transactions of this session only |
+| `8` | `canPay` | `queryCanPay(zat)` → `canPay`: `status` `yes`, `no`, `unread` or `limited` (4 amounts a day) |
+| `16` | `fullHistory` | `queryHistory(cursor)` over the account from the grant's `since` |
+
+`requestAccess(bits)` is answered by `kind` `accessGrant`: `modules`
+(the whole set now held), `supported` and `since`. The person may grant
+less than asked, and the wallet may narrow the set later: an
+`accessGrant` whose `requestId` is all zero. A query for a module not
+held throws `Access("module not granted")`.
+
+A sign-in names the page's `origin` (`https://host[:port]`), a 32-byte
+`nonce` from the server that checks it, a validity of at most 24 hours,
+and the algorithm ids the server accepts, preferred first: `1`
+ML-DSA-44, `2` ML-DSA-65, `3` ML-DSA-87. The key is the wallet's for that
+origin and account only (ACCESS §5.2), so two sites cannot link the
+same person by key. The binding checks the signature before reporting
+`signed`; the server checks it again against the statement of ACCESS
+§5.3.
+
+```js
+export async function ask(session, mailbox, sent, kind, page) {
+  await page.save(session.toBytes());
+  await retry(() => mailbox.put(sent.outgoing.id, sent.outgoing.frame));
+  for (;;) {
+    const ev = await next(session, mailbox, page);
+    if (ev.kind === kind && same(ev.kind === "accessGrant" ? ev.requestId : ev.queryId, sent.id)) return ev;
+  }
+}
+
+// An explorer: view-only, then the address and the newest page of history.
+const view = await pair(mailbox, "Example Explorer", 0n, page);
+const grant = await ask(view, mailbox, view.requestAccess(1 | 4), "accessGrant", page);
+if (grant.modules & 1) console.log((await ask(view, mailbox, view.queryAddress(), "address", page)).address);
+if (grant.modules & 4) {
+  const h = await ask(view, mailbox, view.queryHistory(0n), "history", page);
+  for (const e of h.entries) console.log(e.txid, e.state, e.inZat, e.outZat);
+}
 ```
 
 ## On a phone

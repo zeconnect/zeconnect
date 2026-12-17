@@ -283,6 +283,10 @@ impl AppPairing {
         let wallet_hello = WalletHello::decode(unblock(blk)?)?;
         // §6.1: no return_link to a wallet without bit 5; the pairing then
         // falls back to the code of §4.4.
+        // ACCESS §3: a view-only AppHello goes only to a wallet that takes it.
+        if self.app_hello.max_zat == 0 && !wallet_hello.view_only() {
+            return Err(Error::AccessUnsupported);
+        }
         let mut app_hello = self.app_hello.clone();
         if !wallet_hello.handoff_return() {
             app_hello.return_link = None;
@@ -474,7 +478,7 @@ impl WalletPairing {
         if nonce_commit(n_a) != *c_a {
             return Err(Error::CommitMismatch);
         }
-        let app_hello = AppHello::decode(unblock(blk)?, self.wallet_hello.handoff_return())?;
+        let app_hello = AppHello::decode(unblock(blk)?, self.wallet_hello.caps)?;
         // §2.2: the AppHello names the link message 0 named, which W may
         // already have woken.
         if self.wallet_hello.handoff_return() && app_hello.return_link != self.msg0_link {

@@ -169,7 +169,7 @@ def wallet_hello(name, network, caps, max_payments):               # §6.1
     shown_text_rules(name)
     assert network in NETWORKS, "UnknownNetwork %d" % network
     assert caps & ~(CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS
-                    | CAP_HANDOFF_RETURN) == 0, "UnknownCap"
+                    | CAP_HANDOFF_RETURN | CAP_ACCESS | CAP_VIEW_ONLY) == 0, "UnknownCap"
     declared = bool(caps & CAP_MAX_PAYMENTS)
     assert declared == (max_payments != 0), "MaxPaymentsField"
     if not declared:
@@ -188,9 +188,9 @@ def link_prefix_rules(link):                          # §2.1, §6.1 return_link
     assert all(LABEL.match(l) for l in host.split(".")), "link_prefix host %r" % host
     assert all(SEGMENT.match(g) for g in path.split("/")), "link_prefix path %r" % path
 
-def app_hello(name, max_zat, return_link=None):                    # §6.1
+def app_hello(name, max_zat, return_link=None, view_only=False):    # §6.1; ACCESS §3
     shown_text_rules(name)
-    assert 1 <= max_zat <= MAX_MONEY_ZAT, "Amount(max_zat)"
+    assert (0 if view_only else 1) <= max_zat <= MAX_MONEY_ZAT, "Amount(max_zat)"
     if return_link is None:
         return str16(name, **NAME) + u64(max_zat)
     link_prefix_rules(return_link)
@@ -206,6 +206,7 @@ def handoff_return(sas):                                           # §2.2
 
 CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_MAX_PAYMENTS, CAP_SWAPS = 1 << 0, 1 << 1, 1 << 2, 1 << 3, 1 << 4
 CAP_HANDOFF_RETURN = 1 << 5
+CAP_ACCESS, CAP_VIEW_ONLY = 1 << 6, 1 << 7                          # ACCESS §1
 BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32_CONST, BECH32M_CONST = 1, 0x2BC830A3
 

@@ -6,8 +6,11 @@ export 'src/ffi/zeconnect_ffi.dart'
     show
         AppHello,
         BuildInfo,
+        CanPay,
         CheckedPayment,
         ConnectErrorException,
+        ConnectErrorExceptionAccess,
+        ConnectErrorExceptionAccessUnsupported,
         ConnectErrorExceptionAmount,
         ConnectErrorExceptionBadKey,
         ConnectErrorExceptionCommitMismatch,
@@ -30,8 +33,11 @@ export 'src/ffi/zeconnect_ffi.dart'
         ConnectErrorExceptionWrongDirection,
         ConnectErrorExceptionWrongNetwork,
         HandoffReturn,
+        HistoryEntry,
+        HistoryState,
         Network,
         RequestState,
+        SignInRequest,
         SwapPaymentSpec,
         TxState,
         buildInfo,
@@ -42,7 +48,8 @@ export 'src/mailbox.dart' show MailboxException;
 export 'src/native.dart';
 export 'src/records.dart';
 export 'src/session.dart';
-export 'src/state.dart' show IncomingRequest, IncomingSwapRequest, MemoryWalletStore, WalletStore, hexOf;
+export 'src/state.dart'
+    show IncomingAccessRequest, IncomingRequest, IncomingSignIn, IncomingSwapRequest, MemoryWalletStore, WalletStore, hexOf;
 export 'src/ui/connect_screen.dart';
 export 'src/ui/keys.dart';
 export 'src/ui/review.dart';

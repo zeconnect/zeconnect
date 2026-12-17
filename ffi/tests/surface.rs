@@ -30,7 +30,7 @@ fn wallet(multi: bool) -> WalletHello {
     wallet_caps(multi, true)
 }
 fn wallet_caps(multi: bool, nu63: bool) -> WalletHello {
-    WalletHello { wallet_name: "Test Wallet".into(), network: Network::Test, multi_recipient: multi, nu63, queries: true, max_payments: 0, swaps: false, handoff_return: false }
+    WalletHello { wallet_name: "Test Wallet".into(), network: Network::Test, multi_recipient: multi, nu63, queries: true, max_payments: 0, swaps: false, handoff_return: false, access: false, view_only: false }
 }
 fn orchard_sapling_ua(b: u8) -> String {
     let items = vec![Uitem::Data(Receiver::Orchard([b; 43])), Uitem::Data(Receiver::Sapling([b; 43]))];
@@ -277,8 +277,11 @@ fn bad_inputs_refused_not_panicking() {
     assert!(matches!(AppPairing::new(route(), app(), NOW, 0), Err(ConnectError::State { .. })));
     assert!(matches!(AppPairing::new(route(), app(), NOW, 301), Err(ConnectError::State { .. })));
     assert!(AppPairing::new(route(), app(), NOW, 300).is_ok());
+    // max_zat 0 is a view-only offer (ACCESS §3), over the money bound is refused
     let zero = AppHello { app_name: "x".into(), max_zat: 0, return_link: None };
-    assert!(matches!(AppPairing::new(route(), zero, NOW, 60), Err(ConnectError::Amount { .. })));
+    assert!(AppPairing::new(route(), zero, NOW, 60).is_ok());
+    let over = AppHello { app_name: "x".into(), max_zat: 21_000_000 * 100_000_000 + 1, return_link: None };
+    assert!(matches!(AppPairing::new(route(), over, NOW, 60), Err(ConnectError::Amount { .. })));
     assert!(WalletPairing::from_offer_text("zeconnect1:garbage".into(), NOW, wallet(false)).is_err());
     let (_, w, ..) = pair(false);
     assert_eq!(w.request_payment(vec![]).unwrap_err(), ConnectError::WrongDirection);
@@ -792,4 +795,123 @@ fn handoff_wakes_take_turns_through_the_links() {
         w.on_msg0(got(&a.msg0()), NOW).unwrap();
         assert_eq!(w.wake_link().unwrap().link, None, "bit5 {bit5} link {link:?}");
     }
+}
+
+// ------------------------------------------------------------ access modules (ACCESS)
+
+const ADDRESS: u32 = 1 << 0;
+const SIGN_IN: u32 = 1 << 1;
+const APP_HISTORY: u32 = 1 << 2;
+const CAN_PAY: u32 = 1 << 3;
+const OFFERED: u32 = ADDRESS | SIGN_IN | APP_HISTORY | CAN_PAY;
+
+fn access_wallet() -> WalletHello {
+    WalletHello { access: true, ..wallet(true) }
+}
+
+fn grant(a: &Session, w: &Session, modules: u32) {
+    let sent = a.request_access(modules).unwrap();
+    let Event::AccessRequest { request_id, modules: asked } = w.receive(got(&sent.outgoing)).unwrap() else { panic!() };
+    assert_eq!((request_id.clone(), asked), (sent.request_id.clone(), modules));
+    let g = w
+        .grant_access(AccessDecision { request_id: Some(request_id), supported: OFFERED, granted: modules, since: 0 })
+        .unwrap();
+    let Event::AccessGrant { grant } = a.receive(got(&g)).unwrap() else { panic!() };
+    assert_eq!((grant.granted, grant.supported, grant.withdrawal), (modules, OFFERED, false));
+    assert_eq!(a.info().unwrap().granted, modules);
+}
+
+#[test]
+fn access_errors_and_caps_cross_the_boundary() {
+    let (a, _, _, _) = pair(true);
+    assert_eq!(a.request_access(ADDRESS).err(), Some(ConnectError::AccessUnsupported));
+    let (a, w, _, _) = pair_with(access_wallet());
+    assert!(a.info().unwrap().wallet.access);
+    assert_eq!(
+        a.query_address().err(),
+        Some(ConnectError::Access { detail: "module not granted".into() })
+    );
+    // a grant naming a request never sent, a malformed request id
+    let bad = AccessDecision { request_id: Some(vec![9; 16]), supported: OFFERED, granted: ADDRESS, since: 0 };
+    assert_eq!(w.grant_access(bad).err(), Some(ConnectError::UnknownRequest));
+    let short = AccessDecision { request_id: Some(vec![9; 15]), supported: OFFERED, granted: 0, since: 0 };
+    assert!(matches!(w.grant_access(short), Err(ConnectError::Malformed { .. })));
+    // legitimate: a withdrawal to nothing
+    assert!(w.grant_access(AccessDecision { request_id: None, supported: OFFERED, granted: 0, since: 0 }).is_ok());
+}
+
+#[test]
+fn every_module_crosses_the_boundary() {
+    let (a, w, _, _) = pair_with(access_wallet());
+    grant(&a, &w, OFFERED);
+    // address
+    let q = a.query_address().unwrap();
+    assert!(matches!(w.receive(got(&q.outgoing)).unwrap(), Event::AddressQuery { .. }));
+    assert!(matches!(
+        w.answer_address(AddressAnswer { query_id: q.query_id.clone(), address: transparent() }),
+        Err(ConnectError::NotShielded)
+    ));
+    let f = w.answer_address(AddressAnswer { query_id: q.query_id.clone(), address: orchard_ua(4) }).unwrap();
+    assert_eq!(a.receive(got(&f)).unwrap(), Event::Address { answer: AddressAnswer { query_id: q.query_id, address: orchard_ua(4) } });
+    // sign-in, two parts for ML-DSA-65
+    let req = SignInRequest {
+        query_id: vec![],
+        origin: "https://shop.example".into(),
+        nonce: vec![6; 32],
+        issued_at: NOW,
+        expires: NOW + 600,
+        algs: vec![2, 1],
+    };
+    assert!(matches!(a.request_sign_in(SignInRequest { nonce: vec![6; 31], ..req.clone() }), Err(ConnectError::Malformed { .. })));
+    let q = a.request_sign_in(req).unwrap();
+    let Event::SignInRequest { request } = w.receive(got(&q.outgoing)).unwrap() else { panic!() };
+    assert_eq!((request.query_id.clone(), request.origin.as_str()), (q.query_id.clone(), "https://shop.example"));
+    let decision = SignInDecision { query_id: q.query_id.clone(), approved: true, seed: vec![7; 32], account: 0, now: NOW + 5 };
+    let frames = w.answer_sign_in(decision).unwrap().frames;
+    assert_eq!(frames.len(), 2);
+    assert_eq!(a.receive(got(&frames[1])).unwrap(), Event::SignInPending { query_id: q.query_id.clone() });
+    let Event::SignIn { outcome: SignInOutcome::Signed { alg, public_key, signature }, .. } = a.receive(got(&frames[0])).unwrap() else {
+        panic!()
+    };
+    assert_eq!((alg, public_key.len(), signature.len()), (2, 1952, 3309));
+    // history
+    let q = a.query_history(0).unwrap();
+    assert!(matches!(w.receive(got(&q.outgoing)).unwrap(), Event::HistoryQuery { cursor: 0, full: false, .. }));
+    let entry = HistoryEntry { txid: vec![1; 32], state: HistoryState::Mined, height: 3_000_000, time: NOW, in_zat: 0, out_zat: 10 };
+    let page = HistoryAnswer { query_id: q.query_id.clone(), read: true, since: 0, next: 0, entries: vec![entry.clone()] };
+    let bad = HistoryAnswer { entries: vec![HistoryEntry { height: 0, ..entry }], ..page.clone() };
+    assert!(matches!(w.answer_history(bad), Err(ConnectError::Access { .. })));
+    let f = w.answer_history(page.clone()).unwrap();
+    assert_eq!(a.receive(got(&f)).unwrap(), Event::History { answer: page });
+    // canPay
+    let q = a.query_can_pay(5000).unwrap();
+    assert!(matches!(w.receive(got(&q.outgoing)).unwrap(), Event::CanPayQuery { zat: 5000, .. }));
+    let ans = CanPayAnswer { query_id: q.query_id, answer: CanPay::Yes };
+    let f = w.answer_can_pay(ans.clone(), NOW).unwrap();
+    assert_eq!(a.receive(got(&f)).unwrap(), Event::CanPay { answer: ans });
+    // the grant survives save and restore
+    let back = Session::from_bytes(w.to_bytes().unwrap()).unwrap();
+    assert_eq!(back.info().unwrap().granted, OFFERED);
+}
+
+#[test]
+fn view_only_crosses_the_boundary() {
+    let view = AppHello { max_zat: 0, ..app() };
+    // refused by a wallet without viewOnly
+    let a = AppPairing::new(route(), view.clone(), NOW, 120).unwrap();
+    let w = WalletPairing::from_offer_text(a.offer().unwrap().text, NOW + 1, access_wallet()).unwrap();
+    let m1 = w.on_msg0(got(&a.msg0()), NOW + 1).unwrap();
+    assert_eq!(a.on_msg1(got(&m1), NOW + 2).err(), Some(ConnectError::AccessUnsupported));
+    // paired by one with it; no payment request crosses
+    let hello = WalletHello { view_only: true, ..access_wallet() };
+    let a = AppPairing::new(route(), view, NOW, 120).unwrap();
+    let w = WalletPairing::from_offer_text(a.offer().unwrap().text, NOW + 1, hello).unwrap();
+    let m1 = w.on_msg0(got(&a.msg0()), NOW + 1).unwrap();
+    let ap = a.on_msg1(got(&m1), NOW + 2).unwrap();
+    w.on_msg2(got(&ap.msg2), NOW + 2).unwrap();
+    let (a, w) = (a.session().unwrap(), w.session().unwrap());
+    assert!(a.info().unwrap().view_only && w.info().unwrap().view_only);
+    let pay = vec![PaymentSpec { address: orchard_ua(2), amount_zat: 10, label: None }];
+    assert_eq!(a.request_payment(pay).err(), Some(ConnectError::Access { detail: "view-only session".into() }));
+    grant(&a, &w, ADDRESS);
 }

@@ -1,0 +1,439 @@
+// WalletConnector's access modules (docs/ACCESS.md) against the real
+// zeconnect-mailbox and the real core, the app side played through the same
+// binding.
+//
+//   (cd ../../ffi && cargo build --features dev-relay)
+//   (cd ../../mailbox && cargo build --bin zeconnect-mailbox --bin zeconnect-ohttp-relay)
+//   flutter test test/access_test.dart
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zeconnect_wallet/src/ffi/zeconnect_ffi.dart';
+import 'package:zeconnect_wallet/src/state.dart';
+import 'package:zeconnect_wallet/testing.dart' show TestApp, TestMailbox;
+import 'package:zeconnect_wallet/zeconnect_wallet.dart';
+
+import 'support.dart';
+
+const port = int.fromEnvironment('ZECONNECT_ACCESS_TEST_PORT', defaultValue: 18801);
+const all = AccessModule.known;
+final seed = Uint8List.fromList(List.filled(32, 7));
+
+void main() {
+  late TestMailbox server;
+  var now = 1800000000;
+
+  setUpAll(() async {
+    loadHostLibrary();
+    server = await startMailbox(port);
+  });
+  tearDownAll(() => server.kill());
+
+  /// What each handler was asked, in order.
+  final asked = <String>[];
+
+  WalletConnector connector(
+    WalletStore store, {
+    int modules = all,
+    bool viewOnly = false,
+    SessionAddressHandler? sessionAddress,
+    HistoryHandler? history,
+    CanPayHandler? canPay,
+  }) =>
+      WalletConnector(
+        wallet: WalletHello(
+            walletName: 'Kit Wallet',
+            network: Network.test,
+            multiRecipient: true,
+            nu63: true,
+            queries: false,
+            maxPayments: 0,
+            swaps: false,
+            handoffReturn: false,
+            access: true,
+            viewOnly: viewOnly),
+        store: store,
+        clock: () => now,
+        pollEvery: const Duration(hours: 1),
+        accessModules: modules,
+        sessionAddress: sessionAddress ??
+            () async {
+              asked.add('address');
+              return orchardUa2;
+            },
+        history: history ?? (scope) async => const HistoryPage([]),
+        canPay: canPay ?? (zat) async => CanPay.yes,
+      );
+
+  Future<(WalletConnector, TestApp, MemoryWalletStore)> paired({
+    int modules = all,
+    bool viewOnly = false,
+    int appMaxZat = 2100000000000000,
+    SessionAddressHandler? sessionAddress,
+    HistoryHandler? history,
+    CanPayHandler? canPay,
+  }) async {
+    final st = MemoryWalletStore();
+    final w = connector(st,
+        modules: modules, viewOnly: viewOnly, sessionAddress: sessionAddress, history: history, canPay: canPay);
+    expect(await w.open(), isA<Done<void>>());
+    final app = TestApp(server.route, () => now,
+        hello: AppHello(appName: 'Test App', maxZat: appMaxZat, returnLink: null));
+    expect(await w.pairFromOfferText(await app.offer()), isA<Done<String>>());
+    expect(await app.acceptMsg1(), isTrue);
+    expect(await w.poll(), isA<Done<void>>());
+    expect(await w.confirm(), isA<Done<void>>());
+    expect(w.phase, WalletPhase.paired);
+    asked.clear();
+    return (w, app, st);
+  }
+
+  Future<void> put(TestApp app, Outgoing o) => app.mailbox.put(o.id, o.frame);
+
+  /// Polls the wallet until the app sees the next event.
+  Future<Event> answerOf(WalletConnector w, TestApp app) async {
+    for (var i = 0; i < 40; i++) {
+      await w.poll();
+      final ev = await app.nextEvent(tries: 2);
+      if (ev != null) return ev;
+    }
+    throw StateError('no answer');
+  }
+
+  /// Polls the wallet until [until] holds.
+  Future<void> pollUntil(WalletConnector w, bool Function() until) async {
+    for (var i = 0; i < 40 && !until(); i++) {
+      await w.poll();
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    expect(until(), isTrue);
+  }
+
+  /// Asks for [modules] and has the person choose [chosen]; returns the grant.
+  Future<AccessGrant> grant(WalletConnector w, TestApp app, int modules, int chosen, {int since = 0}) async {
+    await put(app, app.session!.requestAccess(modules).outgoing);
+    await pollUntil(w, () => w.accessRequests.isNotEmpty);
+    expect(await w.grantAccess(w.accessRequests.single.requestId, chosen, since: since), isA<Done<void>>());
+    return ((await app.nextEvent()) as EventAccessGrant).grant;
+  }
+
+  SignInRequest signInRequest({List<int> algs = const [3, 1]}) => SignInRequest(
+      queryId: Uint8List(16),
+      origin: 'https://explorer.example',
+      nonce: Uint8List.fromList(List.filled(32, 2)),
+      issuedAt: now,
+      expires: now + 600,
+      algs: algs);
+
+  test('a request for nothing new is answered at once with what the wallet supports, and shows nothing', () async {
+    final (w, app, _) = await paired(modules: AccessModule.address | AccessModule.canPay);
+    await put(app, app.session!.requestAccess(0).outgoing);
+    final g = (await answerOf(w, app) as EventAccessGrant).grant;
+    expect((g.supported, g.granted), (AccessModule.address | AccessModule.canPay, 0));
+    expect(w.accessRequests, isEmpty);
+    // only modules the wallet does not offer, one of them unknown
+    await put(app, app.session!.requestAccess(AccessModule.signIn | 1 << 20).outgoing);
+    expect((await answerOf(w, app) as EventAccessGrant).grant.granted, 0);
+    expect(w.accessRequests, isEmpty);
+    // honest: one module it offers is shown
+    await put(app, app.session!.requestAccess(AccessModule.canPay | 1 << 20).outgoing);
+    await pollUntil(w, () => w.accessRequests.isNotEmpty);
+    w.dispose();
+    app.close();
+  });
+
+  test('a grant adds only what the person chose, the request asked for and the wallet offers', () async {
+    final (w, app, _) = await paired(modules: all & ~AccessModule.canPay);
+    final g = await grant(w, app, AccessModule.address | AccessModule.canPay | 1 << 20,
+        AccessModule.address | AccessModule.canPay | AccessModule.signIn);
+    expect(g.granted, AccessModule.address);
+    expect(w.grantedModules, AccessModule.address);
+    expect(app.session!.info().granted, AccessModule.address);
+    final declined = await grant(w, app, AccessModule.signIn, 0);
+    expect(declined.granted, AccessModule.address, reason: 'declining keeps what is held');
+    expect(await w.grantAccess(Uint8List(16), AccessModule.address), isA<Refused<void>>());
+    w.dispose();
+    app.close();
+  });
+
+  test('fullHistory needs the person\'s since, and keeps it while held', () async {
+    final (w, app, _) = await paired();
+    final sent = app.session!.requestAccess(AccessModule.fullHistory);
+    await put(app, sent.outgoing);
+    await pollUntil(w, () => w.accessRequests.isNotEmpty);
+    final o = await w.grantAccess(sent.requestId, AccessModule.fullHistory);
+    expect((o as Refused<void>).cause, isA<ArgumentError>());
+    expect(w.accessRequests, hasLength(1), reason: 'a refused grant leaves the request to answer');
+    expect(await w.grantAccess(sent.requestId, AccessModule.fullHistory, since: now - 86400), isA<Done<void>>());
+    expect(((await app.nextEvent()) as EventAccessGrant).grant.since, now - 86400);
+    final later = await grant(w, app, AccessModule.address, AccessModule.address, since: 5);
+    expect(later.since, now - 86400, reason: 'since does not change while fullHistory is held');
+    expect(w.fullHistorySince, now - 86400);
+    w.dispose();
+    app.close();
+  });
+
+  test('the session address is asked once and given to every query, across a restart', () async {
+    final (w, app, store) = await paired();
+    await grant(w, app, AccessModule.address, AccessModule.address);
+    for (var i = 0; i < 2; i++) {
+      await put(app, app.session!.queryAddress().outgoing);
+      expect((await answerOf(w, app) as EventAddress).answer.address, orchardUa2);
+    }
+    expect(asked, ['address']);
+    w.dispose();
+    final restarted = connector(store, sessionAddress: () async => throw StateError('asked again'));
+    expect(await restarted.open(), isA<Done<void>>());
+    await put(app, app.session!.queryAddress().outgoing);
+    expect((await answerOf(restarted, app) as EventAddress).answer.address, orchardUa2);
+    restarted.dispose();
+    app.close();
+  });
+
+  test('a transparent or failing session address leaves the query unanswered and is asked again', () async {
+    var answer = 'tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU';
+    final (w, app, _) = await paired(sessionAddress: () async {
+      asked.add('address');
+      if (answer.isEmpty) throw StateError('no address');
+      return answer;
+    });
+    await grant(w, app, AccessModule.address, AccessModule.address);
+    for (final bad in ['tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU', '']) {
+      answer = bad;
+      asked.clear();
+      await put(app, app.session!.queryAddress().outgoing);
+      await pollUntil(w, () => asked.isNotEmpty);
+      await w.poll();
+      expect(await app.nextEvent(tries: 4), isNull, reason: 'no answer for ${bad.isEmpty ? 'a failure' : bad}');
+    }
+    answer = orchardUa3;
+    asked.clear();
+    await put(app, app.session!.queryAddress().outgoing);
+    expect((await answerOf(w, app) as EventAddress).answer.address, orchardUa3);
+    expect(asked, ['address']);
+    w.dispose();
+    app.close();
+  });
+
+  test('sign-in: approved signs for the origin, declined answers declined, a seed only to sign', () async {
+    final (w, app, _) = await paired();
+    await grant(w, app, AccessModule.signIn, AccessModule.signIn);
+    Future<Uint8List> ask() async {
+      final q = app.session!.requestSignIn(signInRequest());
+      await put(app, q.outgoing);
+      await pollUntil(w, () => w.signInRequests.isNotEmpty);
+      return q.queryId;
+    }
+
+    final q = await ask();
+    expect(w.signInRequests.single.request.origin, 'https://explorer.example');
+    expect(((await w.answerSignIn(q, approved: true)) as Refused<void>).cause, isA<ArgumentError>());
+    expect(((await w.answerSignIn(q, approved: false, seed: seed)) as Refused<void>).cause, isA<ArgumentError>());
+    expect(((await w.answerSignIn(Uint8List(16), approved: false)) as Refused<void>).cause,
+        isA<ConnectErrorExceptionUnknownQuery>());
+    expect(await w.answerSignIn(q, approved: true, seed: seed), isA<Done<void>>());
+    expect(w.signInRequests, isEmpty);
+    Event? ev;
+    while ((ev = await app.nextEvent()) is EventSignInPending) {}
+    final signed = (ev as EventSignIn).outcome as SignInOutcomeSigned;
+    expect((signed.alg, signed.publicKey.length, signed.signature.length), (3, 2592, 4627));
+
+    final q2 = await ask();
+    expect(await w.answerSignIn(q2, approved: false), isA<Done<void>>());
+    expect(((await app.nextEvent()) as EventSignIn).outcome, isA<SignInOutcomeDeclined>());
+
+    final q3 = await ask();
+    now += 601;
+    final late = await w.answerSignIn(q3, approved: true, seed: seed);
+    expect((late as Refused<void>).cause, isA<ConnectErrorExceptionExpired>());
+    expect(await w.answerSignIn(q3, approved: false), isA<Done<void>>());
+    w.dispose();
+    app.close();
+  });
+
+  test('history: appHistory from the pairing time, fullHistory from the grant, unread on a failure', () async {
+    final pairedAt = now;
+    var fail = false;
+    var oldestFirst = false;
+    final (w, app, _) = await paired(history: (scope) async {
+      asked.add('history ${scope.full} ${scope.since} ${scope.cursor}');
+      if (fail) throw StateError('history not read');
+      final e = [
+        for (final (n, t) in [(1, 20), (2, 10)])
+          HistoryEntry(
+              txid: Uint8List.fromList(List.filled(32, n)),
+              state: HistoryState.mined,
+              height: 5,
+              time: scope.since + t,
+              inZat: 1000,
+              outZat: 0),
+      ];
+      return HistoryPage(oldestFirst ? e.reversed.toList() : e, next: 7);
+    });
+    now += 50;
+    await grant(w, app, AccessModule.appHistory, AccessModule.appHistory);
+    await put(app, app.session!.queryHistory(0).outgoing);
+    final a = (await answerOf(w, app) as EventHistory).answer;
+    expect((a.read, a.since, a.next, a.entries.length), (true, pairedAt, 7, 2));
+    await grant(w, app, AccessModule.fullHistory, AccessModule.fullHistory, since: 1000);
+    await put(app, app.session!.queryHistory(7).outgoing);
+    final f = (await answerOf(w, app) as EventHistory).answer;
+    expect((f.read, f.since), (true, 1000));
+    expect(asked, ['history false $pairedAt 0', 'history true 1000 7']);
+    fail = true;
+    await put(app, app.session!.queryHistory(0).outgoing);
+    final u = (await answerOf(w, app) as EventHistory).answer;
+    expect((u.read, u.entries.length, u.since), (false, 0, 1000));
+    fail = false;
+    oldestFirst = true;
+    await put(app, app.session!.queryHistory(0).outgoing);
+    expect((await answerOf(w, app) as EventHistory).answer.read, isFalse, reason: 'a page the core refuses is unread');
+    w.dispose();
+    app.close();
+  });
+
+  test('canPay: four values a day, then limited whatever the handler says; a failure is unread', () async {
+    var fail = false;
+    final (w, app, _) = await paired(canPay: (zat) async {
+      if (fail) throw StateError('balance not read');
+      return zat < 3 ? CanPay.yes : CanPay.no;
+    });
+    await grant(w, app, AccessModule.canPay, AccessModule.canPay);
+    Future<CanPay> ask(int zat) async {
+      await put(app, app.session!.queryCanPay(zat).outgoing);
+      return (await answerOf(w, app) as EventCanPay).answer.answer;
+    }
+
+    expect([for (final z in [1, 2, 3, 4]) await ask(z)], [CanPay.yes, CanPay.yes, CanPay.no, CanPay.no]);
+    expect(await ask(5), CanPay.limited);
+    expect(await ask(2), CanPay.yes, reason: 'a value already answered is free');
+    fail = true;
+    expect(await ask(6), CanPay.unread);
+    now += 24 * 3600;
+    fail = false;
+    expect(await ask(5), CanPay.no, reason: 'a new window');
+    w.dispose();
+    app.close();
+  });
+
+  test('withdrawal narrows the grant, drops waiting sign-ins, and the module is refused after', () async {
+    final (w, app, _) = await paired();
+    await grant(w, app, AccessModule.signIn | AccessModule.canPay, AccessModule.signIn | AccessModule.canPay);
+    await put(app, app.session!.requestSignIn(signInRequest(algs: [1])).outgoing);
+    await pollUntil(w, () => w.signInRequests.isNotEmpty);
+    expect(await w.withdrawAccess(AccessModule.signIn), isA<Done<void>>());
+    expect(w.signInRequests, isEmpty);
+    expect(w.grantedModules, AccessModule.canPay);
+    final g = ((await app.nextEvent()) as EventAccessGrant).grant;
+    expect(g.requestId, Uint8List(16), reason: 'a withdrawal names no request');
+    expect(g.granted, AccessModule.canPay);
+    expect(() => app.session!.requestSignIn(signInRequest(algs: [1])), throwsA(isA<ConnectErrorException>()));
+    await put(app, app.session!.queryCanPay(1).outgoing);
+    expect((await answerOf(w, app) as EventCanPay).answer.answer, CanPay.yes, reason: 'canPay still answers');
+    w.dispose();
+    app.close();
+  });
+
+  test('waiting requests survive a restart; the core\'s window of 4 is kept, answered-at-once ones included',
+      () async {
+    final (w, app, store) = await paired(modules: AccessModule.address | AccessModule.canPay);
+    final ids = <Uint8List>[];
+    for (var i = 0; i < 5; i++) {
+      final sent = app.session!.requestAccess(AccessModule.address);
+      ids.add(sent.requestId);
+      await put(app, sent.outgoing);
+    }
+    await pollUntil(w, () => w.accessRequests.length == 4);
+    await w.poll();
+    expect([for (final r in w.accessRequests) r.requestIdHex], [for (final i in ids.skip(1)) hexOf(i)]);
+    w.dispose();
+    final restarted = connector(store, modules: AccessModule.address | AccessModule.canPay);
+    expect(await restarted.open(), isA<Done<void>>());
+    expect(restarted.accessRequests, hasLength(4));
+    // one answered at once still opens in the core and forgets the oldest
+    await put(app, app.session!.requestAccess(0).outgoing);
+    await answerOf(restarted, app);
+    expect([for (final r in restarted.accessRequests) r.requestIdHex], [for (final i in ids.skip(2)) hexOf(i)]);
+    expect(await restarted.grantAccess(ids[2], AccessModule.address), isA<Done<void>>());
+    expect(((await app.nextEvent()) as EventAccessGrant).grant.granted, AccessModule.address);
+    restarted.dispose();
+    app.close();
+  });
+
+  test('a view-only app pairs only with a wallet that declares viewOnly', () async {
+    final (w, app, _) = await paired(viewOnly: true, appMaxZat: 0);
+    expect((w.viewOnly, app.session!.info().viewOnly), (true, true));
+    expect(() => app.session!.requestPayment([const PaymentSpec(address: orchardUa2, amountZat: 1, label: null)]),
+        throwsA(isA<ConnectErrorException>()));
+    w.dispose();
+    app.close();
+
+    final w2 = connector(MemoryWalletStore());
+    expect(await w2.open(), isA<Done<void>>());
+    final app2 =
+        TestApp(server.route, () => now, hello: const AppHello(appName: 'Test App', maxZat: 0, returnLink: null));
+    await w2.pairFromOfferText(await app2.offer());
+    expect(w2.phase, WalletPhase.handshaking);
+    await expectLater(app2.acceptMsg1(), throwsA(isA<ConnectErrorExceptionAccessUnsupported>()));
+    w2.dispose();
+    app2.close();
+  });
+
+  test('a connector refuses modules it cannot answer', () {
+    final store = MemoryWalletStore();
+    WalletConnector make(
+            {bool access = true, int modules = all, bool address = true, bool history = true, bool canPay = true}) =>
+        WalletConnector(
+          wallet: WalletHello(
+              walletName: 'Kit Wallet',
+              network: Network.test,
+              multiRecipient: true,
+              nu63: true,
+              queries: false,
+              maxPayments: 0,
+              swaps: false,
+              handoffReturn: false,
+              access: access),
+          store: store,
+          accessModules: modules,
+          sessionAddress: address ? () async => orchardUa2 : null,
+          history: history ? (_) async => const HistoryPage([]) : null,
+          canPay: canPay ? (_) async => CanPay.unread : null,
+        );
+    expect(() => make(access: false), throwsArgumentError);
+    expect(() => make(modules: 1 << 5), throwsArgumentError);
+    expect(() => make(address: false), throwsArgumentError);
+    expect(() => make(history: false), throwsArgumentError);
+    expect(() => make(modules: AccessModule.fullHistory, history: false), throwsArgumentError);
+    expect(() => make(canPay: false), throwsArgumentError);
+    make().dispose();
+    make(modules: AccessModule.signIn, address: false, history: false, canPay: false).dispose();
+    make(access: false, modules: 0, address: false, history: false, canPay: false).dispose();
+  });
+
+  test('state version 5 keeps waiting access requests and sign-ins; version 4 reads with none', () {
+    final st = WalletState(
+      session: Uint8List(3),
+      relay: 'https://relay.example',
+      accessRequests: [IncomingAccessRequest(Uint8List.fromList(List.filled(16, 9)), 1 << 20 | 1)],
+      signIns: [IncomingSignIn(signInRequest())],
+      sessionAddress: orchardUa2,
+      pairedAt: 1234,
+    );
+    final back = WalletState.decode(st.encode());
+    expect(back.accessRequests.single.modules, 1 << 20 | 1);
+    expect(back.signIns.single.toJson(), st.signIns.single.toJson());
+    expect(back.signIns.single.request.algs, [3, 1]);
+    expect((back.sessionAddress, back.pairedAt), (orchardUa2, 1234));
+    final v4 = jsonDecode(utf8.decode(st.encode())) as Map<String, dynamic>
+      ..['v'] = 4
+      ..remove('accessRequests')
+      ..remove('signIns')
+      ..remove('sessionAddress')
+      ..remove('pairedAt');
+    final old = WalletState.decode(utf8.encode(jsonEncode(v4)));
+    expect((old.accessRequests.length, old.signIns.length, old.sessionAddress, old.pairedAt), (0, 0, null, null));
+    expect(() => WalletState.decode(utf8.encode(jsonEncode(v4..['v'] = 6))), throwsFormatException);
+  });
+}

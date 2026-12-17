@@ -14,8 +14,18 @@ pub const CAP_MAX_PAYMENTS: u32 = 1 << 3;
 pub const CAP_SWAPS: u32 = 1 << 4;
 /// Takes the return of §2.2: an AppHello may carry `return_link`.
 pub const CAP_HANDOFF_RETURN: u32 = 1 << 5;
-const CAPS_KNOWN: u32 =
-    CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS | CAP_HANDOFF_RETURN;
+/// Takes the AccessRequests of ACCESS §2.
+pub const CAP_ACCESS: u32 = 1 << 6;
+/// Takes an AppHello with `max_zat` = 0, a view-only pairing (ACCESS §3).
+pub const CAP_VIEW_ONLY: u32 = 1 << 7;
+const CAPS_KNOWN: u32 = CAP_MULTI_RECIPIENT
+    | CAP_NU63
+    | CAP_QUERIES
+    | CAP_MAX_PAYMENTS
+    | CAP_SWAPS
+    | CAP_HANDOFF_RETURN
+    | CAP_ACCESS
+    | CAP_VIEW_ONLY;
 
 /// Bounds of `return_link` in bytes (§6.1).
 pub const RETURN_LINK_MIN: usize = 11;
@@ -78,6 +88,12 @@ impl WalletHello {
     pub fn handoff_return(&self) -> bool {
         self.caps & CAP_HANDOFF_RETURN != 0
     }
+    pub fn access(&self) -> bool {
+        self.caps & CAP_ACCESS != 0
+    }
+    pub fn view_only(&self) -> bool {
+        self.caps & CAP_VIEW_ONLY != 0
+    }
     /// The declared limit on payments per request, or 0 for none.
     pub fn max_payments(&self) -> u16 {
         self.max_payments
@@ -132,8 +148,10 @@ pub struct AppHello {
 }
 
 impl AppHello {
+    /// `max_zat` 0 is a view-only pairing (ACCESS §3), sent only to a
+    /// wallet that declared `viewOnly`.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        if self.max_zat == 0 || self.max_zat > MAX_MONEY_ZAT {
+        if self.max_zat > MAX_MONEY_ZAT {
             return Err(Error::Amount("max_zat"));
         }
         let mut w = Writer::default();
@@ -146,9 +164,11 @@ impl AppHello {
         }
         Ok(w.0)
     }
-    /// `handoff_return` is the receiving wallet's own bit 5: without it no
-    /// byte may follow `max_zat` (§6.1).
-    pub fn decode(b: &[u8], handoff_return: bool) -> Result<Self, Error> {
+    /// `wallet_caps` are the receiving wallet's own: without bit 5 no byte
+    /// may follow `max_zat` (§6.1); without `viewOnly` `max_zat` is at
+    /// least 1 (ACCESS §3).
+    pub fn decode(b: &[u8], wallet_caps: u32) -> Result<Self, Error> {
+        let handoff_return = wallet_caps & CAP_HANDOFF_RETURN != 0;
         let mut r = Reader::new(b);
         let app_name = r.str16(1, 64)?;
         crate::payment::check_shown_text(&app_name)?;
@@ -161,7 +181,7 @@ impl AppHello {
             None
         };
         r.finish()?;
-        if max_zat == 0 || max_zat > MAX_MONEY_ZAT {
+        if (max_zat == 0 && wallet_caps & CAP_VIEW_ONLY == 0) || max_zat > MAX_MONEY_ZAT {
             return Err(Error::Amount("max_zat"));
         }
         Ok(AppHello { app_name, max_zat, return_link })

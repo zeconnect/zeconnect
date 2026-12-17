@@ -1,8 +1,9 @@
 //! The app side of zeconnect (docs/CONNECT.md) for a web page, through
 //! wasm-bindgen: pairing (§2, §4), payment requests and their results
 //! (§6.2, §6.3), request status queries (§6.4), rekey (§5.3) and revoke
-//! (§5.4), and the Oblivious HTTP sealing of mailbox operations (§3.1).
-//! The wallet side is not here.
+//! (§5.4), the access modules of docs/ACCESS.md (address, sign-in,
+//! history, canPay; view-only pairing), and the Oblivious HTTP sealing of
+//! mailbox operations (§3.1). The wallet side is not here.
 //!
 //! No I/O: the page fetches (`js/mailbox.js`). Randomness is the browser's
 //! `crypto.getRandomValues`; the clock is the page's, passed as Unix seconds
@@ -61,6 +62,11 @@ pub struct Paired {
     /// Most payments in one request; 0 for no declared limit.
     #[wasm_bindgen(js_name = maxPayments)]
     pub max_payments: u16,
+    /// The wallet takes `requestAccess` (ACCESS §1).
+    pub access: bool,
+    /// The wallet pairs a page that asks for no payments (ACCESS §3).
+    #[wasm_bindgen(js_name = viewOnly)]
+    pub view_only: bool,
     /// Shown beside the wallet's; the person confirms they match (§4.5).
     #[wasm_bindgen(js_name = confirmationCode)]
     pub confirmation_code: String,
@@ -90,7 +96,9 @@ impl AppPairing {
     /// An offer valid for `ttl_secs` (1..=300) from `now`, for the mailbox
     /// at `relay` reached through `ohttp_relay`, whose gateway key
     /// configuration hashes to `keys_hash` (32 bytes). `max_zat` is the
-    /// largest total one request may ask for.
+    /// largest total one request may ask for; 0 asks for a view-only
+    /// pairing (ACCESS §3), which a wallet without `viewOnly` does not
+    /// complete (`onMsg1` throws `AccessUnsupported`).
     #[wasm_bindgen(constructor)]
     pub fn new(
         relay: String,
@@ -146,6 +154,8 @@ impl AppPairing {
             nu63: h.nu63(),
             queries: h.queries(),
             max_payments: h.max_payments(),
+            access: h.access(),
+            view_only: h.view_only(),
             confirmation_code: paired.confirmation_code,
             msg2: msg2.into(),
         };
@@ -190,6 +200,16 @@ pub struct Sent {
 ///   expired, unknown), `txid`, `height` (above zero for mined);
 /// - "rekeyed": `epoch`, and `reply` when there is a frame to PUT;
 /// - "revoked", "ignored";
+/// - "accessGrant": `requestId` (all zero for a withdrawal, ACCESS §2.3),
+///   `modules` (granted), `supported`, `since` (fullHistory's start, else 0);
+/// - "address": `queryId`, `address`;
+/// - "signInPending": `queryId`, more parts to come;
+/// - "signIn": `queryId`, `status` (signed, declined,
+///   noAcceptedAlgorithm), and when signed `alg`, `publicKey`,
+///   `signature`, already verified against the request;
+/// - "history": `queryId`, `read`, `since`, `next` (0 on the last page),
+///   `entries`, newest first;
+/// - "canPay": `queryId`, `status` (yes, no, unread, limited);
 /// - "swapPaymentResult", "txStatus": answers to requests this binding
 ///   does not send, without their fields.
 #[wasm_bindgen(getter_with_clone)]
@@ -205,6 +225,33 @@ pub struct Event {
     pub reason: Option<String>,
     pub epoch: Option<u32>,
     pub reply: Option<Outgoing>,
+    pub modules: Option<u32>,
+    pub supported: Option<u32>,
+    pub since: Option<u64>,
+    pub address: Option<String>,
+    pub alg: Option<u16>,
+    #[wasm_bindgen(js_name = publicKey)]
+    pub public_key: Option<Vec<u8>>,
+    pub signature: Option<Vec<u8>>,
+    pub read: Option<bool>,
+    pub next: Option<u64>,
+    pub entries: Option<Vec<HistoryEntry>>,
+}
+
+/// One transaction of the account (ACCESS §6): `state` mined, waiting or
+/// expired; `height` above zero exactly when mined; `time` Unix seconds;
+/// amounts in zatoshi.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Clone)]
+pub struct HistoryEntry {
+    pub txid: Vec<u8>,
+    pub state: String,
+    pub height: u32,
+    pub time: u64,
+    #[wasm_bindgen(js_name = inZat)]
+    pub in_zat: u64,
+    #[wasm_bindgen(js_name = outZat)]
+    pub out_zat: u64,
 }
 
 impl Event {
@@ -219,6 +266,16 @@ impl Event {
             reason: None,
             epoch: None,
             reply: None,
+            modules: None,
+            supported: None,
+            since: None,
+            address: None,
+            alg: None,
+            public_key: None,
+            signature: None,
+            read: None,
+            next: None,
+            entries: None,
         }
     }
 }
@@ -277,6 +334,75 @@ impl From<core::session::Event> for Event {
             E::SwapPaymentRequest(_) => Event::kind("swapPaymentRequest"),
             E::RequestStatusQuery(_) => Event::kind("requestStatusQuery"),
             E::TxStatusQuery(_) => Event::kind("txStatusQuery"),
+            E::AccessGrant(g) => Event {
+                request_id: Some(g.request_id.to_vec()),
+                modules: Some(g.granted.bits()),
+                supported: Some(g.supported.bits()),
+                since: Some(g.since),
+                ..Event::kind("accessGrant")
+            },
+            E::Address(a) => {
+                Event { query_id: Some(a.query_id.to_vec()), address: Some(a.address), ..Event::kind("address") }
+            }
+            E::SignInPending { query_id } => Event { query_id: Some(query_id.to_vec()), ..Event::kind("signInPending") },
+            E::SignIn { query_id, outcome } => {
+                use core::access::SignInOutcome as O;
+                let base = Event { query_id: Some(query_id.to_vec()), ..Event::kind("signIn") };
+                match outcome {
+                    O::Signed { alg, public_key, signature } => Event {
+                        status: Some("signed".into()),
+                        alg: Some(alg.id()),
+                        public_key: Some(public_key),
+                        signature: Some(signature),
+                        ..base
+                    },
+                    O::Declined => Event { status: Some("declined".into()), ..base },
+                    O::NoAcceptedAlgorithm => Event { status: Some("noAcceptedAlgorithm".into()), ..base },
+                }
+            }
+            E::History(a) => {
+                use core::access::HistoryState as S;
+                let entries = a
+                    .entries
+                    .into_iter()
+                    .map(|e| HistoryEntry {
+                        txid: e.txid.to_vec(),
+                        state: match e.state {
+                            S::Mined => "mined",
+                            S::Waiting => "waiting",
+                            S::Expired => "expired",
+                        }
+                        .into(),
+                        height: e.height,
+                        time: e.time,
+                        in_zat: e.in_zat,
+                        out_zat: e.out_zat,
+                    })
+                    .collect();
+                Event {
+                    query_id: Some(a.query_id.to_vec()),
+                    read: Some(a.read),
+                    since: Some(a.since),
+                    next: Some(a.next),
+                    entries: Some(entries),
+                    ..Event::kind("history")
+                }
+            }
+            E::CanPay(a) => {
+                use core::access::CanPay as C;
+                let status = match a.answer {
+                    C::Yes => "yes",
+                    C::No => "no",
+                    C::Unread => "unread",
+                    C::Limited => "limited",
+                };
+                Event { query_id: Some(a.query_id.to_vec()), status: Some(status.into()), ..Event::kind("canPay") }
+            }
+            E::AccessRequest(_) => Event::kind("accessRequest"),
+            E::AddressQuery(_) => Event::kind("addressQuery"),
+            E::SignInRequest(_) => Event::kind("signInRequest"),
+            E::HistoryQuery { .. } => Event::kind("historyQuery"),
+            E::CanPayQuery(_) => Event::kind("canPayQuery"),
         }
     }
 }
@@ -334,6 +460,74 @@ impl Session {
     pub fn query_request_status(&mut self, request_id: &[u8]) -> Result<Sent, JsError> {
         let (id, out) =
             self.inner.query_request_status(fixed(request_id, "request id")?, &mut OsEntropy).map_err(err)?;
+        Ok(Sent { id: id.to_vec(), outgoing: out.into() })
+    }
+
+    /// True for a view-only session (ACCESS §3): no payment request crosses it.
+    #[wasm_bindgen(js_name = viewOnly)]
+    pub fn view_only(&self) -> bool {
+        self.inner.is_view_only()
+    }
+
+    /// The modules the session holds, as registry bits (ACCESS §2.1: 1
+    /// address, 2 signIn, 4 appHistory, 8 canPay, 16 fullHistory).
+    #[wasm_bindgen(js_name = grantedModules)]
+    pub fn granted_modules(&self) -> u32 {
+        self.inner.granted_modules().bits()
+    }
+
+    /// Every module the wallet implements, from its latest grant.
+    #[wasm_bindgen(js_name = supportedModules)]
+    pub fn supported_modules(&self) -> u32 {
+        self.inner.supported_modules().bits()
+    }
+
+    /// Asks for `modules` (ACCESS §2); 0 asks for nothing and learns what
+    /// the wallet supports. Only to a wallet that declared `access`.
+    #[wasm_bindgen(js_name = requestAccess)]
+    pub fn request_access(&mut self, modules: u32) -> Result<Sent, JsError> {
+        let m = core::access::Modules::from_bits(modules);
+        let (id, out) = self.inner.request_access(m, &mut OsEntropy).map_err(err)?;
+        Ok(Sent { id: id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Asks for the session's own shielded address (ACCESS §4).
+    #[wasm_bindgen(js_name = queryAddress)]
+    pub fn query_address(&mut self) -> Result<Sent, JsError> {
+        let (id, out) = self.inner.query_address(&mut OsEntropy).map_err(err)?;
+        Ok(Sent { id: id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Asks for a sign-in to `origin` (ACCESS §5): `nonce` (32 bytes) from
+    /// the verifying server, valid `issued_at..=expires` (at most 24 h),
+    /// `algs` the accepted algorithm ids, preferred first (1 ML-DSA-44,
+    /// 2 ML-DSA-65, 3 ML-DSA-87).
+    #[wasm_bindgen(js_name = requestSignIn)]
+    pub fn request_sign_in(
+        &mut self,
+        origin: String,
+        nonce: &[u8],
+        issued_at: u64,
+        expires: u64,
+        algs: Vec<u16>,
+    ) -> Result<Sent, JsError> {
+        let nonce = fixed(nonce, "nonce")?;
+        let (id, out) =
+            self.inner.request_sign_in(&origin, nonce, issued_at, expires, &algs, &mut OsEntropy).map_err(err)?;
+        Ok(Sent { id: id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Asks for a page of history (ACCESS §6, §7); `cursor` 0 for the newest.
+    #[wasm_bindgen(js_name = queryHistory)]
+    pub fn query_history(&mut self, cursor: u64) -> Result<Sent, JsError> {
+        let (id, out) = self.inner.query_history(cursor, &mut OsEntropy).map_err(err)?;
+        Ok(Sent { id: id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Asks whether the account can pay `zat` now (ACCESS §8).
+    #[wasm_bindgen(js_name = queryCanPay)]
+    pub fn query_can_pay(&mut self, zat: u64) -> Result<Sent, JsError> {
+        let (id, out) = self.inner.query_can_pay(zat, &mut OsEntropy).map_err(err)?;
         Ok(Sent { id: id.to_vec(), outgoing: out.into() })
     }
 

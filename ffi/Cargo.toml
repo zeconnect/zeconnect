@@ -17,6 +17,7 @@ path = "src/bin/uniffi-bindgen.rs"
 [dependencies]
 zeconnect = { path = "../core" }
 uniffi = { version = "=0.31.0", features = ["cli", "scaffolding-ffi-buffer-fns"] }
+zeroize = "1"
 
 [features]
 # Allows an http relay for a local mailbox; never in a release build.

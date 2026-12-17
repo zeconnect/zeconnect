@@ -116,7 +116,11 @@ r.request_rules("zcash:%s?amount=0.00000001" % a, 1, r.CAP_MULTI_RECIPIENT | r.C
 refused(lambda: r.app_hello("Test App", 0), "Amount(max_zat)")
 refused(lambda: r.app_hello("Test App", r.MAX_MONEY_ZAT + 1), "Amount(max_zat)")
 r.app_hello("Test App", 1); r.app_hello("Test App", r.MAX_MONEY_ZAT)
-print("control: zero amount and max_zat out of range refused; bounds pass")
+r.app_hello("Test App", 0, view_only=True)       # ACCESS §3, to a viewOnly wallet
+refused(lambda: r.app_hello("Test App", r.MAX_MONEY_ZAT + 1, view_only=True), "Amount(max_zat)")
+r.wallet_hello("W", 0, r.CAP_ACCESS | r.CAP_VIEW_ONLY, 0)
+refused(lambda: r.wallet_hello("W", 0, 1 << 8, 0), "UnknownCap")
+print("control: zero amount and max_zat out of range refused; bounds pass; view-only max_zat 0 passes")
 for bad in ["A\u202eB", "A\u2028B", "A\nB"]:
     refused(lambda: r.wallet_hello(bad, 0, 0, 0), "LabelControl")
     refused(lambda: r.app_hello(bad, 1), "LabelControl")
@@ -259,7 +263,7 @@ step_control "max_payments of 1" "find(0x10, $has_limit); case()['inputs']['max_
 step_control "max_payments without multiRecipient" "find(0x10, $has_limit); case()['inputs']['caps'] &= ~1" MaxPaymentsRule
 step_control "max_payments cap with no field" "find(0x10, $has_limit); case()['inputs']['max_payments'] = 0" MaxPaymentsField
 step_control "max_payments field with no cap" "find(0x10, lambda s: case()['inputs']['max_payments'] == 0 and len(s['labels']) > 1); case()['inputs']['max_payments'] = 5" MaxPaymentsField
-step_control "unknown capability bit 6" "find(0x10); case()['inputs']['caps'] |= 64" UnknownCap
+step_control "unknown capability bit 8" "find(0x10); case()['inputs']['caps'] |= 256" UnknownCap
 # controls: §2.2 return and the return_link of §6.1
 handoff='lambda s: case()["outputs"]["handoff_return"]'
 step_control "altered handoff return" "find(0x10, $handoff); o = case()['outputs']; o['handoff_return'] = o['handoff_return'][:-1] + ('A' if o['handoff_return'][-1] != 'A' else 'B')" handoff_return
@@ -322,6 +326,42 @@ case "$out" in
   *"UA vector"*) echo "control: revision 2 address with a changed outcome refused" ;;
   *) echo "control FAILED: UA vector refused for another reason: $out"; exit 1 ;;
 esac
+# Access modules (docs/ACCESS.md): bodies, mutated bodies, §4 addresses and
+# sign-in keys, signatures and parts, against diff/access_ref.py; ZIP 32's
+# own Registered KD vectors
+(cd "$root/core" && cargo run -q --example gen_access_vectors -- "$n") > "$tmp/access.json"
+z32="$root/core/tests/vectors/zip32-registered.json"
+"$venv/bin/python" -I "$root/diff/access_ref.py" "$tmp/access.json" "$z32"
+"$venv/bin/python" -I "$root/diff/test_access_ref.py"
+access_control() { # name python-edit expected-message [vectors-file-to-edit]
+  local src="${4:-$tmp/access.json}" out
+  python3 - "$src" "$tmp/access-bad.json" "$2" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+def flip(h, at=-1):
+    b = bytearray.fromhex(h); b[at] ^= 1; return b.hex()
+exec(sys.argv[3])
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  if [ -n "${4:-}" ]; then
+    out=$("$venv/bin/python" -I "$root/diff/access_ref.py" "$tmp/access.json" "$tmp/access-bad.json" 2>&1) && { echo "control FAILED: $1 accepted"; exit 1; }
+  else
+    out=$("$venv/bin/python" -I "$root/diff/access_ref.py" "$tmp/access-bad.json" "$z32" 2>&1) && { echo "control FAILED: $1 accepted"; exit 1; }
+  fi
+  case "$out" in
+    *"$3"*) echo "control: $1 refused" ;;
+    *) echo "control FAILED: $1 refused for another reason: $out"; exit 1 ;;
+  esac
+}
+access_control "a sign-in seed one bit off" 'd["sign_in"][0]["xi"] = flip(d["sign_in"][0]["xi"])' "ZIP 32 sign-in seed differs"
+access_control "a signature one bit off" 'd["sign_in"][1]["signature"] = flip(d["sign_in"][1]["signature"])' "signature differs"
+access_control "a public key one bit off" 'd["sign_in"][2]["public_key"] = flip(d["sign_in"][2]["public_key"], 0)' "public key differs"
+access_control "a sign-in under another origin" 's = d["sign_in"][0]; s["origin"] = "https://other.example"' "ZIP 32 sign-in seed differs"
+access_control "a body one bit off" 'b = next(b for b in d["bodies"] if b["type"] == 0x47); b["body"] = flip(b["body"], 20)' "built bytes differ"
+access_control "a refused mutation recorded as accepted" 'm = next(m for m in d["mutations"] if m["verdict"].startswith("Access")); m["verdict"] = "ok"' "disagreements"
+access_control "an accepted mutation recorded as refused" 'm = next(m for m in d["mutations"] if m["verdict"] == "ok"); m["verdict"] = "Malformed"' "disagreements"
+access_control "a transparent address recorded as ok" 'a = next(a for a in d["addresses"] if a["verdict"] == "NotShielded"); a["verdict"] = "ok"' "in the core"
+access_control "a ZIP 32 vector one bit off" 'd["vectors"][1]["sk"] = flip(d["vectors"][1]["sk"])' "ZIP 32 registered vector differs" "$z32"
 # Session state machine (§5): random runs of both sides, with frames out of
 # order, repeated, altered, misdirected and lost, against diff/session_ref.py
 (cd "$root/core" && cargo run -q --example gen_session --features fuzzing -- "$n") > "$tmp/sess.json"

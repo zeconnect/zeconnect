@@ -1,5 +1,6 @@
 //! zeconnect v1 (docs/CONNECT.md).
 
+pub mod access;
 pub mod codec;
 pub mod crypto;
 pub mod handshake;
@@ -39,6 +40,10 @@ pub enum Error {
     SwapsUnsupported,
     /// A swap request or result field breaks SWAP §2.
     Swap(&'static str),
+    /// An access module message breaks ACCESS.md, or is sent without its grant.
+    Access(&'static str),
+    /// An access message to a wallet that did not declare `access`, or received by one (ACCESS §1).
+    AccessUnsupported,
 }
 
 /// A frame to PUT at a mailbox id.

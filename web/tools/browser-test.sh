@@ -31,7 +31,10 @@ case "${1:-}" in
   *) echo "usage: browser-test.sh core|web" >&2; exit 2 ;;
 esac
 log="$(mktemp)"; trap 'rm -f "$log"' EXIT
+# The runner stops a test binary after WASM_BINDGEN_TEST_TIMEOUT seconds
+# (default 20); core's library tests take about 25 s in a debug build.
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner WASM_BINDGEN_USE_BROWSER=1 \
+  WASM_BINDGEN_TEST_TIMEOUT="${WASM_BINDGEN_TEST_TIMEOUT:-180}" \
   cargo test --locked --target wasm32-unknown-unknown 2>&1 | tee "$log"
 ran="$(awk '/^test result: ok\./ {n += $4} END {print n + 0}' "$log")"
 echo "$1: $ran tests passed in the browser, $want expected"

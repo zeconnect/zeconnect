@@ -143,8 +143,58 @@ class IncomingSwapRequest {
       );
 }
 
+/// An AccessRequest (ACCESS §2) naming a module the wallet supports and the
+/// session does not hold, waiting for the person's choice.
+class IncomingAccessRequest {
+  IncomingAccessRequest(this.requestId, this.modules);
+
+  final Uint8List requestId;
+
+  /// Every module bit the app asked for, unknown ones included (ACCESS §2.1).
+  final int modules;
+
+  String get requestIdHex => hexOf(requestId);
+
+  Map<String, Object> toJson() => {'id': base64Encode(requestId), 'modules': modules};
+
+  static IncomingAccessRequest fromJson(Map<String, dynamic> j) =>
+      IncomingAccessRequest(base64Decode(j['id'] as String), j['modules'] as int);
+}
+
+/// A SignInRequest (ACCESS §5) that passed every rule in the core, waiting
+/// for the person's decision. Show [SignInRequest.origin] on the approval
+/// screen.
+class IncomingSignIn {
+  IncomingSignIn(this.request);
+
+  final SignInRequest request;
+
+  Uint8List get queryId => request.queryId;
+  String get queryIdHex => hexOf(request.queryId);
+
+  Map<String, Object> toJson() => {
+        'id': base64Encode(request.queryId),
+        'origin': request.origin,
+        'nonce': base64Encode(request.nonce),
+        'issuedAt': request.issuedAt,
+        'expires': request.expires,
+        'algs': request.algs,
+      };
+
+  static IncomingSignIn fromJson(Map<String, dynamic> j) => IncomingSignIn(SignInRequest(
+        queryId: base64Decode(j['id'] as String),
+        origin: j['origin'] as String,
+        nonce: base64Decode(j['nonce'] as String),
+        issuedAt: j['issuedAt'] as int,
+        expires: j['expires'] as int,
+        algs: [for (final a in j['algs'] as List) a as int],
+      ));
+}
+
 /// The persisted blob: UTF-8 JSON. Version 2 adds [deletes], version 3
-/// [swapRequests], version 4 [routes]; an older blob is read with none. A
+/// [swapRequests], version 4 [routes], version 5 [accessRequests],
+/// [signIns], [sessionAddress] and [pairedAt]; an older blob is read with
+/// none. A
 /// session or frame whose relay has no route is not restored (its offer
 /// named no Oblivious HTTP route, CONNECT §2).
 class WalletState {
@@ -157,14 +207,20 @@ class WalletState {
     List<IncomingRequest>? requests,
     List<MailboxRef>? deletes,
     List<IncomingSwapRequest>? swapRequests,
+    List<IncomingAccessRequest>? accessRequests,
+    List<IncomingSignIn>? signIns,
+    this.sessionAddress,
+    this.pairedAt,
   })  : routes = routes ?? [],
         inbox = inbox ?? [],
         outbox = outbox ?? [],
         requests = requests ?? [],
         deletes = deletes ?? [],
-        swapRequests = swapRequests ?? [];
+        swapRequests = swapRequests ?? [],
+        accessRequests = accessRequests ?? [],
+        signIns = signIns ?? [];
 
-  static const version = 4;
+  static const version = 5;
 
   /// Relay of the confirmed session.
   String? relay;
@@ -190,6 +246,20 @@ class WalletState {
   /// Swap payment requests received and not yet answered.
   final List<IncomingSwapRequest> swapRequests;
 
+  /// AccessRequests waiting for the person, oldest first.
+  final List<IncomingAccessRequest> accessRequests;
+
+  /// SignInRequests waiting for the person, oldest first.
+  final List<IncomingSignIn> signIns;
+
+  /// The address the session's AddressQueries are answered with (ACCESS
+  /// §4), once the first one is.
+  String? sessionAddress;
+
+  /// Unix seconds the session was confirmed: the `since` of an `appHistory`
+  /// answer (ACCESS §6). Null for a session confirmed before version 5.
+  int? pairedAt;
+
   bool get isEmpty => session == null && inbox.isEmpty && outbox.isEmpty && deletes.isEmpty;
 
   Uint8List encode() => utf8.encode(jsonEncode({
@@ -204,15 +274,19 @@ class WalletState {
         'requests': [for (final r in requests) r.toJson()],
         'deletes': [for (final d in deletes) d.toJson()],
         'swapRequests': [for (final r in swapRequests) r.toJson()],
+        'accessRequests': [for (final r in accessRequests) r.toJson()],
+        'signIns': [for (final r in signIns) r.toJson()],
+        'sessionAddress': sessionAddress,
+        'pairedAt': pairedAt,
       }));
 
-  /// Throws [FormatException] for anything but a version 1 to 4 blob. The
+  /// Throws [FormatException] for anything but a version 1 to 5 blob. The
   /// exception carries no part of [bytes].
   static WalletState decode(Uint8List bytes) {
     try {
       final j = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
       final v = j['v'];
-      if (v != 1 && v != 2 && v != 3 && v != version) throw const FormatException('state version');
+      if (v != 1 && v != 2 && v != 3 && v != 4 && v != version) throw const FormatException('state version');
       final s = j['session'] as String?;
       final routes = <MailboxRoute>[];
       for (final r in (v as int) < 4 ? const [] : j['routes'] as List) {
@@ -244,6 +318,17 @@ class WalletState {
                 for (final r in j['swapRequests'] as List)
                   IncomingSwapRequest.fromJson(r as Map<String, dynamic>)
               ],
+        accessRequests: v < 5
+            ? []
+            : [
+                for (final r in j['accessRequests'] as List)
+                  IncomingAccessRequest.fromJson(r as Map<String, dynamic>)
+              ],
+        signIns: v < 5
+            ? []
+            : [for (final r in j['signIns'] as List) IncomingSignIn.fromJson(r as Map<String, dynamic>)],
+        sessionAddress: v < 5 ? null : j['sessionAddress'] as String?,
+        pairedAt: v < 5 ? null : j['pairedAt'] as int?,
       );
     } on FormatException catch (e) {
       // Only this decoder's own refusals, which carry no input, keep their

@@ -1,6 +1,7 @@
 //! The binding as a page calls it, against the core's wallet side in the
 //! same memory: pairing, a request and its result, a status query, rekey,
-//! revoke, a saved session, mailbox sealing, and the binding's refusals.
+//! revoke, a saved session, mailbox sealing, the access modules and
+//! view-only pairing (docs/ACCESS.md), and the binding's refusals.
 //! Runs in a browser only (wasm-bindgen-test-runner); see web/README.md.
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
@@ -52,8 +53,12 @@ fn to_msg1(app: &AppPairing) -> (WalletPairing, zeconnect::Outgoing) {
 }
 
 fn pair() -> (Session, zeconnect::session::Session, Paired) {
-    let mut app = offer();
-    let (mut wp, m1) = to_msg1(&app);
+    pair_from(offer(), wallet_hello())
+}
+
+fn pair_from(mut app: AppPairing, hello: WalletHello) -> (Session, zeconnect::session::Session, Paired) {
+    let mut wp = WalletPairing::from_offer_text(&app.offer_text().unwrap(), NOW, hello).unwrap();
+    let m1 = wp.on_msg0(&app.msg0().frame, NOW, &mut OsEntropy).unwrap();
     let paired = app.on_msg1(&m1.id, &m1.frame, NOW).unwrap();
     assert_eq!(paired.msg2.id, wp.msg2_id());
     let pw = wp.on_msg2(&paired.msg2.frame, NOW).unwrap();
@@ -206,4 +211,79 @@ fn mailbox_operations_seal_for_the_gateway_and_open_its_answer() {
     assert!(OhttpRequest::new(g.keys(), &other, "get", &id, &[]).is_err());
     assert_eq!(message(OhttpRequest::new(g.keys(), &hash, "post", &id, &[]).err().unwrap()), "Malformed(\"op must be put, get or delete\")");
     assert!(OhttpRequest::new(g.keys(), &hash, "put", &id, &frame[1..]).is_err());
+}
+
+// ------------------------------------------------------------ access modules (ACCESS)
+
+fn access_hello() -> WalletHello {
+    WalletHello { caps: wallet_hello().caps | CAP_ACCESS | CAP_VIEW_ONLY, ..wallet_hello() }
+}
+
+fn view_offer() -> AppPairing {
+    AppPairing::new("https://relay.example".into(), "https://ohttp.example".into(), &[5; 32], "Example Explorer".into(), 0, NOW, 120)
+        .unwrap()
+}
+
+/// The page asks for `modules`; the wallet grants all of them.
+fn grant(a: &mut Session, w: &mut zeconnect::session::Session, modules: u32) {
+    use zeconnect::access::Modules;
+    let sent = a.request_access(modules).unwrap();
+    let CoreEvent::AccessRequest(req) = wallet_receives(w, &sent.outgoing) else { panic!("not an access request") };
+    let supported = Modules::ADDRESS.union(Modules::SIGN_IN).union(Modules::APP_HISTORY).union(Modules::CAN_PAY);
+    let g = w.grant_access(Some(req.request_id), supported, req.modules, 0).unwrap();
+    let ev = app_receives(a, &g);
+    assert_eq!(ev.kind, "accessGrant");
+    assert_eq!((ev.modules, ev.supported, ev.since), (Some(modules), Some(supported.bits()), Some(0)));
+    assert_eq!(a.granted_modules(), modules);
+}
+
+#[test]
+fn a_view_only_page_pairs_and_reads_address_history_and_sign_in() {
+    let (mut a, mut w, p) = pair_from(view_offer(), access_hello());
+    assert!(p.access && p.view_only && a.view_only());
+    assert!(message(a.request_payment(vec![Payee::new(orchard(1), 10, None)]).err().unwrap()).contains("view-only session"));
+    assert!(message(a.query_address().err().unwrap()).contains("module not granted"));
+    grant(&mut a, &mut w, 1 | 2 | 4);
+    // address
+    let q = a.query_address().unwrap();
+    let CoreEvent::AddressQuery(aq) = wallet_receives(&mut w, &q.outgoing) else { panic!() };
+    let ev = app_receives(&mut a, &w.answer_address(aq.query_id, &orchard(3)).unwrap());
+    assert_eq!((ev.kind.as_str(), ev.address.as_deref(), ev.query_id), ("address", Some(&orchard(3)[..]), Some(q.id)));
+    // history
+    let q = a.query_history(0).unwrap();
+    let CoreEvent::HistoryQuery { query, .. } = wallet_receives(&mut w, &q.outgoing) else { panic!() };
+    let entry = zeconnect::access::HistoryEntry {
+        txid: [1; 32],
+        state: zeconnect::access::HistoryState::Mined,
+        height: 3_000_000,
+        time: NOW,
+        in_zat: 7,
+        out_zat: 0,
+    };
+    let page = zeconnect::access::HistoryAnswer { query_id: query.query_id, read: true, since: 0, next: 0, entries: vec![entry] };
+    let ev = app_receives(&mut a, &w.answer_history(&page).unwrap());
+    assert_eq!((ev.kind.as_str(), ev.read, ev.next), ("history", Some(true), Some(0)));
+    let e = &ev.entries.unwrap()[0];
+    assert_eq!((e.state.as_str(), e.height, e.in_zat), ("mined", 3_000_000, 7));
+    // sign-in, ML-DSA-44 in one part
+    let q = a.request_sign_in("https://explorer.example".into(), &[6; 32], NOW, NOW + 600, vec![1]).unwrap();
+    let CoreEvent::SignInRequest(req) = wallet_receives(&mut w, &q.outgoing) else { panic!() };
+    let frames = w.answer_sign_in(req.query_id, true, &[7; 32], 0, NOW, [2; 32]).unwrap();
+    assert_eq!(frames.len(), 1);
+    let ev = app_receives(&mut a, &frames[0]);
+    assert_eq!((ev.kind.as_str(), ev.status.as_deref(), ev.alg), ("signIn", Some("signed"), Some(1)));
+    assert_eq!((ev.public_key.unwrap().len(), ev.signature.unwrap().len()), (1312, 2420));
+    // a short nonce and canPay in a view-only session are refused
+    assert!(message(a.request_sign_in("https://explorer.example".into(), &[6; 31], NOW, NOW + 600, vec![1]).err().unwrap()).contains("nonce"));
+}
+
+#[test]
+fn a_view_only_offer_is_not_completed_by_a_wallet_without_view_only() {
+    let mut app = view_offer();
+    let (_, m1) = to_msg1(&app);
+    assert!(message(app.on_msg1(&m1.id, &m1.frame, NOW).err().unwrap()).contains("AccessUnsupported"));
+    // a paying page pairs the same wallet, which says it takes access
+    let (mut a, _, p) = pair_from(offer(), access_hello());
+    assert!(!a.view_only() && p.access);
+    assert!(a.request_payment(vec![Payee::new(orchard(1), 10, None)]).is_ok());
 }

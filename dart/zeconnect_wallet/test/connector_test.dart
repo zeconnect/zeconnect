@@ -675,7 +675,7 @@ void main() {
     await nextRequest(w);
     w.dispose();
     final j = jsonDecode(utf8.decode(st.bytes!)) as Map<String, dynamic>;
-    expect(j['v'], 4);
+    expect(j['v'], 5);
     expect(j['deletes'], isEmpty);
     j
       ..['v'] = 1
@@ -1279,7 +1279,7 @@ void main() {
     final (w, _, _) = await paired(store: st);
     final blob = (await st.read())!;
     final j = jsonDecode(utf8.decode(blob)) as Map<String, dynamic>;
-    expect(j['v'], 4);
+    expect(j['v'], 5);
     j['v'] = 2;
     j.remove('swapRequests');
     await st.write(utf8.encode(jsonEncode(j)));

@@ -65,7 +65,7 @@ pub fn commit_to(pk: &[u8]) -> [u8; 32] {
 /// The directory's `relay` is an origin: an https URL with a host and an
 /// optional port, and no path, query or fragment, not even a lone `/` (§2),
 /// so `{relay}/m/…` and `{relay}/.well-known/ohttp-gateway` join one way.
-fn check_origin(relay: &str) -> Result<(), Error> {
+pub(crate) fn check_origin(relay: &str) -> Result<(), Error> {
     check_relay(relay)?;
     let rest = relay.split_once("://").map_or("", |(_, r)| r);
     if rest.contains(['/', '?', '#']) {
