@@ -146,6 +146,22 @@ const result = await pay(session, mailbox, [new Payee(address, 10_000n, "Order 1
 // result.status === "broadcast": result.txid is the transaction
 ```
 
+## On a phone
+
+On an iPhone the page opens the wallet with the wallet's pairing link,
+`link_prefix#offer` (CONNECT §2.1, iOS). The person compares the code and
+approves in the wallet, then returns to the browser by the back link iOS
+shows in the status bar. A web page has no app link the system delivers
+to it alone, so it cannot take the pairing of CONNECT §2.2 and always
+shows the code. Opening the wallet from an Android browser is untested;
+the page can show the offer as a QR code instead.
+
+While the wallet is in front, the browser may pause the page: a mailbox
+call then gets no answer and is made again (Usage). A session restored
+with `Session.fromBytes` carries on after the page is reloaded. A pairing
+still in progress is not stored: reloaded before `takeSession`, the page
+pairs again with a new offer.
+
 ## Tests
 
 - `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
