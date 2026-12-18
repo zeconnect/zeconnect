@@ -252,7 +252,7 @@ dependencies:
     git:
       url: https://github.com/zeconnect/zeconnect.git
       path: dart/zeconnect_wallet
-      ref: zeconnect_wallet-v0.1.0
+      ref: zeconnect_wallet-v0.1.1
 ```
 
 That is the whole setup: no Rust, no NDK, no changes to the Xcode project

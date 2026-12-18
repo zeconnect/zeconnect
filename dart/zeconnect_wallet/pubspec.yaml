@@ -1,6 +1,6 @@
 name: zeconnect_wallet
 description: Wallet side of zeconnect over the shared Rust core.
-version: 0.1.0
+version: 0.1.1
 publish_to: 'none'
 
 environment:
