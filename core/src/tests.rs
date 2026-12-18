@@ -3039,6 +3039,57 @@ fn sign_in_crosses_in_parts_for_every_algorithm() {
 }
 
 #[test]
+fn an_open_module_query_survives_restore() {
+    // The app is saved and restored while each module query is open; the
+    // restored app holds the query and takes its answer.
+    let mods = Modules::ADDRESS.union(Modules::APP_HISTORY).union(Modules::CAN_PAY);
+    let (mut a, mut w) = access_pair(121);
+    grant(&mut a, &mut w, mods, mods, 0);
+    let mut ids = Seeded([0x49; 32], 0);
+    let (addr, qa) = a.query_address(&mut ids).unwrap();
+    let (hist, qh) = a.query_history(0, &mut ids).unwrap();
+    let (pay, qp) = a.query_can_pay(1000, &mut ids).unwrap();
+    let held = a.pending_queries().to_vec();
+    assert_eq!(held.len(), 3);
+    let saved = a.to_bytes().unwrap();
+    let mut a = Session::from_bytes(&saved).unwrap();
+    assert_eq!(a.pending_queries(), &held[..]);
+    assert_eq!(a.to_bytes().unwrap(), saved);
+    for q in [&qa, &qh, &qp] {
+        w.receive(&q.id, &q.frame, &mut rng()).unwrap();
+    }
+    let f = w.answer_address(addr, &test_ua(4)).unwrap();
+    assert!(matches!(deliver(&mut w, &mut a, &f).unwrap(), Event::Address(got) if got.address == test_ua(4)));
+    let page = HistoryAnswer { query_id: hist, read: true, since: 0, next: 0, entries: vec![history_entry(1, NOW)] };
+    let f = w.answer_history(&page).unwrap();
+    assert_eq!(deliver(&mut w, &mut a, &f).unwrap(), Event::History(page));
+    let f = w.answer_can_pay(&CanPayAnswer { query_id: pay, answer: CanPay::Yes }, NOW).unwrap();
+    assert!(matches!(deliver(&mut w, &mut a, &f).unwrap(), Event::CanPay(CanPayAnswer { answer: CanPay::Yes, .. })));
+    assert!(a.pending_queries().is_empty());
+}
+
+#[test]
+fn a_state_before_version_8_holds_no_module_query() {
+    // Version 7 is version 8 without its access state: its open queries are
+    // request and tx-status queries only, and a module query kind is refused.
+    let (mut a, _) = swap_pair(122);
+    let (qid, _) = a.query_tx_status(&[[0x5A; 32]], &mut rng()).unwrap();
+    let v8 = a.to_bytes().unwrap();
+    assert_eq!(&v8[v8.len() - 18..], &[0u8; 18][..]);
+    let mut v7 = v8[..v8.len() - 18].to_vec();
+    v7[0] = 7;
+    // legitimate: the tx-status query restores from version 7
+    assert_eq!(Session::from_bytes(&v7).unwrap().to_bytes().unwrap(), v8);
+    let at = v7.windows(17).position(|w| w[..16] == qid && w[16] == 1).unwrap() + 16;
+    assert_eq!(v7.windows(17).filter(|w| w[..16] == qid).count(), 1);
+    for kind in [2u8, 3, 4, 5] {
+        let mut bad = v7.clone();
+        bad[at] = kind;
+        assert_eq!(Session::from_bytes(&bad).err(), Some(Error::Malformed("query kind")), "kind {kind}");
+    }
+}
+
+#[test]
 fn history_pages_and_full_history_since() {
     let (mut a, mut w) = access_pair(118);
     grant(&mut a, &mut w, Modules::APP_HISTORY, Modules::APP_HISTORY, 0);
