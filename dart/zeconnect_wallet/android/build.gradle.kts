@@ -3,6 +3,7 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 group = "io.github.zeconnect.wallet"
@@ -167,7 +168,12 @@ abstract class ZeconnectNativeLibs : DefaultTask() {
                 conn.readTimeout = 300_000
                 conn.getInputStream().use { input -> part.outputStream().use { input.copyTo(it) } }
             } catch (e: java.io.IOException) {
-                throw GradleException("zeconnect_wallet: cannot download $from: $e", e)
+                // The JVM connects to the first address a host resolves to and no
+                // other; curl tries each. The SHA-256 check below applies either way.
+                val curl = curlFetch(from, part)
+                if (curl != null) {
+                    throw GradleException("zeconnect_wallet: cannot download $from: $e; curl: $curl", e)
+                }
             }
             val got = sha256(part)
             if (got != want) {
@@ -185,6 +191,25 @@ abstract class ZeconnectNativeLibs : DefaultTask() {
         }
         logger.lifecycle("zeconnect_wallet: $name verified, SHA-256 $want")
         return cached
+    }
+
+    /** Downloads [from] into [to] with curl; null on success, else the reason. */
+    private fun curlFetch(from: String, to: File): String? = try {
+        val p = ProcessBuilder(
+            "curl", "-fsSL", "--connect-timeout", "30", "--max-time", "600",
+            "-o", to.absolutePath, from,
+        ).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText().trim()
+        if (!p.waitFor(11, TimeUnit.MINUTES)) {
+            p.destroyForcibly()
+            "timed out"
+        } else if (p.exitValue() != 0) {
+            "exit ${p.exitValue()}${if (out.isEmpty()) "" else ": $out"}"
+        } else {
+            null
+        }
+    } catch (e: java.io.IOException) {
+        "not run ($e)"
     }
 
     private fun sha256(f: File): String {
