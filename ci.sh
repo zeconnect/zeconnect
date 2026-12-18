@@ -8,9 +8,15 @@
 #                      Docker, ct/tool/run.sh), supply chain (deny, audit,
 #                      vet against each crate's supply-chain/), a short fuzz pass
 #   ./ci.sh --deploy   also mailbox/deploy/build.sh and test.sh (Docker, ~10 min)
-#   ./ci.sh --mutants  also cargo-mutants on core (~25 min), mailbox
-#                      (~2 min), tls-front (~1 min) and ffi (~2 min); fails on any surviving mutant not excluded,
-#                      with its reason, in <crate>/.cargo/mutants.toml
+#   ./ci.sh --mutants  also cargo-mutants on core (1600 mutants, ~6.4 s each at
+#                      -j 2: ~2.8 h, run as MUTANTS_CORE_SHARDS lanes of ~43 min),
+#                      mailbox (~2 min), tls-front (~1 min) and ffi (~2 min); fails
+#                      on any surviving mutant not excluded, with its reason, in
+#                      <crate>/.cargo/mutants.toml
+#   MUTANTS_JOBS=4 ./ci.sh --mutants   cargo-mutants -j (default 4)
+#   MUTANTS_CORE_SHARDS=4 ./ci.sh --mutants   core's mutants are split
+#                      round-robin into this many lanes, mutants-core-<k>of<N>
+#                      (default 4); together they test every core mutant
 #   FUZZ_SECS=300 ./ci.sh   longer fuzz pass per target (default 30)
 #   CI_LANES='^test-' ./ci.sh   only the lanes whose name matches the regex;
 #                      a regex matching no lane fails
@@ -40,7 +46,7 @@ pass=(); fail=()
 FUZZ_JOBS="${FUZZ_JOBS:-4}"
 [[ "$FUZZ_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "FUZZ_JOBS must be a positive integer" >&2; exit 2; }
 
-lane_secs() { # the fuzz lanes build first; mutants-core alone takes ~25 min
+lane_secs() { # the fuzz lanes build first; a mutants-core shard of 400 takes ~43 min at -j 2
   case "$1" in
     fuzz-*) echo $((FUZZ_SECS + 1800)) ;;
     native-release) echo 5400 ;;
@@ -210,8 +216,13 @@ plane_wait
 # system temp folder reaches. An unviable mutant is one rustc refused ("could
 # not compile"); any other failure to build means the copies broke, not the
 # mutant, and fails the lane.
+# Arguments after OUT go to cargo mutants (a shard).
+MUTANTS_JOBS="${MUTANTS_JOBS:-4}"; MUTANTS_CORE_SHARDS="${MUTANTS_CORE_SHARDS:-4}"
+[[ "$MUTANTS_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "MUTANTS_JOBS must be a positive integer" >&2; exit 2; }
+[[ "$MUTANTS_CORE_SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "MUTANTS_CORE_SHARDS must be a positive integer" >&2; exit 2; }
+export MUTANTS_JOBS
 mutate=(bash -c 'mkdir -p "$3/tmp" && cd "$1" &&
-  { TMPDIR="$3/tmp" cargo mutants -j 4 --timeout "$2" -o "$3"; rc=$?; }
+  { TMPDIR="$3/tmp" cargo mutants -j "$MUTANTS_JOBS" --timeout "$2" -o "$3" "${@:4}"; rc=$?; }
   m="$3/mutants.out"
   [ -s "$m/timeout.txt" ] && { echo "timed out (tests hang under the mutant):"; cat "$m/timeout.txt"; }
   python3 - "$m" <<"PY" || exit 1
@@ -226,7 +237,12 @@ if broke:
 PY
   [ "$rc" -eq 0 ] || { [ "$rc" -eq 3 ] && [ -f "$m/missed.txt" ] && [ ! -s "$m/missed.txt" ]; }' mutants)
 if [ "$mutants" = 1 ]; then
-  lane "mutants-core" "${mutate[@]}" core 120 "$logs/mutants"
+  # round-robin: shard k takes mutants k, k+N, k+2N, ... of `cargo mutants --list`,
+  # so each shard holds a like mix of files and the shards together hold them all.
+  for k in $(seq 1 "$MUTANTS_CORE_SHARDS"); do
+    lane "mutants-core-${k}of$MUTANTS_CORE_SHARDS" "${mutate[@]}" core 120 "$logs/mutants-core-${k}of$MUTANTS_CORE_SHARDS" \
+      --sharding round-robin --shard "$((k - 1))/$MUTANTS_CORE_SHARDS"
+  done
   lane "mutants-mailbox" "${mutate[@]}" mailbox 60 "$logs/mutants-mailbox"
   lane "mutants-tls-front" "${mutate[@]}" tls-front 60 "$logs/mutants-tls-front"
   lane "mutants-ffi" "${mutate[@]}" ffi 120 "$logs/mutants-ffi"
@@ -241,6 +257,6 @@ fi
 echo "${#pass[@]} passed, ${#fail[@]} failed"
 if [ $(( ${#pass[@]} + ${#fail[@]} )) -eq 0 ]; then echo "no lane matches CI_LANES='$CI_LANES'"; exit 1; fi
 [ "$deploy" = 1 ] || echo "not run: deploy-build, deploy-test (./ci.sh --deploy)"
-[ "$mutants" = 1 ] || echo "not run: mutants-core, mutants-mailbox, mutants-tls-front, mutants-ffi, relay-lifetime (./ci.sh --mutants)"
+[ "$mutants" = 1 ] || echo "not run: mutants-core-*, mutants-mailbox, mutants-tls-front, mutants-ffi, relay-lifetime (./ci.sh --mutants)"
 for f in ${fail[@]+"${fail[@]}"}; do echo "  FAIL $f: $logs/$f.log"; done
 [ "${#fail[@]}" -eq 0 ]

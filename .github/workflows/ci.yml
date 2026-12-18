@@ -178,6 +178,12 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      # one job per core shard (MUTANTS_CORE_SHARDS below), one for the other crates
+      matrix:
+        lanes: ['^mutants-core-1of', '^mutants-core-2of', '^mutants-core-3of', '^mutants-core-4of',
+                '^mutants-(mailbox|tls-front|ffi)$']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - timeout-minutes: 10
@@ -186,4 +192,5 @@ jobs:
         run: cargo install --locked cargo-mutants@27.1.0
       - run: ./ci.sh --mutants
         env:
-          CI_LANES: '^mutants-'
+          CI_LANES: ${{ matrix.lanes }}
+          MUTANTS_CORE_SHARDS: '4'
