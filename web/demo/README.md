@@ -30,6 +30,26 @@ web/demo/tools/test.sh              # wallet tests in Chrome, then the e2e on a 
 python3 web/demo/tools/e2e.py OUT_DIR deployed   # the e2e against the deployed route
 ```
 
+`?offerSecs=` (how long one seat's QR code stays valid, default 300) and
+`?answerSecs=` (how long the table waits for a guest's answer, default 180)
+take 1..3600 seconds.
+
+## Hosting
+
+The output directory is a static site. `site/_headers` is in Cloudflare Pages
+form (developers.cloudflare.com/pages/configuration/headers/) and sets:
+
+- a Content-Security-Policy whose `connect-src` names only the deployed
+  mailbox and relay, so a page on this host cannot be pointed at another
+  route;
+- `application/wasm` for `.wasm` files;
+- `no-referrer` and `nosniff`.
+
+`tools/e2e.py` serves the site with these headers and fails on any CSP
+refusal in the browser log. On Cloudflare Pages, `npx wrangler pages deploy
+web/demo/out` uploads the directory and asks for the project name the first
+time. Another host needs the same headers.
+
 `build.sh` passes any further arguments to both cargo builds. A local
 `http://` mailbox needs `--features dev-relay`. `e2e.py` writes a screenshot
 of each step to `$SHOTS` when that variable names a directory. The fonts are

@@ -1,0 +1,11 @@
+# Cloudflare Pages response headers (developers.cloudflare.com/pages/configuration/headers/).
+# connect-src names the deployed mailbox and OHTTP relay; a page given another
+# route in its query string cannot reach it from this host. The script hash is
+# play.html's import map; tools/e2e.py serves the site with these headers.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-R53R1zJlEKzdb8mLCGmyVh8jpL43FKlFuZl/qza4UJ8='; style-src 'self' 'unsafe-inline'; connect-src 'self' https://mailbox.splitz.fyi:8443 https://relay.splitz.fyi:8443; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+
+/*.wasm
+  Content-Type: application/wasm

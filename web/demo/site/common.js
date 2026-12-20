@@ -13,6 +13,12 @@ export function route() {
 /** The route's query string, carried to the pages the demo links to. */
 export const routeQuery = () => location.search;
 
+/** A whole number of seconds from the query string (1..3600), else `fallback`. */
+export function seconds(name, fallback) {
+  const v = new URLSearchParams(location.search).get(name);
+  return v !== null && /^[1-9][0-9]{0,3}$/.test(v) && Number(v) <= 3600 ? BigInt(v) : fallback;
+}
+
 export const now = () => BigInt(Math.floor(Date.now() / 1000));
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");

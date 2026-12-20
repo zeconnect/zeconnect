@@ -23,11 +23,16 @@ const offer = fragment();
 if (!offer.startsWith("zeconnect1:")) {
   wait("No table found", "Scan the code on the big screen to open this page.");
 } else {
+  // On a phone the keyboard covers the button: its Enter key connects too.
+  $("nameInput").onkeydown = (e) => { if (e.key === "Enter") $("nameBtn").click(); };
   $("nameBtn").onclick = () => {
     const name = $("nameInput").value.trim();
     if (!name) return;
     $("nameBtn").disabled = true;
-    connect(name).catch((e) => wait("Something went wrong", e.message));
+    connect(name).catch((e) =>
+      /Expired/.test(e.message)
+        ? wait("This seat's code has expired", "Scan the big screen again.")
+        : wait("Something went wrong", e.message));
   };
 }
 
@@ -46,7 +51,8 @@ async function connect(name) {
   const r = pairing.route();
   const mailbox = new Mailbox({ relay: r.relay, ohttpRelay: r.ohttpRelay, keysHash: r.keysHash });
   const m0 = await waitFor(mailbox, pairing.msg0Id(), now() + 60n);
-  if (!m0) return wait("This seat's code has expired", "Scan the big screen again.");
+  // Message 0 is gone once another phone took this seat, and after the code expired.
+  if (!m0) return wait("This seat is taken or its code expired", "Scan the big screen again.");
   const m1 = pairing.onMsg0(m0, now());
   await retry(() => mailbox.put(m1.id, m1.frame));
   await retry(() => mailbox.delete(pairing.msg0Id()));

@@ -4,11 +4,11 @@
 import initApp, { AppPairing, Payee } from "./pkg/web/zeconnect_web.js";
 import { Mailbox } from "./pkg/web/mailbox.js";
 import initWallet, { demoAddress, qrSvg } from "./pkg/wallet/zeconnect_demo_wallet.js";
-import { route, routeQuery, now, sleep, retry, waitFor, hex, shortId, same } from "./common.js";
+import { route, routeQuery, seconds, now, sleep, retry, waitFor, hex, shortId, same } from "./common.js";
 
 const SEATS = 5;
 const MAX_ZAT = 50_000_000n; // 0.5 ZEC: the most one request may ask for
-const OFFER_SECS = 300n;
+const OFFER_SECS = seconds("offerSecs", 300n); // how long one seat's QR code stays valid
 const BILL = [
   ["Kitchen", 1, 12_000_000n],
   ["Waiter tip", 2, 2_000_000n],
@@ -26,6 +26,7 @@ const mailbox = watch(new Mailbox(route()));
 render();
 openSeats();
 $("billBtn").onclick = bringBill;
+$("againBtn").onclick = () => location.reload();
 $("buildLink").href = `play.html${routeQuery()}`;
 
 /** The mailbox, logging each frame stored (PUT) or collected (GET) on the server panel. */
@@ -128,7 +129,7 @@ async function bringBill() {
 }
 
 /** A guest who never answers (they dropped the connection when the codes differed) does not hold up the table. */
-const ANSWER_SECS = 180n;
+const ANSWER_SECS = seconds("answerSecs", 180n);
 
 async function awaitResult(s) {
   const end = now() + ANSWER_SECS;

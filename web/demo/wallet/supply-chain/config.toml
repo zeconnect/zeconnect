@@ -53,10 +53,6 @@ criteria = "safe-to-deploy"
 version = "1.0.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.base64]]
-version = "0.23.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.bech32]]
 version = "0.11.1"
 criteria = "safe-to-deploy"
@@ -80,10 +76,6 @@ criteria = "safe-to-deploy"
 [[exemptions.bs58]]
 version = "0.5.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.cast]]
-version = "0.3.0"
-criteria = "safe-to-run"
 
 [[exemptions.cc]]
 version = "1.11.3"
@@ -413,10 +405,6 @@ criteria = "safe-to-run"
 version = "0.2.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.nu-ansi-term]]
-version = "0.50.3"
-criteria = "safe-to-run"
-
 [[exemptions.num-bigint]]
 version = "0.4.8"
 criteria = "safe-to-deploy"
@@ -424,10 +412,6 @@ criteria = "safe-to-deploy"
 [[exemptions.num-integer]]
 version = "0.1.47"
 criteria = "safe-to-deploy"
-
-[[exemptions.oorandom]]
-version = "11.1.5"
-criteria = "safe-to-run"
 
 [[exemptions.p256]]
 version = "0.14.0"
@@ -504,10 +488,6 @@ criteria = "safe-to-deploy"
 [[exemptions.rustversion]]
 version = "1.0.23"
 criteria = "safe-to-deploy"
-
-[[exemptions.same-file]]
-version = "1.0.6"
-criteria = "safe-to-run"
 
 [[exemptions.sec1]]
 version = "0.8.1"
@@ -619,10 +599,6 @@ criteria = "safe-to-run"
 
 [[exemptions.wasm-bindgen-test-shared]]
 version = "0.2.130"
-criteria = "safe-to-run"
-
-[[exemptions.winapi-util]]
-version = "0.1.11"
 criteria = "safe-to-run"
 
 [[exemptions.windows-sys]]

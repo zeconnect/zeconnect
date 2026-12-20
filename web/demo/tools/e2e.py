@@ -12,6 +12,7 @@ one request and declines the other, plays the guessing game, then runs the
 playground's example and its two "try breaking it" edits. Exits 0 when every
 step saw what the pages promise; otherwise 1, naming the step.
 """
+import fnmatch
 import functools
 import http.server
 import json
@@ -23,8 +24,12 @@ import threading
 import time
 import urllib.request
 
-TIMEOUT = 240
-GUESTS = [("Tony", True), ("Josh", False)]
+TIMEOUT = 480
+OFFER_SECS = 20  # the table's offerSecs: one seat's QR code expires unscanned first
+ANSWER_SECS = 30  # the table's answerSecs: how long it waits for Nik, who never answers
+# Each guest's choice: at the code screen "match" or "differ", then at the bill "approve" or "decline".
+GUESTS = [("Tony", "approve"), ("Josh", "decline"), ("Nik", "differ"), ("Kamal", "approve"), ("Rowan", "approve")]
+ANSWERED = [n for n, c in GUESTS if c != "differ"]
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
 
@@ -43,9 +48,41 @@ def bound(cmd, name):
     raise Failed(f"{name} exited before it listened")
 
 
+def header_rules(site, extra_connect):
+    """The rules of SITE/_headers (path pattern, [(name, value)]), as a host applies them.
+    extra_connect is added to the CSP's connect-src (a local mailbox and relay)."""
+    rules, cur = [], None
+    for line in open(os.path.join(site, "_headers")):
+        if not line.strip() or line.startswith("#"):
+            continue
+        if not line[0].isspace():
+            cur = (line.strip(), [])
+            rules.append(cur)
+            continue
+        name, value = (x.strip() for x in line.split(":", 1))
+        if name == "Content-Security-Policy" and extra_connect:
+            value = value.replace("connect-src 'self'", "connect-src 'self' " + " ".join(extra_connect))
+        cur[1].append((name, value))
+    wasm = dict(dict(rules).get("/*.wasm", []))
+    if wasm.get("Content-Type") != "application/wasm":
+        raise Failed("_headers does not serve .wasm as application/wasm")
+    return rules
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    """The site's files with the headers of its _headers file (Content-Type comes from extensions_map)."""
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
                       ".wasm": "application/wasm", ".js": "text/javascript"}
+    rules = []
+
+    def end_headers(self):
+        path = self.path.split("?", 1)[0]
+        for pattern, headers in self.rules:
+            if fnmatch.fnmatchcase(path, pattern):
+                for name, value in headers:
+                    if name != "Content-Type":
+                        self.send_header(name, value)
+        super().end_headers()
 
     def log_message(self, *args):
         pass
@@ -58,7 +95,8 @@ class Driver:
         self.base = f"http://127.0.0.1:{port}"
         caps = {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": {
             "args": ["--headless=new", "--no-sandbox", "--disable-gpu", "--window-size=1440,900",
-                     "--disable-background-timer-throttling", "--disable-renderer-backgrounding"]}}}
+                     "--disable-background-timer-throttling", "--disable-renderer-backgrounding"]},
+            "goog:loggingPrefs": {"browser": "ALL"}}}
         self.sid = self.call("POST", "/session", {"capabilities": caps})["sessionId"]
 
     def call(self, method, path, body=None):
@@ -107,6 +145,13 @@ class Driver:
             time.sleep(0.3)
         raise Failed(f"timed out: {what}")
 
+    def csp(self, where):
+        """Fails when the browser log of the tab in front holds a Content Security Policy refusal."""
+        refused = [e["message"] for e in self.s("/se/log", body={"type": "browser"})
+                   if "Content Security Policy" in e["message"] or "Refused to" in e["message"]]
+        if refused:
+            raise Failed(f"CSP refused something on {where}: {refused[0][:300]}")
+
     def shot(self, name):
         """Saves a screenshot to $SHOTS/<name>.png when SHOTS names a directory."""
         if os.environ.get("SHOTS"):
@@ -134,9 +179,11 @@ def run(site, bins):
     procs = []
     try:
         if bins == "deployed":
-            q = ""
+            q, extra = "", []
         else:
             q = local(bins, procs)
+            extra = [re.search(r"relay=([^&]+)", q).group(1), re.search(r"ohttp=([^&]+)", q).group(1).rstrip("/")]
+        Quiet.rules = header_rules(site, extra)
         handler = functools.partial(Quiet, directory=site)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -195,10 +242,20 @@ def free_port():
 
 
 def steps(d, site, q, end):
+    q += ("&" if q else "?") + f"offerSecs={OFFER_SECS}&answerSecs={ANSWER_SECS}"
     d.go(site + "index.html" + q)
     table = d.handle()
-    tabs, previous = {}, ""
-    for name, _ in GUESTS:
+    stale = d.until("the first seat link", "return document.getElementById('qr').href || '';", end=end)
+    previous = d.until("a new seat link once the first expires", f"const h = document.getElementById('qr').href || ''; return h && h !== {json.dumps(stale)} ? h : '';", end=end)
+    d.new_tab()
+    d.go(stale)
+    d.until("the stale link's name field", visible("#nameInput"), end=end)
+    d.type("#nameInput", "Late")
+    d.click("#nameBtn")
+    d.until("the expired message", "return document.getElementById('waitTitle').textContent === \"This seat's code has expired\";", end=end)
+    print(f"e2e: an unscanned seat code was replaced after {OFFER_SECS} s; the old one says it has expired")
+    tabs = {}
+    for name, choice in GUESTS:
         d.switch(table)
         link = d.until(f"a seat link for {name}", f"const h = document.getElementById('qr').href || ''; return h && h !== {json.dumps(previous)} ? h : '';", end=end)
         previous = link
@@ -208,8 +265,11 @@ def steps(d, site, q, end):
         tabs[name] = d.new_tab()
         d.go(link)
         d.until(f"{name}'s name field", visible("#nameInput"), end=end)
-        d.type("#nameInput", name)
-        d.click("#nameBtn")
+        if name == GUESTS[-1][0]:
+            d.type("#nameInput", name + "\ue007")  # the keyboard's Enter key, as on a phone
+        else:
+            d.type("#nameInput", name)
+            d.click("#nameBtn")
         d.until(f"{name}'s code", visible("#confirm"), end=end)
         d.shot(f"2-wallet-code-{name}")
         code = d.js(text("#code"))
@@ -217,19 +277,36 @@ def steps(d, site, q, end):
         seat = d.until(f"{name}'s seat", f"return [...document.querySelectorAll('.seat:not(.empty)')].map(s => s.textContent).find(t => t.includes({json.dumps(name)})) ?? '';", end=end)
         if code not in seat:
             raise Failed(f"{name}'s wallet shows {code}, the seat shows {seat!r}")
+        d.csp("the table")
         print(f"e2e: {name} seated, code {code} on both screens")
+        if name == GUESTS[0][0]:
+            # The same seat link on a second phone: the seat is already taken.
+            tabs["again"] = d.new_tab()
+            d.go(link)
+            d.until("the reused link's name field", visible("#nameInput"), end=end)
+            d.type("#nameInput", "Again")
+            d.click("#nameBtn")
+            d.switch(table)
         d.switch(tabs[name])
-        d.click("#matchBtn")
-        d.until(f"{name} seated", f"return document.getElementById('waitTitle').textContent.startsWith('Seated');", end=end)
+        if choice == "differ":
+            d.click("#differBtn")
+            d.until(f"{name} not connected", "return document.getElementById('waitTitle').textContent === 'Not connected';", end=end)
+        else:
+            d.click("#matchBtn")
+            d.until(f"{name} seated", "return document.getElementById('waitTitle').textContent.startsWith('Seated');", end=end)
+    d.switch(table)
+    d.until("every seat taken", "return document.getElementById('centreTitle').textContent === 'Every seat is taken' && !document.getElementById('qr').href;", end=end)
 
     d.switch(table)
     d.until("the bill button", "return !document.getElementById('billBtn').disabled;", end=end)
     d.shot("3-table-seated")
     d.click("#billBtn")
     codes = d.until("request codes on the seats", "const t = [...document.querySelectorAll('.seat:not(.empty)')].map(s => s.textContent); return t.every(x => /request code [0-9A-Z]{4}$/.test(x)) ? t : null;", end=end)
-    for name, approve in GUESTS:
+    for name in ANSWERED:
+        approve = dict(GUESTS)[name] == "approve"
         d.switch(tabs[name])
         d.until(f"{name}'s approval screen", visible("#approve"), end=end)
+        d.csp(f"{name}'s wallet")
         d.shot(f"4-wallet-approve-{name}")
         payees = d.js(text("#payees"))
         for want in ("Kitchen", "0.12 ZEC", "Waiter tip", "0.02 ZEC", "Street band", "0.01 ZEC", "Total", "0.15 ZEC"):
@@ -242,26 +319,36 @@ def steps(d, site, q, end):
         d.until(f"{name}'s answer sent", f"return document.getElementById('waitTitle').textContent === {json.dumps('Approved' if approve else 'Declined')};", end=end)
         print(f"e2e: {name} {'approved' if approve else 'declined'}, request code {rc} on both screens")
 
+    d.switch(tabs["again"])
+    d.until("the reused link's message", "return document.getElementById('waitTitle').textContent === 'This seat is taken or its code expired';", end=end)
+    print("e2e: a seat link opened twice says the seat is taken")
     d.switch(table)
     d.until("the game", visible("#grid"), end=end)
     states = d.js("return [...document.querySelectorAll('.seat:not(.empty)')].map(s => s.textContent);")
-    if not any("Tony" in s and "Approved · demo wallet, nothing sent" in s for s in states) or not any("Josh" in s and "Answered declined" in s for s in states):
-        raise Failed(f"the seats do not show the answers: {states}")
+    want_state = {"approve": "Approved · demo wallet, nothing sent", "decline": "Answered declined", "differ": "No answer from this wallet"}
+    for name, choice in GUESTS:
+        if not any(s.startswith(name) and want_state[choice] in s for s in states):
+            raise Failed(f"{name}'s seat does not say {want_state[choice]!r}: {states}")
     blobs = d.js("return document.querySelectorAll('#grid .blob').length;")
-    if blobs != 4:
-        raise Failed(f"the game shows {blobs} messages, not 4 (2 requests, 2 answers)")
+    if blobs != len(GUESTS) + len(ANSWERED):
+        raise Failed(f"the game shows {blobs} messages, not {len(GUESTS)} requests and {len(ANSWERED)} answers")
+    note = d.js(text("#gameNote"))
+    if f"{len(GUESTS) + len(ANSWERED)} messages" not in note or f"{len(GUESTS)} requests to pay, {len(ANSWERED)} answers" not in note:
+        raise Failed(f"the game's count reads {note!r}")
     d.shot("5-game")
     d.click("#grid .blob")
     labels = d.until("the reveal", "return document.getElementById('gameKicker').textContent === 'THE REVEAL' ? [...document.querySelectorAll('#grid .blob b')].map(b => b.textContent) : null;", end=end)
-    if sorted(labels) != sorted(["Tony → pay request", "Tony ← result", "Josh → pay request", "Josh ← result"]):
+    want_labels = [f"{n} → pay request" for n, _ in GUESTS] + [f"{n} ← result" for n in ANSWERED]
+    if sorted(labels) != sorted(want_labels):
         raise Failed(f"the reveal labels are {labels}")
     if d.js("return document.querySelectorAll('#grid .blob.hit').length;") != 1:
         raise Failed("the reveal does not mark exactly one payment")
     d.shot("6-reveal")
+    d.csp("the table")
     build = d.js("return document.getElementById('buildLink').href;")
     if not build.endswith("play.html" + q):
         raise Failed(f"the playground link drops the route: {build}")
-    print("e2e: game revealed 4 messages, one marked as the payment")
+    print(f"e2e: game revealed {blobs} messages, one marked as the payment; Nik's seat says no answer")
 
     play(d, site + "play.html" + q, end, None, "notBuilt approved in a demo wallet, which holds no funds")
     play(d, site + "play.html" + q, end, ("kitchen, 12_000_000n", '"t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU", 12_000_000n'), "NotShielded")
@@ -281,6 +368,7 @@ def play(d, url, end, edit, want):
             d.shot("7-playground" + ("-edit" + str(len(want)) if edit else ""))
             print(f"e2e: playground {'example' if not edit else 'edit ' + edit[1][:20]} -> {want}")
             d.until("the run to finish", "return !document.getElementById('run').disabled;", end=end)
+            d.csp("the playground")
             return
         if d.js("return [...document.querySelectorAll('#wbody button')].some(b => b.textContent === 'The codes match');"):
             d.js("[...document.querySelectorAll('#wbody button')].find(b => b.textContent === 'The codes match').click();")
