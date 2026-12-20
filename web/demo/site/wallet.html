@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en" class="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Demo wallet — zeconnect</title>
+<link rel="stylesheet" href="demo.css">
+<style>
+  main { max-width: 440px; margin: 0 auto; min-height: 100vh; padding: 24px 16px; display: flex; flex-direction: column; gap: 16px; }
+  .top { display: flex; justify-content: space-between; align-items: center; }
+  h1 { text-align: center; margin-top: 8px; }
+  .screen { display: flex; flex-direction: column; gap: 16px; flex: 1; }
+  .code { font: 400 40px var(--mono); letter-spacing: 6px; color: #141818; text-align: center; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: none; }
+  .center { text-align: center; }
+  .grow { flex: 1; }
+  .buttons { display: flex; flex-direction: column; gap: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><span style="font-weight:500;font-size:18px">Demo wallet</span><span class="pill">no real funds</span></div>
+
+  <section class="screen" id="name">
+    <h1>Take a seat</h1>
+    <div class="soft center">This demo wallet lives in this browser tab. It holds no keys and no money.</div>
+    <label for="nameInput" class="soft" style="font-size:14px">Your name, shown at the table</label>
+    <input id="nameInput" maxlength="24" autocomplete="given-name">
+    <div class="grow"></div>
+    <div class="buttons"><button class="primary" id="nameBtn">Connect</button></div>
+  </section>
+
+  <section class="screen" id="wait" hidden>
+    <h1 id="waitTitle">Connecting…</h1>
+    <div class="soft center" id="waitNote"></div>
+  </section>
+
+  <section class="screen" id="confirm" hidden>
+    <h1>Connect to <span id="appName"></span></h1>
+    <div class="card center" style="display:flex;flex-direction:column;gap:12px">
+      <div class="soft" style="font-size:14px">Check that your seat on the big screen shows this code</div>
+      <div class="code" id="code"></div>
+    </div>
+    <div class="card"><div class="row" style="border:none;padding:0"><span>Spending limit</span><span>0.5 ZEC</span></div></div>
+    <div class="soft center" style="font-size:14px">The table can ask. Only you can approve.</div>
+    <div class="grow"></div>
+    <div class="buttons">
+      <button class="primary" id="matchBtn">The codes match</button>
+      <button class="secondary" id="differBtn">They differ</button>
+    </div>
+    <div class="muted center" style="font-size:12px">Secured with X25519 + ML-KEM-768</div>
+  </section>
+
+  <section class="screen" id="approve" hidden>
+    <h1><span id="askApp"></span> asks you to pay</h1>
+    <div class="soft center" style="font-size:14px" id="askNote"></div>
+    <div class="card" id="payees" style="padding:8px 24px"></div>
+    <div class="soft center" style="font-size:14px">Request code <span class="mono" id="reqCode"></span>, also on the table</div>
+    <div class="grow"></div>
+    <div class="buttons">
+      <button class="primary" id="approveBtn">Approve and pay</button>
+      <button class="secondary" id="declineBtn">Decline</button>
+    </div>
+    <div class="muted center" style="font-size:12px">Demo: no transaction is built or sent</div>
+  </section>
+</main>
+<script type="module" src="wallet.js"></script>
+</body>
+</html>

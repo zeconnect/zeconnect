@@ -144,11 +144,13 @@ lane "browser-core" web/tools/browser-test.sh core
 lane "browser-web" web/tools/browser-test.sh web
 lane "browser-e2e" web/tools/e2e.sh
 lane "browser-types" web/tools/types-test.sh
+lane "browser-demo" web/demo/tools/test.sh
 for c in core ffi mailbox tls-front; do
   lane "clippy-$c" bash -c "cd $c && cargo clippy --all-targets --locked -- -D warnings"
 done
 lane "clippy-web" bash -c "cd web && cargo clippy --all-targets --locked --target wasm32-unknown-unknown -- -D warnings"
 lane "clippy-web-e2e" bash -c "cd web/e2e && cargo clippy --all-targets --locked -- -D warnings"
+lane "clippy-web-demo" bash -c "cd web/demo/wallet && cargo clippy --all-targets --locked --target wasm32-unknown-unknown -- -D warnings"
 # The wallet package's tests load ffi/target/debug/libzeconnect_ffi.dylib
 # (test/support.dart): macOS only. Its Dart binding (lib/src/ffi) is generated
 # and committed: build-native.sh package writes it and the host library, and
@@ -169,6 +171,9 @@ for c in core ffi mailbox tls-front ct web; do
   lane "audit-$c" bash -c "cd $c && cargo audit -q"
   lane "vet-$c" bash -c "cd $c && cargo vet --locked"
 done
+lane "deny-web-demo" bash -c "cd web/demo/wallet && cargo deny --config ../../../deny.toml check"
+lane "audit-web-demo" bash -c "cd web/demo/wallet && cargo audit -q"
+lane "vet-web-demo" bash -c "cd web/demo/wallet && cargo vet --locked"
 
 # plane NAME CMD...: lane, in the background, with at most FUZZ_JOBS running;
 # plane_wait waits for them all, then prints each one's line in the order

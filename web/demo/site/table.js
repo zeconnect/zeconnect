@@ -1,0 +1,198 @@
+// The table: the app side. It pairs one demo wallet per seat, asks each
+// seated guest for one payment to three payees, and shows every message
+// the mailbox stores for it.
+import initApp, { AppPairing, Payee } from "./pkg/web/zeconnect_web.js";
+import { Mailbox } from "./pkg/web/mailbox.js";
+import initWallet, { demoAddress, qrSvg } from "./pkg/wallet/zeconnect_demo_wallet.js";
+import { route, routeQuery, now, sleep, retry, waitFor, hex, shortId, same } from "./common.js";
+
+const SEATS = 5;
+const MAX_ZAT = 50_000_000n; // 0.5 ZEC: the most one request may ask for
+const OFFER_SECS = 300n;
+const BILL = [
+  ["Kitchen", 1, 12_000_000n],
+  ["Waiter tip", 2, 2_000_000n],
+  ["Street band", 3, 1_000_000n],
+];
+
+const $ = (id) => document.getElementById(id);
+const seats = Array.from({ length: SEATS }, (_, i) => ({ n: i + 1, session: null }));
+const tags = new Map(); // mailbox id (hex) → what the message was
+const settle = []; // ids stored while settling, in order
+
+await initApp();
+await initWallet();
+const mailbox = watch(new Mailbox(route()));
+render();
+openSeats();
+$("billBtn").onclick = bringBill;
+$("buildLink").href = `play.html${routeQuery()}`;
+
+/** The mailbox, logging each frame stored (PUT) or collected (GET) on the server panel. */
+function watch(mb) {
+  const log = (op, id) => {
+    const box = $("log");
+    if (box.firstElementChild?.classList.contains("muted")) box.replaceChildren();
+    const row = document.createElement("div");
+    row.className = "msg";
+    row.innerHTML = `<span></span><span class="muted">4096 B</span>`;
+    row.firstChild.textContent = `${op} ${shortId(id)}`;
+    box.prepend(row);
+    while (box.children.length > 14) box.lastChild.remove();
+  };
+  return {
+    route: mb.route,
+    put: async (id, frame) => { await mb.put(id, frame); log("PUT", id); },
+    get: async (id) => { const f = await mb.get(id); if (f) log("GET", id); return f; },
+    delete: (id) => mb.delete(id),
+  };
+}
+
+/** Offers the next free seat until every seat is taken; an offer that expires is replaced. */
+async function openSeats() {
+  while (seats.some((s) => !s.session)) {
+    const r = mailbox.route;
+    const pairing = new AppPairing(r.relay, r.ohttpRelay, r.keysHash, "The table", MAX_ZAT, now(), OFFER_SECS);
+    const m0 = pairing.msg0();
+    await retry(() => mailbox.put(m0.id, m0.frame));
+    showOffer(pairing.offerText());
+    const id = pairing.msg1Id();
+    const frame = await waitFor(mailbox, id, pairing.expiry());
+    if (!frame) { pairing.free(); continue; }
+    let paired;
+    try {
+      paired = pairing.onMsg1(id, frame, now());
+    } catch (e) {
+      console.warn("message 1 refused:", e.message);
+      pairing.free();
+      continue;
+    }
+    const seat = seats.find((s) => !s.session);
+    seat.session = pairing.takeSession();
+    seat.name = paired.walletName;
+    seat.code = paired.confirmationCode;
+    pairing.free();
+    await retry(() => mailbox.put(paired.msg2.id, paired.msg2.frame));
+    await retry(() => mailbox.delete(id));
+    render();
+  }
+  $("qr").replaceChildren();
+  $("qr").removeAttribute("href");
+  $("centreTitle").textContent = "Every seat is taken";
+  $("centreNote").textContent = "";
+}
+
+function showOffer(offerText) {
+  const dir = location.pathname.replace(/[^/]*$/, "");
+  const link = `${location.origin}${dir}wallet.html${routeQuery()}#${offerText}`;
+  $("qr").innerHTML = qrSvg(link, "#1C1C1C", "#FFFFFF");
+  $("qr").href = link;
+}
+
+function render() {
+  const taken = seats.filter((s) => s.session).length;
+  $("seated").textContent = `· ${taken} of ${SEATS} seated`;
+  $("billBtn").disabled = taken === 0 || seats.some((s) => s.requestId);
+  const card = (s) => {
+    const el = document.createElement("div");
+    if (!s.session) {
+      el.className = "seat empty";
+      el.textContent = `Seat ${s.n}`;
+      return el;
+    }
+    el.className = "seat";
+    el.innerHTML = `<div class="row"><span class="name"></span><span class="mono muted" style="font-size:13px"></span></div><div class="soft" style="font-size:14px"></div>`;
+    el.querySelector(".name").textContent = s.name;
+    el.querySelector(".mono").textContent = s.code;
+    el.querySelector(".soft").textContent = s.state ?? "Seated · compare the code on your phone";
+    return el;
+  };
+  $("left").replaceChildren(...seats.filter((_, i) => i % 2 === 0).map(card));
+  $("right").replaceChildren(...seats.filter((_, i) => i % 2 === 1).map(card));
+}
+
+/** One request per seated guest, then each answer. */
+async function bringBill() {
+  const seated = seats.filter((s) => s.session);
+  for (const s of seated) {
+    const payees = BILL.map(([label, tag, zat]) => new Payee(demoAddress(tag), zat, label));
+    const sent = s.session.requestPayment(payees);
+    s.requestId = sent.id;
+    s.state = `Asked to pay 0.15 ZEC · request code ${s.session.requestCode(sent.id)}`;
+    tag(sent.outgoing.id, `${s.name} → pay request`, "Kitchen, tip, band · 0.15 ZEC");
+    await retry(() => mailbox.put(sent.outgoing.id, sent.outgoing.frame));
+  }
+  render();
+  await Promise.all(seated.map(awaitResult));
+  startGame(seated);
+}
+
+/** A guest who never answers (they dropped the connection when the codes differed) does not hold up the table. */
+const ANSWER_SECS = 180n;
+
+async function awaitResult(s) {
+  const end = now() + ANSWER_SECS;
+  while (now() < end) {
+    for (const id of s.session.pollIds(4n)) {
+      const frame = await retry(() => mailbox.get(id));
+      if (!frame) continue;
+      const ev = s.session.receive(id, frame);
+      await retry(() => mailbox.delete(id));
+      if (ev.reply) await retry(() => mailbox.put(ev.reply.id, ev.reply.frame));
+      if (ev.kind === "paymentResult" && same(ev.requestId, s.requestId)) {
+        const approved = ev.status === "notBuilt";
+        s.state = approved ? "Approved · demo wallet, nothing sent" : `Answered ${ev.status}`;
+        tag(id, `${s.name} ← result`, approved ? "approved" : ev.status);
+        render();
+        return;
+      }
+    }
+    await sleep(1000);
+  }
+  s.state = "No answer from this wallet";
+  render();
+}
+
+function tag(id, what, detail) {
+  tags.set(hex(id), { what, detail });
+  settle.push(id);
+}
+
+/** "Which message is <guest>'s payment?": the settle's messages, shuffled; a tap reveals them all. */
+function startGame(seated) {
+  const target = seated[Math.floor(Math.random() * seated.length)];
+  const targetId = settle.find((id) => tags.get(hex(id)).what === `${target.name} → pay request`);
+  const ids = [...settle].sort(() => Math.random() - 0.5);
+  $("gameTitle").textContent = `You run the server. Which message is ${target.name}’s payment?`;
+  $("gameNote").textContent = `The mailbox stored ${ids.length} messages while the table settled: ${seated.length} requests to pay, ${ids.length - seated.length} answers. Tap your guess.`;
+  const grid = $("grid");
+  grid.replaceChildren(...ids.map((id) => {
+    const b = document.createElement("button");
+    b.className = "blob";
+    b.innerHTML = `<span></span><small>4096 B</small>`;
+    b.firstChild.textContent = shortId(id);
+    b.onclick = () => reveal(ids, id, targetId, target.name);
+    return b;
+  }));
+  $("game").hidden = false;
+}
+
+function reveal(ids, guess, targetId, name) {
+  const right = same(guess, targetId);
+  $("gameKicker").textContent = "THE REVEAL";
+  $("gameTitle").textContent = right
+    ? `You found it: ${shortId(guess)}. A lucky guess — 1 in ${ids.length}.`
+    : `You guessed ${shortId(guess)}. That was ${tags.get(hex(guess)).what.replace(/ [→←].*/, "")}’s ${tags.get(hex(guess)).what.includes("←") ? "answer" : "request"}.`;
+  $("gameNote").textContent = `${name}’s payment was ${shortId(targetId)}: one message carrying all three payees. A server can only guess: every message is the same size and opens only with keys the two ends agreed through X25519 + ML-KEM-768.`;
+  $("gameFoot").textContent = `Server saw: ${ids.length} random ids, ${ids.length} × 4096 bytes. Server never saw: names, amounts, addresses, who paid whom.`;
+  $("grid").replaceChildren(...ids.map((id) => {
+    const t = tags.get(hex(id));
+    const d = document.createElement("div");
+    d.className = "blob" + (same(id, targetId) ? " hit" : same(id, guess) ? " guess" : "");
+    d.innerHTML = `<span></span><b></b><small></small>`;
+    d.children[0].textContent = shortId(id);
+    d.children[1].textContent = t.what;
+    d.children[2].textContent = same(id, guess) ? `your guess · ${t.detail}` : t.detail;
+    return d;
+  }));
+}

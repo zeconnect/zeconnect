@@ -1,0 +1,31 @@
+/* Splitz's look: Young Serif titles, Geist text, grey grounds, pill buttons. */
+@font-face { font-family: "Young Serif"; src: url("fonts/YoungSerif-Regular.ttf"); font-weight: 400; }
+@font-face { font-family: "Geist"; src: url("fonts/Geist-Regular.ttf"); font-weight: 400; }
+@font-face { font-family: "Geist"; src: url("fonts/Geist-Medium.ttf"); font-weight: 500; }
+
+:root {
+  --window: #1C1C1C; --ground: #282C2C; --line: #3A3F3F; --line-strong: #4D5252;
+  --text: #C2C3C3; --text-2: #A3A4A4; --muted: #929393; --bright: #F7F7F7; --on-bright: #1B1F1F;
+  --serif: "Young Serif", serif; --sans: "Geist", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+.light {
+  --window: #F7F7F7; --ground: #FFFFFF; --line: #E1E1E1; --line-strong: #D4D4D4;
+  --text: #4D5252; --text-2: #626767; --muted: #707171; --bright: #2E3232; --on-bright: #EBEBEB;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--window); color: var(--text); font: 400 16px/1.45 var(--sans); }
+h1, h2, .serif { font-family: var(--serif); font-weight: 400; color: var(--bright); margin: 0; }
+h1 { font-size: 28px; } h2 { font-size: 22px; }
+.light h1, .light h2 { color: var(--text); }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); } .soft { color: var(--text-2); }
+.card { background: var(--ground); border-radius: 24px; padding: 20px 24px; }
+.pill { display: inline-block; font-size: 13px; color: var(--text-2); background: var(--ground); border-radius: 999px; padding: 6px 14px; }
+button { font: 500 16px var(--sans); height: 50px; padding: 0 24px; border-radius: 999px; border: none; cursor: pointer; }
+button.primary { background: var(--bright); color: var(--on-bright); }
+button.secondary { background: var(--line); color: var(--bright); }
+.light button.secondary { background: #FFFFFF; color: #141818; border: 1px solid var(--line-strong); }
+button:disabled { opacity: .4; cursor: default; }
+input { font: 400 16px var(--sans); height: 50px; border-radius: 16px; border: none; background: var(--ground); color: var(--text); padding: 0 16px; width: 100%; }
+[hidden] { display: none !important; }
