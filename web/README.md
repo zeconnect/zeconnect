@@ -226,8 +226,15 @@ On an iPhone the page opens the wallet with the wallet's pairing link,
 approves in the wallet, then returns to the browser by the back link iOS
 shows in the status bar. A web page has no app link the system delivers
 to it alone, so it cannot take the pairing of CONNECT §2.2 and always
-shows the code. Opening the wallet from an Android browser is untested;
-the page can show the offer as a QR code instead.
+shows the code.
+
+On Android the same link opens the wallet only when Android has verified
+the wallet's link host (its `assetlinks.json` names the installed app's
+signing key); otherwise the browser loads the host's web page. Chrome
+pauses the page while the wallet is in front and its mailbox calls fail,
+so the wallet waits for message 2: the person returns to the browser, the
+page finishes the pairing, and the wallet then shows the code to compare.
+A page can show the offer as a QR code instead.
 
 While the wallet is in front, the browser may pause the page: a mailbox
 call then gets no answer and is made again (Usage). A session restored
