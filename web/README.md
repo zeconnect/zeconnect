@@ -236,6 +236,13 @@ so the wallet waits for message 2: the person returns to the browser, the
 page finishes the pairing, and the wallet then shows the code to compare.
 A page can show the offer as a QR code instead.
 
+A pairing in progress lives only in the page's memory: `AppPairing` has no
+saved form. If Android stops the browser while the wallet is in front, the
+page loads afresh when the person returns, with a new offer, and the wallet
+waits for a message 2 that never comes. The person pairs again from the new
+offer. A paired session survives it when the page saved `Session.toBytes()`,
+as `pair` above does through `page.save`.
+
 While the wallet is in front, the browser may pause the page: a mailbox
 call then gets no answer and is made again (Usage). A session restored
 with `Session.fromBytes` carries on after the page is reloaded. A pairing
