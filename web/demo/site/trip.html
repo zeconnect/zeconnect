@@ -20,17 +20,30 @@
   .txid { font: 12px var(--mono); overflow-wrap: anywhere; color: var(--muted); margin-top: 6px; }
   .ask { display: flex; gap: 10px; }
   .ask input { background: #FFFFFF; border: 1px solid var(--line); }
+  .setup { display: flex; flex-direction: column; gap: 12px; }
+  .setup.connected { background: #EEF3EE; }
 </style>
 </head>
 <body>
 <main>
   <div class="top"><h1>Travel assistant</h1><span class="pill" id="net"></span></div>
+  <div class="card setup" id="setup">
+    <div class="soft" style="font-size:13px;letter-spacing:1px">SETUP · ONCE</div>
+    <h2 id="setupTitle" style="font-size:24px">Connect your Zcash wallet</h2>
+    <div class="soft" id="setupNote">The assistant will ask your wallet to pay for what it books. You approve each payment on your phone.</div>
+    <button class="primary" id="connectBtn" style="align-self:flex-start">Connect wallet</button>
+    <div id="scan" hidden>
+      <div class="soft" style="font-size:14px">Scan with your wallet:</div>
+      <a class="qr" id="qr" aria-label="Open your wallet"></a>
+      <div id="codeRow" hidden><div class="soft" style="font-size:14px">Your phone should show this same code:</div><div class="code" id="code"></div></div>
+    </div>
+  </div>
   <div class="chat" id="chat"></div>
   <form class="ask" id="ask">
-    <input id="askInput" value="Book me a hotel in Lisbon for Friday" aria-label="Ask the assistant">
-    <button class="primary" id="askBtn">Send</button>
+    <input id="askInput" placeholder="Connect your wallet first" aria-label="Ask the assistant" disabled>
+    <button class="primary" id="askBtn" disabled>Send</button>
   </form>
-  <div class="muted" style="font-size:13px">A scripted assistant: it always finds the same room. The payment is real only with a real wallet.</div>
+  <div class="muted" style="font-size:13px">A scripted assistant: it always finds the same room and taxi. The payment is real only with a real wallet.</div>
 </main>
 <script type="module" src="trip.js"></script>
 </body>
