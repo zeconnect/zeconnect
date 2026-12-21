@@ -16,6 +16,15 @@
   .center { text-align: center; }
   .grow { flex: 1; }
   .buttons { display: flex; flex-direction: column; gap: 12px; }
+  .choice { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .choice:last-child { border-bottom: none; }
+  .choice input { width: 22px; height: 22px; flex: none; margin-top: 2px; }
+  .choice b { font-weight: 500; color: var(--bright); display: block; }
+  .choice select { margin-top: 8px; font: 400 15px var(--sans); height: 40px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--ground); color: var(--text); padding: 0 8px; }
+  .grant { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .grant:last-child { border-bottom: none; }
+  .grant button { height: 36px; font-size: 14px; padding: 0 14px; }
+  .activity { font-size: 14px; display: flex; flex-direction: column; gap: 6px; }
 </style>
 </head>
 <body>
@@ -23,7 +32,7 @@
   <div class="top"><span style="font-weight:500;font-size:18px">Demo wallet</span><span class="pill">no real money</span></div>
 
   <section class="screen" id="name">
-    <h1>Join the table</h1>
+    <h1 id="nameTitle">Connect your wallet</h1>
     <div class="soft center">A pretend wallet in this browser tab. No money involved.</div>
     <label for="nameInput" class="soft" style="font-size:14px">Your name</label>
     <input id="nameInput" enterkeyhint="go" maxlength="24" autocomplete="given-name">
@@ -34,12 +43,43 @@
   <section class="screen" id="wait" hidden>
     <h1 id="waitTitle">Connecting…</h1>
     <div class="soft center" id="waitNote"></div>
+    <div class="card" id="shared" hidden>
+      <div style="font-weight:500;color:var(--bright)">What you share with <span id="sharedWith"></span></div>
+      <div id="grants"></div>
+    </div>
+    <div class="card activity" id="activity" hidden></div>
+    <div class="grow"></div>
+    <div class="buttons"><button class="secondary" id="disconnectBtn" hidden>Disconnect</button></div>
+  </section>
+
+  <section class="screen" id="access" hidden>
+    <h1 id="accessTitle"></h1>
+    <div class="soft center" style="font-size:14px">Tick only what you want to share. You can stop sharing any of it later.</div>
+    <div class="card" id="choices" style="padding:4px 24px"></div>
+    <div class="grow"></div>
+    <div class="buttons">
+      <button class="primary" id="allowBtn">Share what I ticked</button>
+      <button class="secondary" id="denyBtn">Share nothing</button>
+    </div>
+  </section>
+
+  <section class="screen" id="signin" hidden>
+    <h1>Sign in?</h1>
+    <div class="card center"><div class="mono" style="font-size:18px;color:var(--bright)" id="signinOrigin"></div></div>
+    <div class="soft center" style="font-size:14px">This site gets a sign-in key made for it alone. Every other site sees a different key, so they can't tell it's you.</div>
+    <div class="grow"></div>
+    <div class="buttons">
+      <button class="primary" id="signinBtn">Sign in</button>
+      <button class="secondary" id="signinNoBtn">Not now</button>
+    </div>
+    <div class="muted center" style="font-size:12px">Signed with ML-DSA-65, a post-quantum signature</div>
   </section>
 
   <section class="screen" id="confirm" hidden>
-    <h1>Does your seat show this code?</h1>
+    <h1 id="confirmTitle">Does the big screen show this code?</h1>
     <div class="card center"><div class="code" id="code"></div></div>
     <div class="soft center" style="font-size:14px">Look for your name on <span id="appName"></span>. The same code there means nobody is in between.</div>
+    <div class="card center" id="viewOnlyNote" hidden style="font-size:14px">This place can't ask you to pay. It can only ask to see things, and you choose what.</div>
     <div class="grow"></div>
     <div class="buttons">
       <button class="primary" id="matchBtn">Yes, same code</button>
@@ -52,6 +92,7 @@
     <h1>Your share of the bill</h1>
     <div class="soft center" style="font-size:14px" id="askNote"></div>
     <div class="card" id="payees" style="padding:8px 24px"></div>
+    <div class="soft center" style="font-size:14px">Request code <span class="mono" style="color:var(--bright)" id="requestCode"></span>: the same code is on the big screen.</div>
     <div class="grow"></div>
     <div class="buttons">
       <button class="primary" id="approveBtn">Approve</button>

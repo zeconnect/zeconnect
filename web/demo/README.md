@@ -1,6 +1,6 @@
 # zeconnect web demo
 
-A static site with three pages over `@zeconnect/web` and the deployed mailbox
+A static site with four pages over `@zeconnect/web` and the deployed mailbox
 route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
 
 - `index.html`, **the table.** The app side. Up to four guests scan the QR code
@@ -11,10 +11,24 @@ route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
   the messages the mailbox stored, the one that carried a given guest's
   payment.
 - `wallet.html`, **a demo wallet.** It runs in the guest's browser tab
-  (`wallet/`, wasm) and holds no keys or funds. It pairs, shows each
-  request, and answers an approval with `notBuilt` and the reason "approved
-  in a demo wallet, which holds no funds". Every payee is a
-  synthetic testnet Sapling address (`demoAddress`).
+  (`wallet/`, wasm) and holds no spending key and no funds. It pairs, shows
+  each request, and answers an approval with `notBuilt` and the reason
+  "approved in a demo wallet, which holds no funds". Every payee is a
+  synthetic testnet Sapling address (`demoAddress`). For the access modules
+  it gives each session a random Orchard-only testnet address with no key
+  behind it, signs in with keys derived from a random seed kept in the
+  browser's local storage, and answers history and "can you pay" from a
+  fixed pretend account of 1.29 ZEC.
+- `places.html`, **one wallet, three places.** Three apps on one screen,
+  each paired with the same phone through its own QR code, each asking for
+  different access modules (`docs/ACCESS.md`). The box office asks whether
+  the wallet can pay an amount (four amounts a day, then no answer) and for
+  an address, and asks for a ticket payment with its request code and a
+  later status query. The club and the explorer pair view only and cannot
+  ask for a payment; they ask for a sign-in (ML-DSA-65, a key per origin),
+  an address and history. The phone ticks what each one gets, nothing
+  ticked first, and can stop sharing any of it or disconnect. A table
+  compares the addresses and sign-in keys the places received.
 - `play.html`, **the playground.** An editor that runs the README's Usage
   block (`pkg/usage.js`) against a demo wallet in the same page.
 
