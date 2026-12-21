@@ -62,7 +62,7 @@ async function connect(name) {
   const code = pairing.onMsg2(m2, now());
   await retry(() => mailbox.delete(pairing.msg2Id()));
   const app = pairing.appName();
-  $("appName").textContent = app.toLowerCase();
+  $("appName").textContent = `${app.toLowerCase()}'s screen`;
   $("code").textContent = code;
   show("confirm");
   const matched = await new Promise((done) => {
@@ -75,7 +75,7 @@ async function connect(name) {
   }
   const session = pairing.takeSession();
   pairing.free();
-  wait(`Seated at ${app.toLowerCase()}`, "Waiting for the bill");
+  wait(`Seated at ${app.toLowerCase()}`, "Waiting for the bill. Keep this tab open.");
   await serve(session, mailbox, app);
 }
 
@@ -90,22 +90,21 @@ async function serve(session, mailbox, app) {
       if (ev.reply) await retry(() => mailbox.put(ev.reply.id, ev.reply.frame));
       if (ev.kind === "revoked") return wait("Disconnected", `${capital(app.toLowerCase())} ended the connection.`);
       if (ev.kind !== "paymentRequest") continue;
-      const approved = await ask(session, ev, app);
+      const approved = await ask(ev);
       const out = session.sendResult(ev.requestId, approved);
       await retry(() => mailbox.put(out.id, out.frame));
       wait(approved ? "Approved" : "Declined",
         approved
-          ? "The table has your answer. A real wallet would now send one shielded transaction to all three."
-          : "The table has your answer.");
+          ? "A real wallet would now pay all three in one private transaction. Look at the big screen."
+          : "Look at the big screen.");
     }
     await sleep(1000);
   }
 }
 
-function ask(session, ev, app) {
+function ask(ev) {
   const total = ev.payments.reduce((t, p) => t + p.amountZat, 0n);
-  $("askApp").textContent = capital(app.toLowerCase());
-  $("askNote").textContent = `${ev.payments.length} ${ev.payments.length === 1 ? "person" : "people"}, one shielded transaction`;
+  $("askNote").textContent = `${ev.payments.length} ${ev.payments.length === 1 ? "payee" : "payees"}, paid together in one private transaction`;
   const rows = ev.payments.map((p) => {
     const row = document.createElement("div");
     row.className = "row";
@@ -121,7 +120,6 @@ function ask(session, ev, app) {
   sum.innerHTML = `<span>Total</span><span></span>`;
   sum.lastElementChild.textContent = `${zec(total)} ZEC`;
   $("payees").replaceChildren(...rows, sum);
-  $("reqCode").textContent = session.requestCode(ev.requestId);
   show("approve");
   return new Promise((done) => {
     $("approveBtn").onclick = () => done(true);

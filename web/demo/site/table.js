@@ -6,7 +6,7 @@ import { Mailbox } from "./pkg/web/mailbox.js";
 import initWallet, { demoAddress, qrSvg } from "./pkg/wallet/zeconnect_demo_wallet.js";
 import { route, routeQuery, seconds, now, sleep, retry, waitFor, hex, shortId, same } from "./common.js";
 
-const SEATS = 5;
+const SEATS = 4;
 const MAX_ZAT = 50_000_000n; // 0.5 ZEC: the most one request may ask for
 const OFFER_SECS = seconds("offerSecs", 300n); // how long one seat's QR code stays valid
 const BILL = [
@@ -24,6 +24,7 @@ await initApp();
 await initWallet();
 const mailbox = watch(new Mailbox(route()));
 render();
+step(1);
 openSeats();
 $("billBtn").onclick = bringBill;
 $("againBtn").onclick = () => location.reload();
@@ -36,8 +37,9 @@ function watch(mb) {
     if (box.firstElementChild?.classList.contains("muted")) box.replaceChildren();
     const row = document.createElement("div");
     row.className = "msg";
-    row.innerHTML = `<span></span><span class="muted">4096 B</span>`;
-    row.firstChild.textContent = `${op} ${shortId(id)}`;
+    row.innerHTML = `<span></span><span class="muted"></span>`;
+    row.firstChild.textContent = shortId(id);
+    row.lastChild.textContent = `${op === "PUT" ? "stored" : "picked up"} · 4096 bytes`;
     box.prepend(row);
     while (box.children.length > 14) box.lastChild.remove();
   };
@@ -79,8 +81,9 @@ async function openSeats() {
   }
   $("qr").replaceChildren();
   $("qr").removeAttribute("href");
+  $("qr").hidden = true;
   $("centreTitle").textContent = "Every seat is taken";
-  $("centreNote").textContent = "";
+  $("centreNote").textContent = "Send the bill when everyone has checked their code";
 }
 
 function showOffer(offerText) {
@@ -90,9 +93,16 @@ function showOffer(offerText) {
   $("qr").href = link;
 }
 
+/** Highlights step n of the four at the top; earlier steps read as done. */
+function step(n) {
+  for (let i = 1; i <= 4; i++) {
+    $(`step${i}`).className = i < n ? "done" : i === n ? "now" : "";
+  }
+}
+
 function render() {
   const taken = seats.filter((s) => s.session).length;
-  $("seated").textContent = `· ${taken} of ${SEATS} seated`;
+  if (taken > 0 && !seats.some((s) => s.requestId)) step(2);
   $("billBtn").disabled = taken === 0 || seats.some((s) => s.requestId);
   const card = (s) => {
     const el = document.createElement("div");
@@ -102,14 +112,13 @@ function render() {
       return el;
     }
     el.className = "seat";
-    el.innerHTML = `<div class="row"><span class="name"></span><span class="mono muted" style="font-size:13px"></span></div><div class="soft" style="font-size:14px"></div>`;
+    el.innerHTML = `<div class="row"><span class="name"></span><span class="code"></span></div><div class="soft" style="font-size:14px"></div>`;
     el.querySelector(".name").textContent = s.name;
-    el.querySelector(".mono").textContent = s.code;
-    el.querySelector(".soft").textContent = s.state ?? "Seated · compare the code on your phone";
+    el.querySelector(".code").textContent = s.code;
+    el.querySelector(".soft").textContent = s.state ?? "Joined · your phone should show this code";
     return el;
   };
-  $("left").replaceChildren(...seats.filter((_, i) => i % 2 === 0).map(card));
-  $("right").replaceChildren(...seats.filter((_, i) => i % 2 === 1).map(card));
+  $("seats").replaceChildren(...seats.map(card));
 }
 
 /** One request per seated guest, then each answer. */
@@ -119,12 +128,14 @@ async function bringBill() {
     const payees = BILL.map(([label, tag, zat]) => new Payee(demoAddress(tag), zat, label));
     const sent = s.session.requestPayment(payees);
     s.requestId = sent.id;
-    s.state = `Asked to pay 0.15 ZEC · request code ${s.session.requestCode(sent.id)}`;
+    s.state = "Bill sent · waiting for their phone";
     tag(sent.outgoing.id, `${s.name} → pay request`, "Kitchen, tip, band · 0.15 ZEC");
     await retry(() => mailbox.put(sent.outgoing.id, sent.outgoing.frame));
   }
+  step(3);
   render();
   await Promise.all(seated.map(awaitResult));
+  step(4);
   startGame(seated);
 }
 
@@ -142,7 +153,7 @@ async function awaitResult(s) {
       if (ev.reply) await retry(() => mailbox.put(ev.reply.id, ev.reply.frame));
       if (ev.kind === "paymentResult" && same(ev.requestId, s.requestId)) {
         const approved = ev.status === "notBuilt";
-        s.state = approved ? "Approved · demo wallet, nothing sent" : `Answered ${ev.status}`;
+        s.state = approved ? "Approved · demo wallet, nothing sent" : ev.status === "declined" ? "Declined" : `Answered ${ev.status}`;
         tag(id, `${s.name} ← result`, approved ? "approved" : ev.status);
         render();
         return;
@@ -150,7 +161,7 @@ async function awaitResult(s) {
     }
     await sleep(1000);
   }
-  s.state = "No answer from this wallet";
+  s.state = "No answer from this phone";
   render();
 }
 
@@ -164,8 +175,8 @@ function startGame(seated) {
   const target = seated[Math.floor(Math.random() * seated.length)];
   const targetId = settle.find((id) => tags.get(hex(id)).what === `${target.name} → pay request`);
   const ids = [...settle].sort(() => Math.random() - 0.5);
-  $("gameTitle").textContent = `You run the server. Which message is ${target.name}’s payment?`;
-  $("gameNote").textContent = `The mailbox stored ${ids.length} messages while the table settled: ${seated.length} requests to pay, ${ids.length - seated.length} answers. Tap your guess.`;
+  $("gameTitle").textContent = `You are the server. Which message is ${target.name}’s payment?`;
+  $("gameNote").textContent = `These are the ${ids.length} messages the server held while the bill was paid: ${seated.length} bills, ${ids.length - seated.length} answers. Tap one.`;
   const grid = $("grid");
   grid.replaceChildren(...ids.map((id) => {
     const b = document.createElement("button");

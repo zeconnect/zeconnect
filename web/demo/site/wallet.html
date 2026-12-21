@@ -20,12 +20,12 @@
 </head>
 <body>
 <main>
-  <div class="top"><span style="font-weight:500;font-size:18px">Demo wallet</span><span class="pill">no real funds</span></div>
+  <div class="top"><span style="font-weight:500;font-size:18px">Demo wallet</span><span class="pill">no real money</span></div>
 
   <section class="screen" id="name">
-    <h1>Take a seat</h1>
-    <div class="soft center">This demo wallet lives in this browser tab. It holds no keys and no money.</div>
-    <label for="nameInput" class="soft" style="font-size:14px">Your name, shown at the table</label>
+    <h1>Join the table</h1>
+    <div class="soft center">A pretend wallet in this browser tab. No money involved.</div>
+    <label for="nameInput" class="soft" style="font-size:14px">Your name</label>
     <input id="nameInput" enterkeyhint="go" maxlength="24" autocomplete="given-name">
     <div class="grow"></div>
     <div class="buttons"><button class="primary" id="nameBtn">Connect</button></div>
@@ -37,32 +37,27 @@
   </section>
 
   <section class="screen" id="confirm" hidden>
-    <h1>Connect to <span id="appName"></span></h1>
-    <div class="card center" style="display:flex;flex-direction:column;gap:12px">
-      <div class="soft" style="font-size:14px">Check that your seat on the big screen shows this code</div>
-      <div class="code" id="code"></div>
-    </div>
-    <div class="card"><div class="row" style="border:none;padding:0"><span>Spending limit</span><span>0.5 ZEC</span></div></div>
-    <div class="soft center" style="font-size:14px">The table can ask. Only you can approve.</div>
+    <h1>Does your seat show this code?</h1>
+    <div class="card center"><div class="code" id="code"></div></div>
+    <div class="soft center" style="font-size:14px">Look for your name on <span id="appName"></span>. The same code there means nobody is in between.</div>
     <div class="grow"></div>
     <div class="buttons">
-      <button class="primary" id="matchBtn">The codes match</button>
-      <button class="secondary" id="differBtn">They differ</button>
+      <button class="primary" id="matchBtn">Yes, same code</button>
+      <button class="secondary" id="differBtn">No, it's different</button>
     </div>
     <div class="muted center" style="font-size:12px">Secured with X25519 + ML-KEM-768</div>
   </section>
 
   <section class="screen" id="approve" hidden>
-    <h1><span id="askApp"></span> asks you to pay</h1>
+    <h1>Your share of the bill</h1>
     <div class="soft center" style="font-size:14px" id="askNote"></div>
     <div class="card" id="payees" style="padding:8px 24px"></div>
-    <div class="soft center" style="font-size:14px">Request code <span class="mono" id="reqCode"></span>, also on the table</div>
     <div class="grow"></div>
     <div class="buttons">
-      <button class="primary" id="approveBtn">Approve and pay</button>
+      <button class="primary" id="approveBtn">Approve</button>
       <button class="secondary" id="declineBtn">Decline</button>
     </div>
-    <div class="muted center" style="font-size:12px">Demo: no transaction is built or sent</div>
+    <div class="muted center" style="font-size:12px">Pretend wallet: nothing is really paid</div>
   </section>
 </main>
 <script type="module" src="wallet.js"></script>

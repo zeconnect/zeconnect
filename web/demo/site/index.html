@@ -9,56 +9,67 @@
   main { display: flex; min-height: 100vh; }
   .stage { flex: 1; padding: 40px 48px; display: flex; flex-direction: column; gap: 24px; min-width: 0; }
   .top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
-  .table { flex: 1; display: grid; grid-template-columns: 1fr minmax(260px, 340px) 1fr; gap: 24px; align-items: center; }
-  .seats { display: flex; flex-direction: column; gap: 16px; }
+  .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .steps li { display: flex; gap: 10px; align-items: center; font-size: 14px; color: var(--muted); }
+  .steps li b { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); display: flex; align-items: center; justify-content: center; font-weight: 500; }
+  .steps li.now { color: var(--bright); } .steps li.now b { background: var(--bright); color: var(--on-bright); border-color: var(--bright); }
+  .steps li.done b { background: var(--line); border-color: var(--line); color: var(--bright); }
+  .table { flex: 1; display: grid; grid-template-columns: minmax(260px, 320px) 1fr; gap: 32px; align-items: center; }
+  .seats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .seat { background: var(--ground); border-radius: 24px; padding: 16px 20px; min-height: 92px; display: flex; flex-direction: column; gap: 4px; }
   .seat.empty { background: transparent; border: 1px dashed var(--line-strong); color: var(--muted); justify-content: center; }
   .seat .row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
   .seat .name { font-family: var(--serif); font-size: 22px; color: var(--bright); }
-  .centre { background: var(--ground); border-radius: 50%; aspect-ratio: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 32px; text-align: center; }
+  .seat .code { font: 400 22px var(--mono); letter-spacing: 3px; color: var(--bright); }
+  .join { background: var(--ground); border-radius: 32px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 32px; text-align: center; }
   .qr { width: 200px; height: 200px; background: #fff; border-radius: 24px; padding: 10px; }
   .qr svg { width: 100%; height: 100%; }
   .bill { display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap; }
   aside { width: 380px; background: var(--ground); padding: 40px 28px; display: flex; flex-direction: column; gap: 12px; }
   .log { display: flex; flex-direction: column; gap: 8px; overflow: hidden; flex: 1; }
-  .msg { display: flex; justify-content: space-between; font: 13px var(--mono); background: var(--window); border-radius: 16px; padding: 8px 16px; }
+  .msg { display: flex; justify-content: space-between; gap: 8px; font: 13px var(--mono); background: var(--window); border-radius: 16px; padding: 8px 16px; }
   .game { position: fixed; inset: 0; background: var(--window); padding: 48px 64px; display: flex; flex-direction: column; gap: 20px; overflow: auto; }
-  .grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
   .blob { height: auto; min-height: 96px; border-radius: 16px; background: var(--ground); border: 1px solid var(--line); color: var(--text); font: 13px var(--mono); padding: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; }
   .blob.hit { border-color: var(--bright); } .blob.guess { border-color: var(--muted); border-style: dashed; }
   .blob b { font: 500 15px var(--sans); color: var(--bright); } .blob small { font: 12px var(--sans); color: var(--text-2); }
-  @media (max-width: 1000px) { main { flex-direction: column; } aside { width: auto; } .table { grid-template-columns: 1fr; } .centre { order: -1; } .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1000px) { main { flex-direction: column; } aside { width: auto; } .table { grid-template-columns: 1fr; } .steps { grid-template-columns: 1fr 1fr; } .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>
 </head>
 <body>
 <main>
   <section class="stage">
     <div class="top">
-      <h1>The table <span class="soft" id="seated" style="font: 18px var(--sans)"></span></h1>
-      <span class="pill">Demo wallets · no real funds · nothing reaches the chain</span>
+      <h1>the table</h1>
+      <span class="pill">Demo wallets · no real money · nothing goes on chain</span>
     </div>
+    <ol class="steps" id="steps">
+      <li id="step1"><b>1</b>Scan the code with your phone</li>
+      <li id="step2"><b>2</b>Check your phone shows the same code as your seat</li>
+      <li id="step3"><b>3</b>Send the bill: each phone approves its share</li>
+      <li id="step4"><b>4</b>Play: can the server find a payment?</li>
+    </ol>
     <div class="table">
-      <div class="seats" id="left"></div>
-      <div class="centre" id="centre">
+      <div class="join" id="centre">
         <a class="qr" id="qr" target="_blank" aria-label="Open the demo wallet for this seat"></a>
-        <h2 id="centreTitle">Scan to take a seat</h2>
+        <h2 id="centreTitle">Scan to join</h2>
         <div class="soft" id="centreNote">Opens a demo wallet in your phone's browser</div>
       </div>
-      <div class="seats" id="right"></div>
+      <div class="seats" id="seats"></div>
     </div>
     <div class="card bill">
       <div>
-        <div style="font-weight:500;color:var(--bright)">Each guest pays three people in one transaction</div>
-        <div class="soft" style="font-size:15px">Per guest: Kitchen 0.12 · Waiter tip 0.02 · Street band 0.01 ZEC</div>
+        <div style="font-weight:500;color:var(--bright)">The bill · 0.15 ZEC each</div>
+        <div class="soft" style="font-size:15px">Kitchen 0.12 · Waiter tip 0.02 · Street band 0.01, paid in one transaction</div>
       </div>
-      <button class="primary" id="billBtn" disabled>Bring the bill</button>
+      <button class="primary" id="billBtn" disabled>Send the bill to every phone</button>
     </div>
   </section>
   <aside>
     <h2>What the server sees</h2>
-    <div class="soft" style="font-size:14px">Every message the mailbox stores for this table: a random id and 4096 encrypted bytes.</div>
-    <div class="log" id="log"><div class="muted mono" style="font-size:14px">waiting for traffic…</div></div>
-    <div class="muted" style="font-size:13px">No names. No amounts. No addresses.</div>
+    <div class="soft" style="font-size:14px">Every message passes through a mailbox server. This is all it gets:</div>
+    <div class="log" id="log"><div class="muted" style="font-size:14px">Nothing yet</div></div>
+    <div class="muted" style="font-size:13px">Same size, sealed, random ids. No names, amounts or addresses.</div>
   </aside>
 </main>
 

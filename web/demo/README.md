@@ -3,17 +3,17 @@
 A static site with three pages over `@zeconnect/web` and the deployed mailbox
 route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
 
-- `index.html`, **the table.** The app side. Up to five guests scan the QR code
+- `index.html`, **the table.** The app side. Up to four guests scan the QR code
   and take a seat, and each one compares the six-digit code shown on their
-  phone with the code on their seat. "Bring the bill" sends every seated
-  guest one request to pay three payees in one transaction. After every guest
+  phone with the code on their seat. "Send the bill to every phone" sends
+  every seated guest one request to pay three payees in one transaction. After every guest
   has answered, the "What the server sees" panel becomes a game: pick, from
   the messages the mailbox stored, the one that carried a given guest's
   payment.
 - `wallet.html`, **a demo wallet.** It runs in the guest's browser tab
-  (`wallet/`, wasm) and holds no keys or funds. It pairs, shows each request
-  and its request code, and answers an approval with `notBuilt` and the
-  reason "approved in a demo wallet, which holds no funds". Every payee is a
+  (`wallet/`, wasm) and holds no keys or funds. It pairs, shows each
+  request, and answers an approval with `notBuilt` and the reason "approved
+  in a demo wallet, which holds no funds". Every payee is a
   synthetic testnet Sapling address (`demoAddress`).
 - `play.html`, **the playground.** An editor that runs the README's Usage
   block (`pkg/usage.js`) against a demo wallet in the same page.

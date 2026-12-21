@@ -6,7 +6,7 @@ dev-relay; MAILBOX_BIN_DIR holds zeconnect-mailbox and zeconnect-ohttp-relay, wh
 then listen on their own loopback ports; "deployed" instead leaves the pages on
 their default route (site built without dev-relay).
 Through chromedriver (CHROMEDRIVER, default chromedriver) it opens the table,
-seats two guests, each in its own tab from the table's seat link, checks
+seats four guests, each in its own tab from the table's seat link, checks
 that each guest's code is the one on their seat, brings the bill, approves
 one request and declines the other, plays the guessing game, then runs the
 playground's example and its two "try breaking it" edits. Exits 0 when every
@@ -28,7 +28,7 @@ TIMEOUT = 480
 OFFER_SECS = 20  # the table's offerSecs: one seat's QR code expires unscanned first
 ANSWER_SECS = 30  # the table's answerSecs: how long it waits for Nik, who never answers
 # Each guest's choice: at the code screen "match" or "differ", then at the bill "approve" or "decline".
-GUESTS = [("Tony", "approve"), ("Josh", "decline"), ("Nik", "differ"), ("Kamal", "approve"), ("Rowan", "approve")]
+GUESTS = [("Tony", "approve"), ("Josh", "decline"), ("Nik", "differ"), ("Kamal", "approve")]
 ANSWERED = [n for n, c in GUESTS if c != "differ"]
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
@@ -301,7 +301,8 @@ def steps(d, site, q, end):
     d.until("the bill button", "return !document.getElementById('billBtn').disabled;", end=end)
     d.shot("3-table-seated")
     d.click("#billBtn")
-    codes = d.until("request codes on the seats", "const t = [...document.querySelectorAll('.seat:not(.empty)')].map(s => s.textContent); return t.every(x => /request code [0-9A-Z]{4}$/.test(x)) ? t : null;", end=end)
+    d.until("the bill sent on every seat", "const t = [...document.querySelectorAll('.seat:not(.empty)')].map(s => s.textContent); return t.length && t.every(x => x.endsWith('Bill sent · waiting for their phone'));", end=end)
+    d.until("step 3 highlighted", "return document.getElementById('step3').className === 'now';", end=end)
     for name in ANSWERED:
         approve = dict(GUESTS)[name] == "approve"
         d.switch(tabs[name])
@@ -312,20 +313,19 @@ def steps(d, site, q, end):
         for want in ("Kitchen", "0.12 ZEC", "Waiter tip", "0.02 ZEC", "Street band", "0.01 ZEC", "Total", "0.15 ZEC"):
             if want not in payees:
                 raise Failed(f"{name}'s approval screen lacks {want!r}: {payees!r}")
-        rc = d.js(text("#reqCode"))
-        if not any(name in c and f"request code {rc}" in c for c in codes):
-            raise Failed(f"{name}'s request code {rc} is not on their seat: {codes}")
         d.click("#approveBtn" if approve else "#declineBtn")
         d.until(f"{name}'s answer sent", f"return document.getElementById('waitTitle').textContent === {json.dumps('Approved' if approve else 'Declined')};", end=end)
-        print(f"e2e: {name} {'approved' if approve else 'declined'}, request code {rc} on both screens")
+        print(f"e2e: {name} {'approved' if approve else 'declined'} the three payees")
 
     d.switch(tabs["again"])
     d.until("the reused link's message", "return document.getElementById('waitTitle').textContent === 'This seat is taken or its code expired';", end=end)
     print("e2e: a seat link opened twice says the seat is taken")
     d.switch(table)
     d.until("the game", visible("#grid"), end=end)
+    if d.js("return document.getElementById('step4').className;") != "now":
+        raise Failed("step 4 is not highlighted at the game")
     states = d.js("return [...document.querySelectorAll('.seat:not(.empty)')].map(s => s.textContent);")
-    want_state = {"approve": "Approved · demo wallet, nothing sent", "decline": "Answered declined", "differ": "No answer from this wallet"}
+    want_state = {"approve": "Approved · demo wallet, nothing sent", "decline": "Declined", "differ": "No answer from this phone"}
     for name, choice in GUESTS:
         if not any(s.startswith(name) and want_state[choice] in s for s in states):
             raise Failed(f"{name}'s seat does not say {want_state[choice]!r}: {states}")
@@ -333,7 +333,7 @@ def steps(d, site, q, end):
     if blobs != len(GUESTS) + len(ANSWERED):
         raise Failed(f"the game shows {blobs} messages, not {len(GUESTS)} requests and {len(ANSWERED)} answers")
     note = d.js(text("#gameNote"))
-    if f"{len(GUESTS) + len(ANSWERED)} messages" not in note or f"{len(GUESTS)} requests to pay, {len(ANSWERED)} answers" not in note:
+    if f"{len(GUESTS) + len(ANSWERED)} messages" not in note or f"{len(GUESTS)} bills, {len(ANSWERED)} answers" not in note:
         raise Failed(f"the game's count reads {note!r}")
     d.shot("5-game")
     d.click("#grid .blob")
