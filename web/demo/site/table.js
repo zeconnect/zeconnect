@@ -31,7 +31,7 @@ await initWallet();
 $("modePill").textContent = REAL ? "Real Zcash · your own wallet pays" : "Demo wallets · no real money · nothing goes on chain";
 $("step4").hidden = REAL;
 $("billTitle").textContent = `The bill · ${zec(SHARE_ZAT)} ZEC each`;
-$("billNote").textContent = `${BILL.map(([label, , zat]) => `${label} ${zec(zat)}`).join(" · ")}, paid in one transaction`;
+$("billNote").textContent = `${BILL.map(([label, , zat]) => `${label} ${zec(zat)}`).join(" · ")}`;
 $("centreNote").textContent = REAL ? "Opens your Zcash wallet" : "Opens a demo wallet in your phone's browser";
 const mailbox = watch(new Mailbox(route()));
 render();
@@ -149,7 +149,7 @@ async function bringBill() {
   if (REAL) {
     const paid = seated.filter((s) => s.state.startsWith("Paid")).length;
     $("centreTitle").textContent = paid === seated.length ? "Everyone paid" : `${paid} of ${seated.length} paid`;
-    $("centreNote").textContent = "Each guest paid pizza, drinks, coffee and tip in one shielded transaction";
+    $("centreNote").textContent = "Each guest paid their share from their own wallet";
     return;
   }
   step(4);

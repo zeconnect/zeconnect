@@ -6,7 +6,7 @@ route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
 - `index.html`, **the table.** The app side. Up to four guests scan the QR code
   and take a seat, and each one compares the six-digit code shown on their
   phone with the code on their seat. "Send the bill to every phone" sends
-  every seated guest one request to pay three payees in one transaction. After every guest
+  every seated guest their share: pizza, drinks, coffee and tip. After every guest
   has answered, the "What the server sees" panel becomes a game: pick, from
   the messages the mailbox stored, the one that carried a given guest's
   payment.

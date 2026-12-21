@@ -147,7 +147,7 @@ async function answer(c, ev) {
       c.answers.set(hex(ev.requestId), approved);
       await send(c, c.session.sendResult(ev.requestId, approved));
       return wait(approved ? "Approved" : "Declined", approved
-        ? "Nothing was really paid. A real wallet would now pay in one private transaction."
+        ? "Nothing was really paid. A real wallet would now pay it."
         : `Nothing was paid. ${capital(c.app)} now says Declined.`);
     }
     case "requestStatusQuery": {
@@ -204,7 +204,6 @@ async function choose(c, asked) {
 
 function ask(c, ev) {
   const total = ev.payments.reduce((t, p) => t + p.amountZat, 0n);
-  $("askNote").textContent = `${ev.payments.length} ${ev.payments.length === 1 ? "payee" : "payees"}, paid together in one private transaction`;
   const rows = ev.payments.map((p) => {
     const row = document.createElement("div");
     row.className = "row";
