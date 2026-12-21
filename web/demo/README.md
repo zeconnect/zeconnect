@@ -30,6 +30,12 @@ route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
   explorer, also view only, lists each of those transactions; it looks
   nothing up, and says that a real one would do so without its server
   learning which.
+- `shop.html`, **a ticket shop.** One product at 0.0001 ZEC and a "Pay with
+  your Zcash wallet" button: the shop pairs (the README's Usage block), asks
+  for one payment, and shows what the wallet answered. `?payTo=` names the
+  payee and `?wallet=` the wallet's pairing link prefix (CONNECT §2.1), so a
+  real wallet can pay a real address; without them it pays a demo testnet
+  address through `wallet.html`, which sends nothing.
 - `play.html`, **the playground.** An editor that runs the README's Usage
   block (`pkg/usage.js`) against a demo wallet in the same page.
 

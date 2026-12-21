@@ -359,6 +359,7 @@ def steps(d, site, q, end):
     play(d, site + "play.html" + q, end, ("kitchen, 12_000_000n", '"t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU", 12_000_000n'), "NotShielded")
     play(d, site + "play.html" + q, end, ("kitchen, 12_000_000n", "kitchen, 60_000_000n"), 'Amount("total above limit")')
     places(d, site, q, end)
+    shop(d, site, q, end)
 
 
 def play(d, url, end, edit, want):
@@ -501,6 +502,46 @@ def places(d, site, q, end):
     d.csp("the places")
     print("e2e: a disconnect reached the big screen")
 
+
+
+def shop(d, site, q, end):
+    """The ticket shop paid from the demo wallet: pay button, QR, the same code on both screens, the wallet's
+    approval of one 0.0001 ZEC payee, the shop's answer; then a decline."""
+    for approve in (True, False):
+        d.go(site + "shop.html" + q)
+        shop_tab = d.handle()
+        d.until("the shop's price", "return document.getElementById('price').textContent === '0.0001 ZEC';", end=end)
+        d.shot("10-shop-start")
+        d.click("#payBtn")
+        link = d.until("the shop's QR link", "return document.getElementById('qr').href || '';", end=end)
+        d.shot("11-shop-scan")
+        phone = d.new_tab()
+        d.go(link)
+        d.until("the phone names the shop", "return document.getElementById('nameTitle').textContent === 'Connect to ticket shop';", end=end)
+        d.type("#nameInput", "Sam")
+        d.click("#nameBtn")
+        d.until("the phone's code", visible("#confirm"), end=end)
+        code = d.js(text("#code"))
+        d.shot("12-phone-code")
+        d.switch(shop_tab)
+        shown = d.until("the shop's code", "return document.getElementById('code').textContent.replace(' ', '');", end=end)
+        if shown != code:
+            raise Failed(f"the shop shows {shown}, the phone {code}")
+        d.shot("13-shop-check")
+        d.switch(phone)
+        d.click("#matchBtn")
+        d.until("the payment on the phone", visible("#approve"), end=end)
+        payees = d.js(text("#payees"))
+        if "Concert ticket" not in payees or "0.0001 ZEC" not in payees:
+            raise Failed(f"the phone's approval screen reads {payees!r}")
+        d.shot("14-phone-approve")
+        d.click("#approveBtn" if approve else "#declineBtn")
+        d.switch(shop_tab)
+        want = "Approved" if approve else "Not paid"
+        d.until(f"the shop says {want}", f"return document.getElementById('doneTitle').textContent === {json.dumps(want)};", end=end)
+        d.shot("15-shop-done" if approve else "15-shop-declined")
+        d.csp("the shop")
+        print(f"e2e: shop: code {code} on both screens, the wallet {'approved' if approve else 'declined'}, the shop says {want}")
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
