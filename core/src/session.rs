@@ -4,7 +4,7 @@
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::access::{
-    AccessGrant, AccessRequest, AddressAnswer, AddressQuery, CanPay, CanPayAnswer, CanPayLedger, CanPayQuery,
+    AccessGrant, AccessRequest, AddressAnswer, AddressQuery,
     HistoryAnswer, HistoryQuery, MAX_OPEN_ACCESS_REQUESTS, Modules, SignInAssembly, SignInOutcome, SignInPart,
     SignInRequest, sign_in, sign_in_parts,
 };
@@ -57,8 +57,6 @@ pub const T_SIGN_IN_REQUEST: u8 = 0x44;
 pub const T_SIGN_IN_PART: u8 = 0x45;
 pub const T_HISTORY_QUERY: u8 = 0x46;
 pub const T_HISTORY_ANSWER: u8 = 0x47;
-pub const T_CAN_PAY_QUERY: u8 = 0x48;
-pub const T_CAN_PAY_ANSWER: u8 = 0x49;
 pub const T_REVOKE: u8 = 0x20;
 pub const T_REKEY_OFFER: u8 = 0x30;
 pub const T_REKEY_ACCEPT: u8 = 0x31;
@@ -240,10 +238,6 @@ pub enum Event {
     HistoryQuery { query: HistoryQuery, full: bool },
     /// App side: a page of history.
     History(HistoryAnswer),
-    /// Wallet side: the app asks whether the account can pay (ACCESS §8).
-    CanPayQuery(CanPayQuery),
-    /// App side: the answer to a CanPayQuery.
-    CanPay(CanPayAnswer),
     Revoked,
     /// At `epoch` after a rekey; `reply`, a RekeyAccept, must be sent. It
     /// is a copy of the accept already sent when the offerer sent its
@@ -264,8 +258,6 @@ pub enum Query {
     SignIn(Box<SignInRequest>, Box<SignInAssembly>),
     /// ACCESS §6, §7: the page's cursor.
     History(u64),
-    /// ACCESS §8: the amount asked about.
-    CanPay(u64),
 }
 
 impl Query {
@@ -276,7 +268,6 @@ impl Query {
             Query::Address => Modules::ADDRESS,
             Query::SignIn(..) => Modules::SIGN_IN,
             Query::History(_) => Modules::HISTORY,
-            Query::CanPay(_) => Modules::CAN_PAY,
         }
     }
 }
@@ -291,8 +282,6 @@ struct AccessState {
     since: u64,
     /// Open AccessRequests and the modules each asked for, oldest first.
     open: Vec<([u8; 16], Modules)>,
-    /// Wallet: the canPay rate limit (ACCESS §8).
-    can_pay: CanPayLedger,
 }
 
 impl AccessState {
@@ -339,10 +328,11 @@ impl AccessState {
         for (id, m) in &self.open {
             w.bytes(id).u32(m.bits());
         }
-        self.can_pay.write(w);
     }
 
-    fn read(r: &mut Reader) -> Result<Self, Error> {
+    /// `version` 8 ends with a funds-check ledger (u8 count + zat u64 +
+    /// time u64 each), read and dropped.
+    fn read(r: &mut Reader, version: u8) -> Result<Self, Error> {
         let supported = Modules::from_bits(r.u32()?);
         let granted = Modules::from_bits(r.u32()?);
         let since = r.u64()?;
@@ -357,7 +347,14 @@ impl AccessState {
         if open.iter().enumerate().any(|(i, (id, _))| open[..i].iter().any(|(p, _)| p == id)) {
             return Err(Error::Malformed("open access requests"));
         }
-        Ok(AccessState { supported, granted, since, open, can_pay: CanPayLedger::read(r)? })
+        if version == 8 {
+            let n = r.u8()? as usize;
+            if n > 4 {
+                return Err(Error::Malformed("funds-check ledger"));
+            }
+            r.take(n * 16)?;
+        }
+        Ok(AccessState { supported, granted, since, open })
     }
 }
 
@@ -700,12 +697,6 @@ impl Session {
         self.app_query(T_HISTORY_QUERY, |query_id| Ok(HistoryQuery { query_id, cursor }.encode()), Query::History(cursor), rng)
     }
 
-    /// App: asks whether the account can pay `zat` (ACCESS §8).
-    pub fn query_can_pay(&mut self, zat: u64, rng: &mut dyn Entropy) -> Result<([u8; 16], Outgoing), Error> {
-        let max = self.app_hello.max_zat;
-        self.app_query(T_CAN_PAY_QUERY, |query_id| CanPayQuery { query_id, zat }.encode(max), Query::CanPay(zat), rng)
-    }
-
     /// Wallet: the open module query `query_id`, if it is of `kind`'s module.
     fn wallet_module_query(&self, query_id: &[u8; 16], kind: Modules) -> Result<(usize, &Query), Error> {
         let (pos, q) = self.wallet_query(query_id)?;
@@ -756,21 +747,6 @@ impl Session {
             return Err(Error::Access("fullHistory answers from the grant's since"));
         }
         let out = self.seal(T_HISTORY_ANSWER, &answer.encode()?)?;
-        self.queries.remove(pos);
-        Ok(out)
-    }
-
-    /// Wallet: answers a CanPayQuery (ACCESS §8). Yes or no counts against
-    /// the rate limit and is refused past it, where the answer is Limited.
-    pub fn answer_can_pay(&mut self, answer: &CanPayAnswer, now: u64) -> Result<Outgoing, Error> {
-        let (pos, q) = self.wallet_module_query(&answer.query_id, Modules::CAN_PAY)?;
-        let Query::CanPay(zat) = *q else { unreachable!("module checked") };
-        let mut ledger = self.access.can_pay.clone();
-        if matches!(answer.answer, CanPay::Yes | CanPay::No) && !ledger.admit(zat, now) {
-            return Err(Error::Access("canPay limit reached: answer Limited"));
-        }
-        let out = self.seal(T_CAN_PAY_ANSWER, &answer.encode())?;
-        self.access.can_pay = ledger;
         self.queries.remove(pos);
         Ok(out)
     }
@@ -1178,7 +1154,7 @@ impl Session {
                 self.drop_ungranted_queries();
                 Ok(Event::AccessGrant(g))
             }
-            (T_ADDRESS_QUERY | T_SIGN_IN_REQUEST | T_HISTORY_QUERY | T_CAN_PAY_QUERY, Role::Wallet) => {
+            (T_ADDRESS_QUERY | T_SIGN_IN_REQUEST | T_HISTORY_QUERY, Role::Wallet) => {
                 let (query_id, q, ev) = match ty {
                     T_ADDRESS_QUERY => {
                         let q = AddressQuery::decode(&body)?;
@@ -1188,14 +1164,10 @@ impl Session {
                         let q = SignInRequest::decode(&body)?;
                         (q.query_id, Query::SignIn(Box::new(q.clone()), Box::default()), Event::SignInRequest(q))
                     }
-                    T_HISTORY_QUERY => {
+                    _ => {
                         let q = HistoryQuery::decode(&body)?;
                         let full = self.access.granted.contains(Modules::FULL_HISTORY);
                         (q.query_id, Query::History(q.cursor), Event::HistoryQuery { query: q, full })
-                    }
-                    _ => {
-                        let q = CanPayQuery::decode(&body, self.app_hello.max_zat)?;
-                        (q.query_id, Query::CanPay(q.zat), Event::CanPayQuery(q))
                     }
                 };
                 self.check_query_allowed(&q)?;
@@ -1245,15 +1217,6 @@ impl Session {
                 self.queries.remove(pos);
                 Ok(Event::History(a))
             }
-            (T_CAN_PAY_ANSWER, Role::App) => {
-                let a = CanPayAnswer::decode(&body)?;
-                let pos = self.queries.iter().position(|(id, _)| *id == a.query_id).ok_or(Error::UnknownQuery)?;
-                if !matches!(self.queries[pos].1, Query::CanPay(_)) {
-                    return Err(Error::Malformed("answer does not match its query"));
-                }
-                self.queries.remove(pos);
-                Ok(Event::CanPay(a))
-            }
             (
                 T_PAYMENT_REQUEST
                 | T_REQUEST_STATUS_QUERY
@@ -1262,8 +1225,7 @@ impl Session {
                 | T_ACCESS_REQUEST
                 | T_ADDRESS_QUERY
                 | T_SIGN_IN_REQUEST
-                | T_HISTORY_QUERY
-                | T_CAN_PAY_QUERY,
+                | T_HISTORY_QUERY,
                 Role::App,
             )
             | (
@@ -1274,8 +1236,7 @@ impl Session {
                 | T_ACCESS_GRANT
                 | T_ADDRESS_ANSWER
                 | T_SIGN_IN_PART
-                | T_HISTORY_ANSWER
-                | T_CAN_PAY_ANSWER,
+                | T_HISTORY_ANSWER,
                 Role::Wallet,
             ) => {
                 Err(Error::WrongDirection)
@@ -1351,13 +1312,15 @@ impl Session {
 // u8 [+ 32-byte offer hash + 1120-byte ctR], set exactly when the previous
 // epoch keeps its send chain, swap pending (u16 count + 16 each), the
 // pending ids that are swap payment requests, each in pending once.
-// Version 8 adds, after swap pending: access supported u32, granted u32,
+// Version 9 adds, after swap pending: access supported u32, granted u32,
 // since u64, open access requests (u8 count + 16-byte id + modules u32
-// each), canPay ledger (u8 count + zat u64 + time u64 each). Its open
-// queries add kinds 2 address, 3 sign-in (u16 length + SignInRequest body,
-// then the parts received: flag u8 [+ status u8, alg u16, parts u8, per
-// part flag u8 [+ u16 length + bytes]]), 4 history (+ cursor u64), 5 canPay
-// (+ zat u64). Version 7 is version 8 with no access state.
+// each). Its open queries add kinds 2 address, 3 sign-in (u16 length +
+// SignInRequest body, then the parts received: flag u8 [+ status u8, alg
+// u16, parts u8, per part flag u8 [+ u16 length + bytes]]), 4 history (+
+// cursor u64). Version 8 is version 9 with, after the open access requests,
+// a funds-check ledger (u8 count 0..=4 + zat u64 + time u64 each), and open
+// query kind 5 (+ zat u64); both are read and dropped. Version 7 is version
+// 8 with no access state.
 // Version 6 is version 7 without swap pending: it has no swap requests.
 // Current epoch: e u32, root 32, send ck 32 mb 32 n u64, recv ck 32 mb 32
 // n u64, skipped u16 count + (16 + 32) each.
@@ -1378,7 +1341,7 @@ impl Session {
 // The bytes hold every session secret; the host stores them only in
 // Keychain/Keystore-protected storage.
 
-const STATE_VERSION: u8 = 8;
+const STATE_VERSION: u8 = 9;
 
 impl Chain {
     fn write(&self, w: &mut Writer) {
@@ -1544,9 +1507,6 @@ impl Session {
                 Query::History(cursor) => {
                     w.u8(4).u64(*cursor);
                 }
-                Query::CanPay(zat) => {
-                    w.u8(5).u64(*zat);
-                }
             }
         }
         match &self.code_key {
@@ -1637,7 +1597,11 @@ impl Session {
                         Query::SignIn(Box::new(req), Box::new(SignInAssembly::read(&mut r)?))
                     }
                     4 if version >= 8 => Query::History(r.u64()?),
-                    5 if version >= 8 => Query::CanPay(r.u64()?),
+                    // version 8's funds check (+ zat u64): no longer asked, dropped
+                    5 if version == 8 => {
+                        r.u64()?;
+                        continue;
+                    }
                     _ => return Err(Error::Malformed("query kind")),
                 };
                 if queries.iter().any(|(q, _)| *q == id) {
@@ -1659,7 +1623,7 @@ impl Session {
             None
         };
         let swap_pending = if version >= 7 { read_ids(&mut r, SEEN_CAP)? } else { Vec::new() };
-        let access = if version >= 8 { AccessState::read(&mut r)? } else { AccessState::default() };
+        let access = if version >= 8 { AccessState::read(&mut r, version)? } else { AccessState::default() };
         r.finish()?;
         for (i, id) in swap_pending.iter().enumerate() {
             if !pending.contains(id) || swap_pending[..i].contains(id) {

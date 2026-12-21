@@ -51,7 +51,6 @@ throws an `Error` whose message names the core's error, for example
 | `session.queryAddress()` | `{id, outgoing}`; needs `address` granted |
 | `session.requestSignIn(origin, nonce, issuedAt, expires, algs)` | `{id, outgoing}`; needs `signIn` granted |
 | `session.queryHistory(cursor)` | `{id, outgoing}`; `cursor` `0n` for the newest page; needs `appHistory` or `fullHistory` |
-| `session.queryCanPay(zat)` | `{id, outgoing}`; needs `canPay` granted |
 | `session.rekeyDue(now)`, `session.startRekey(now)`, `session.revoke()` | rekey (§5.3) and revoke (§5.4) |
 | `new Mailbox({relay, ohttpRelay, keysHash})` | `put(id, frame)`, `get(id)` (null when empty), `delete(id)` |
 | `devRelay()` | true in a build that accepts `http://` relays; a deployed page refuses it |
@@ -177,7 +176,6 @@ wallet reports `access`:
 | `1` | `address` | `queryAddress()` → `kind` `address`: `address`, a unified address with shielded receivers only |
 | `2` | `signIn` | `requestSignIn(…)` → `signInPending` per part, then `signIn`: `status` `signed` (`alg`, `publicKey`, `signature`, checked), `declined` or `noAcceptedAlgorithm` |
 | `4` | `appHistory` | `queryHistory(cursor)` → `history`: `read`, `since`, `next`, `entries` (`txid`, `state`, `height`, `time`, `inZat`, `outZat`), transactions of this session only |
-| `8` | `canPay` | `queryCanPay(zat)` → `canPay`: `status` `yes`, `no`, `unread` or `limited` (4 amounts a day) |
 | `16` | `fullHistory` | `queryHistory(cursor)` over the account from the grant's `since` |
 
 `requestAccess(bits)` is answered by `kind` `accessGrant`: `modules`

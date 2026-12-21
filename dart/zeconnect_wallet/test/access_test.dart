@@ -39,7 +39,6 @@ void main() {
     bool viewOnly = false,
     SessionAddressHandler? sessionAddress,
     HistoryHandler? history,
-    CanPayHandler? canPay,
   }) =>
       WalletConnector(
         wallet: WalletHello(
@@ -63,7 +62,6 @@ void main() {
               return orchardUa2;
             },
         history: history ?? (scope) async => const HistoryPage([]),
-        canPay: canPay ?? (zat) async => CanPay.yes,
       );
 
   Future<(WalletConnector, TestApp, MemoryWalletStore)> paired({
@@ -72,11 +70,10 @@ void main() {
     int appMaxZat = 2100000000000000,
     SessionAddressHandler? sessionAddress,
     HistoryHandler? history,
-    CanPayHandler? canPay,
   }) async {
     final st = MemoryWalletStore();
     final w = connector(st,
-        modules: modules, viewOnly: viewOnly, sessionAddress: sessionAddress, history: history, canPay: canPay);
+        modules: modules, viewOnly: viewOnly, sessionAddress: sessionAddress, history: history);
     expect(await w.open(), isA<Done<void>>());
     final app = TestApp(server.route, () => now,
         hello: AppHello(appName: 'Test App', maxZat: appMaxZat, returnLink: null));
@@ -127,26 +124,26 @@ void main() {
       algs: algs);
 
   test('a request for nothing new is answered at once with what the wallet supports, and shows nothing', () async {
-    final (w, app, _) = await paired(modules: AccessModule.address | AccessModule.canPay);
+    final (w, app, _) = await paired(modules: AccessModule.address | AccessModule.appHistory);
     await put(app, app.session!.requestAccess(0).outgoing);
     final g = (await answerOf(w, app) as EventAccessGrant).grant;
-    expect((g.supported, g.granted), (AccessModule.address | AccessModule.canPay, 0));
+    expect((g.supported, g.granted), (AccessModule.address | AccessModule.appHistory, 0));
     expect(w.accessRequests, isEmpty);
     // only modules the wallet does not offer, one of them unknown
     await put(app, app.session!.requestAccess(AccessModule.signIn | 1 << 20).outgoing);
     expect((await answerOf(w, app) as EventAccessGrant).grant.granted, 0);
     expect(w.accessRequests, isEmpty);
     // honest: one module it offers is shown
-    await put(app, app.session!.requestAccess(AccessModule.canPay | 1 << 20).outgoing);
+    await put(app, app.session!.requestAccess(AccessModule.appHistory | 1 << 20).outgoing);
     await pollUntil(w, () => w.accessRequests.isNotEmpty);
     w.dispose();
     app.close();
   });
 
   test('a grant adds only what the person chose, the request asked for and the wallet offers', () async {
-    final (w, app, _) = await paired(modules: all & ~AccessModule.canPay);
-    final g = await grant(w, app, AccessModule.address | AccessModule.canPay | 1 << 20,
-        AccessModule.address | AccessModule.canPay | AccessModule.signIn);
+    final (w, app, _) = await paired(modules: all & ~AccessModule.appHistory);
+    final g = await grant(w, app, AccessModule.address | AccessModule.appHistory | 1 << 20,
+        AccessModule.address | AccessModule.appHistory | AccessModule.signIn);
     expect(g.granted, AccessModule.address);
     expect(w.grantedModules, AccessModule.address);
     expect(app.session!.info().granted, AccessModule.address);
@@ -293,51 +290,27 @@ void main() {
     app.close();
   });
 
-  test('canPay: four values a day, then limited whatever the handler says; a failure is unread', () async {
-    var fail = false;
-    final (w, app, _) = await paired(canPay: (zat) async {
-      if (fail) throw StateError('balance not read');
-      return zat < 3 ? CanPay.yes : CanPay.no;
-    });
-    await grant(w, app, AccessModule.canPay, AccessModule.canPay);
-    Future<CanPay> ask(int zat) async {
-      await put(app, app.session!.queryCanPay(zat).outgoing);
-      return (await answerOf(w, app) as EventCanPay).answer.answer;
-    }
-
-    expect([for (final z in [1, 2, 3, 4]) await ask(z)], [CanPay.yes, CanPay.yes, CanPay.no, CanPay.no]);
-    expect(await ask(5), CanPay.limited);
-    expect(await ask(2), CanPay.yes, reason: 'a value already answered is free');
-    fail = true;
-    expect(await ask(6), CanPay.unread);
-    now += 24 * 3600;
-    fail = false;
-    expect(await ask(5), CanPay.no, reason: 'a new window');
-    w.dispose();
-    app.close();
-  });
-
   test('withdrawal narrows the grant, drops waiting sign-ins, and the module is refused after', () async {
     final (w, app, _) = await paired();
-    await grant(w, app, AccessModule.signIn | AccessModule.canPay, AccessModule.signIn | AccessModule.canPay);
+    await grant(w, app, AccessModule.signIn | AccessModule.appHistory, AccessModule.signIn | AccessModule.appHistory);
     await put(app, app.session!.requestSignIn(signInRequest(algs: [1])).outgoing);
     await pollUntil(w, () => w.signInRequests.isNotEmpty);
     expect(await w.withdrawAccess(AccessModule.signIn), isA<Done<void>>());
     expect(w.signInRequests, isEmpty);
-    expect(w.grantedModules, AccessModule.canPay);
+    expect(w.grantedModules, AccessModule.appHistory);
     final g = ((await app.nextEvent()) as EventAccessGrant).grant;
     expect(g.requestId, Uint8List(16), reason: 'a withdrawal names no request');
-    expect(g.granted, AccessModule.canPay);
+    expect(g.granted, AccessModule.appHistory);
     expect(() => app.session!.requestSignIn(signInRequest(algs: [1])), throwsA(isA<ConnectErrorException>()));
-    await put(app, app.session!.queryCanPay(1).outgoing);
-    expect((await answerOf(w, app) as EventCanPay).answer.answer, CanPay.yes, reason: 'canPay still answers');
+    await put(app, app.session!.queryHistory(0).outgoing);
+    expect((await answerOf(w, app) as EventHistory).answer.read, isTrue, reason: 'appHistory still answers');
     w.dispose();
     app.close();
   });
 
   test('waiting requests survive a restart; the core\'s window of 4 is kept, answered-at-once ones included',
       () async {
-    final (w, app, store) = await paired(modules: AccessModule.address | AccessModule.canPay);
+    final (w, app, store) = await paired(modules: AccessModule.address | AccessModule.appHistory);
     final ids = <Uint8List>[];
     for (var i = 0; i < 5; i++) {
       final sent = app.session!.requestAccess(AccessModule.address);
@@ -348,7 +321,7 @@ void main() {
     await w.poll();
     expect([for (final r in w.accessRequests) r.requestIdHex], [for (final i in ids.skip(1)) hexOf(i)]);
     w.dispose();
-    final restarted = connector(store, modules: AccessModule.address | AccessModule.canPay);
+    final restarted = connector(store, modules: AccessModule.address | AccessModule.appHistory);
     expect(await restarted.open(), isA<Done<void>>());
     expect(restarted.accessRequests, hasLength(4));
     // one answered at once still opens in the core and forgets the oldest
@@ -383,7 +356,7 @@ void main() {
   test('a connector refuses modules it cannot answer', () {
     final store = MemoryWalletStore();
     WalletConnector make(
-            {bool access = true, int modules = all, bool address = true, bool history = true, bool canPay = true}) =>
+            {bool access = true, int modules = all, bool address = true, bool history = true}) =>
         WalletConnector(
           wallet: WalletHello(
               walletName: 'Kit Wallet',
@@ -399,17 +372,16 @@ void main() {
           accessModules: modules,
           sessionAddress: address ? () async => orchardUa2 : null,
           history: history ? (_) async => const HistoryPage([]) : null,
-          canPay: canPay ? (_) async => CanPay.unread : null,
         );
     expect(() => make(access: false), throwsArgumentError);
     expect(() => make(modules: 1 << 5), throwsArgumentError);
+    expect(() => make(modules: 1 << 3), throwsArgumentError, reason: 'bit 3 is not assigned');
     expect(() => make(address: false), throwsArgumentError);
     expect(() => make(history: false), throwsArgumentError);
     expect(() => make(modules: AccessModule.fullHistory, history: false), throwsArgumentError);
-    expect(() => make(canPay: false), throwsArgumentError);
     make().dispose();
-    make(modules: AccessModule.signIn, address: false, history: false, canPay: false).dispose();
-    make(access: false, modules: 0, address: false, history: false, canPay: false).dispose();
+    make(modules: AccessModule.signIn, address: false, history: false).dispose();
+    make(access: false, modules: 0, address: false, history: false).dispose();
   });
 
   test('state version 5 keeps waiting access requests and sign-ins; version 4 reads with none', () {

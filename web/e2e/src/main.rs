@@ -423,7 +423,7 @@ fn run() -> Result<()> {
     if req.modules != asked {
         return Err(format!("the page asked for modules {}, want {}", req.modules.bits(), asked.bits()));
     }
-    let supported = asked.union(Modules::CAN_PAY);
+    let supported = asked.union(Modules::SIGN_IN);
     let out = v.grant_access(Some(req.request_id), supported, asked, 0).map_err(|e| format!("{e:?}"))?;
     net.put(&out.id, &out.frame)?;
     println!("wallet: granted address and appHistory");

@@ -2,7 +2,7 @@
 //! wasm-bindgen: pairing (§2, §4), payment requests and their results
 //! (§6.2, §6.3), request status queries (§6.4), rekey (§5.3) and revoke
 //! (§5.4), the access modules of docs/ACCESS.md (address, sign-in,
-//! history, canPay; view-only pairing), and the Oblivious HTTP sealing of
+//! history; view-only pairing), and the Oblivious HTTP sealing of
 //! mailbox operations (§3.1). The wallet side is not here.
 //!
 //! No I/O: the page fetches (`js/mailbox.js`). Randomness is the browser's
@@ -209,7 +209,6 @@ pub struct Sent {
 ///   `signature`, already verified against the request;
 /// - "history": `queryId`, `read`, `since`, `next` (0 on the last page),
 ///   `entries`, newest first;
-/// - "canPay": `queryId`, `status` (yes, no, unread, limited);
 /// - "swapPaymentResult", "txStatus": answers to requests this binding
 ///   does not send, without their fields.
 #[wasm_bindgen(getter_with_clone)]
@@ -388,21 +387,10 @@ impl From<core::session::Event> for Event {
                     ..Event::kind("history")
                 }
             }
-            E::CanPay(a) => {
-                use core::access::CanPay as C;
-                let status = match a.answer {
-                    C::Yes => "yes",
-                    C::No => "no",
-                    C::Unread => "unread",
-                    C::Limited => "limited",
-                };
-                Event { query_id: Some(a.query_id.to_vec()), status: Some(status.into()), ..Event::kind("canPay") }
-            }
             E::AccessRequest(_) => Event::kind("accessRequest"),
             E::AddressQuery(_) => Event::kind("addressQuery"),
             E::SignInRequest(_) => Event::kind("signInRequest"),
             E::HistoryQuery { .. } => Event::kind("historyQuery"),
-            E::CanPayQuery(_) => Event::kind("canPayQuery"),
         }
     }
 }
@@ -470,7 +458,7 @@ impl Session {
     }
 
     /// The modules the session holds, as registry bits (ACCESS §2.1: 1
-    /// address, 2 signIn, 4 appHistory, 8 canPay, 16 fullHistory).
+    /// address, 2 signIn, 4 appHistory, 16 fullHistory).
     #[wasm_bindgen(js_name = grantedModules)]
     pub fn granted_modules(&self) -> u32 {
         self.inner.granted_modules().bits()
@@ -521,13 +509,6 @@ impl Session {
     #[wasm_bindgen(js_name = queryHistory)]
     pub fn query_history(&mut self, cursor: u64) -> Result<Sent, JsError> {
         let (id, out) = self.inner.query_history(cursor, &mut OsEntropy).map_err(err)?;
-        Ok(Sent { id: id.to_vec(), outgoing: out.into() })
-    }
-
-    /// Asks whether the account can pay `zat` now (ACCESS §8).
-    #[wasm_bindgen(js_name = queryCanPay)]
-    pub fn query_can_pay(&mut self, zat: u64) -> Result<Sent, JsError> {
-        let (id, out) = self.inner.query_can_pay(zat, &mut OsEntropy).map_err(err)?;
         Ok(Sent { id: id.to_vec(), outgoing: out.into() })
     }
 

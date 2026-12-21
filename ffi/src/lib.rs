@@ -647,7 +647,7 @@ impl From<core::messages::SwapPaymentResult> for SwapPaymentResult {
 // ----------------------------------------------------------- access modules
 //
 // Module sets are `u32` bit sets of the registry (ACCESS §2.1): bit 0
-// address, 1 signIn, 2 appHistory, 3 canPay, 4 fullHistory. A bit this
+// address, 1 signIn, 2 appHistory, 4 fullHistory. A bit this
 // library does not know is carried in a request and never granted.
 
 /// The modules a session now holds (ACCESS §2). `withdrawal` when the
@@ -844,45 +844,6 @@ impl From<core::access::HistoryAnswer> for HistoryAnswer {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CanPay {
-    Yes,
-    No,
-    /// The wallet has not read its balance yet.
-    Unread,
-    /// Past the limit of ACCESS §8.
-    Limited,
-}
-
-impl From<core::access::CanPay> for CanPay {
-    fn from(c: core::access::CanPay) -> Self {
-        use core::access::CanPay as C;
-        match c {
-            C::Yes => Self::Yes,
-            C::No => Self::No,
-            C::Unread => Self::Unread,
-            C::Limited => Self::Limited,
-        }
-    }
-}
-
-impl From<CanPay> for core::access::CanPay {
-    fn from(c: CanPay) -> Self {
-        match c {
-            CanPay::Yes => Self::Yes,
-            CanPay::No => Self::No,
-            CanPay::Unread => Self::Unread,
-            CanPay::Limited => Self::Limited,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CanPayAnswer {
-    pub query_id: Vec<u8>,
-    pub answer: CanPay,
-}
-
 /// What a received frame meant.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Event {
@@ -926,10 +887,6 @@ pub enum Event {
     HistoryQuery { query_id: Vec<u8>, cursor: u64, full: bool },
     /// App side: a page of history.
     History { answer: HistoryAnswer },
-    /// Wallet side: answer with `answer_can_pay` (ACCESS §8).
-    CanPayQuery { query_id: Vec<u8>, zat: u64 },
-    /// App side: the answer to a CanPayQuery.
-    CanPay { answer: CanPayAnswer },
     Revoked,
     /// At `epoch` after a rekey; `reply`, when present, must be sent. A
     /// reply with the epoch unchanged is a copy of an accept already sent,
@@ -982,8 +939,6 @@ impl From<core::session::Event> for Event {
                 Event::HistoryQuery { query_id: query.query_id.to_vec(), cursor: query.cursor, full }
             }
             E::History(a) => Event::History { answer: a.into() },
-            E::CanPayQuery(q) => Event::CanPayQuery { query_id: q.query_id.to_vec(), zat: q.zat },
-            E::CanPay(a) => Event::CanPay { answer: CanPayAnswer { query_id: a.query_id.to_vec(), answer: a.answer.into() } },
             E::Revoked => Event::Revoked,
             E::Rekeyed { epoch, reply } => Event::Rekeyed { epoch, reply: reply.map(Into::into) },
             E::Ignored => Event::Ignored,
@@ -1526,19 +1481,6 @@ impl Session {
     pub fn answer_history(&self, answer: HistoryAnswer) -> Result<Outgoing> {
         let a: core::access::HistoryAnswer = answer.try_into()?;
         Ok(lock(&self.inner)?.answer_history(&a)?.into())
-    }
-
-    /// App: asks whether the account can pay `zat` now (ACCESS §8).
-    pub fn query_can_pay(&self, zat: u64) -> Result<QuerySent> {
-        let (query_id, out) = lock(&self.inner)?.query_can_pay(zat, &mut OsEntropy)?;
-        Ok(QuerySent { query_id: query_id.to_vec(), outgoing: out.into() })
-    }
-
-    /// Wallet: answers a CanPayQuery once. Yes or No past the limit of
-    /// ACCESS §8 is refused; answer Limited.
-    pub fn answer_can_pay(&self, answer: CanPayAnswer, now: u64) -> Result<Outgoing> {
-        let a = core::access::CanPayAnswer { query_id: fixed(&answer.query_id, "query id")?, answer: answer.answer.into() };
-        Ok(lock(&self.inner)?.answer_can_pay(&a, now)?.into())
     }
 
     /// Sends Revoke and deletes the session keys (§5.4).

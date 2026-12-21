@@ -806,8 +806,7 @@ fn handoff_wakes_take_turns_through_the_links() {
 const ADDRESS: u32 = 1 << 0;
 const SIGN_IN: u32 = 1 << 1;
 const APP_HISTORY: u32 = 1 << 2;
-const CAN_PAY: u32 = 1 << 3;
-const OFFERED: u32 = ADDRESS | SIGN_IN | APP_HISTORY | CAN_PAY;
+const OFFERED: u32 = ADDRESS | SIGN_IN | APP_HISTORY;
 
 fn access_wallet() -> WalletHello {
     WalletHello { access: true, ..wallet(true) }
@@ -887,12 +886,6 @@ fn every_module_crosses_the_boundary() {
     assert!(matches!(w.answer_history(bad), Err(ConnectError::Access { .. })));
     let f = w.answer_history(page.clone()).unwrap();
     assert_eq!(a.receive(got(&f)).unwrap(), Event::History { answer: page });
-    // canPay
-    let q = a.query_can_pay(5000).unwrap();
-    assert!(matches!(w.receive(got(&q.outgoing)).unwrap(), Event::CanPayQuery { zat: 5000, .. }));
-    let ans = CanPayAnswer { query_id: q.query_id, answer: CanPay::Yes };
-    let f = w.answer_can_pay(ans.clone(), NOW).unwrap();
-    assert_eq!(a.receive(got(&f)).unwrap(), Event::CanPay { answer: ans });
     // the grant survives save and restore
     let back = Session::from_bytes(w.to_bytes().unwrap()).unwrap();
     assert_eq!(back.info().unwrap().granted, OFFERED);

@@ -6,7 +6,6 @@ export 'src/ffi/zeconnect_ffi.dart'
     show
         AppHello,
         BuildInfo,
-        CanPay,
         CheckedPayment,
         ConnectErrorException,
         ConnectErrorExceptionAccess,

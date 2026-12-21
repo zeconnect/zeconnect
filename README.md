@@ -7,7 +7,7 @@ key agreement (X25519 + ML-KEM-768): a bill splitter, a shop, a block
 explorer or a website. The app asks; the wallet shows its own approval
 screen and answers. For a payment the wallet builds, signs and broadcasts;
 with the access modules an app can also be given an address, a sign-in, a
-view of history or a yes-or-no funds check, or pair as view only. The app
+view of history, or pair as view only. The app
 never holds spending keys or a viewing key.
 
 - Key agreement: X-Wing (X25519 + ML-KEM-768); handshake is the KEM form of
@@ -29,7 +29,7 @@ never holds spending keys or a viewing key.
 
 Specification: [docs/CONNECT.md](docs/CONNECT.md); the optional swap
 extension: [docs/SWAP.md](docs/SWAP.md); optional access modules for
-addresses, sign-in, history, funds checks and view-only pairing:
+addresses, sign-in, history and view-only pairing:
 [docs/ACCESS.md](docs/ACCESS.md).
 
 ## Layout

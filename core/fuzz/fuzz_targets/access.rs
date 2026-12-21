@@ -1,6 +1,6 @@
-//! Access module bodies (docs/ACCESS.md §2-§8). The first byte selects the
-//! message type, 0x40..=0x49; an AddressAnswer reads the network from bit 4
-//! of it, a CanPayQuery its max_zat from the next 8 bytes. Then a sign-in
+//! Access module bodies (docs/ACCESS.md §2-§7). The first byte selects the
+//! message type, 0x40..=0x47; an AddressAnswer reads the network from bit 4
+//! of it. Then a sign-in
 //! assembly takes the bytes as parts. Checked: nothing panics; a decoded
 //! body re-encodes to its bytes; a set of parts completes only with a
 //! signature that verifies.
@@ -51,18 +51,6 @@ fuzz_target!(|data: &[u8]| {
         7 => {
             if let Ok(m) = HistoryAnswer::decode(body) {
                 assert_eq!(m.encode().unwrap(), body);
-            }
-        }
-        8 => {
-            let Some((cap, rest)) = body.split_first_chunk::<8>() else { return };
-            let max_zat = u64::from_be_bytes(*cap);
-            if let Ok(m) = CanPayQuery::decode(rest, max_zat) {
-                assert_eq!(m.encode(max_zat).unwrap(), rest);
-            }
-        }
-        9 => {
-            if let Ok(m) = CanPayAnswer::decode(body) {
-                assert_eq!(m.encode(), body);
             }
         }
         _ => {

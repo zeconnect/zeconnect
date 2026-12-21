@@ -8,7 +8,7 @@
 
 use wasm_bindgen::{JsError, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test as test;
-use zeconnect::access::{CanPay, Modules, SignInOutcome, check_session_address};
+use zeconnect::access::{Modules, SignInOutcome, check_session_address};
 use zeconnect::crypto::OsEntropy;
 use zeconnect::handshake::AppPairing;
 use zeconnect::messages::{AppHello, Network, RequestState, ResultStatus};
@@ -177,7 +177,8 @@ fn the_qr_code_is_an_svg_and_too_long_text_is_refused() {
     assert!(qr_svg(&"x".repeat(8000), "#000", "#fff").is_err());
 }
 
-const ALL: u32 = 0b1_1111;
+/// Every module of the registry (ACCESS §2.1); bit 3 is not assigned.
+const ALL: u32 = 0b1_0111;
 const SEED: [u8; 32] = [42; 32];
 
 /// The app asks for `modules`; the wallet grants `grant`; the app's view of the grant.
@@ -204,13 +205,26 @@ fn the_wallet_declares_queries_access_and_view_only() {
 #[test]
 fn a_grant_holds_only_what_the_person_chose() {
     let (mut a, mut w, _, _) = paired("Josh");
-    let g = grant(&mut a, &mut w, ALL, 0b0_1001, 0);
-    assert_eq!((g.granted.bits(), g.supported.bits(), g.since), (0b0_1001, ALL, 0));
-    assert_eq!(w.granted(), 0b0_1001);
+    let g = grant(&mut a, &mut w, ALL, 0b0_0101, 0);
+    assert_eq!((g.granted.bits(), g.supported.bits(), g.since), (0b0_0101, ALL, 0));
+    assert_eq!(w.granted(), 0b0_0101);
     let (rid, out) = a.request_access(Modules::from_bits(0b10), &mut OsEntropy).unwrap();
     to_wallet(&mut w, &out);
-    assert!(w.grant_access(&rid, 0b0_1011 | 0b100, 0).is_err(), "a module nobody asked for");
-    assert!(w.grant_access(&rid, 0b0_1011, 0).is_ok(), "what was held plus what was asked");
+    assert!(w.grant_access(&rid, 0b0_0111 | 0b1_0000, NOW).is_err(), "a module nobody asked for");
+    assert!(w.grant_access(&rid, 0b0_0111, 0).is_ok(), "what was held plus what was asked");
+}
+
+#[test]
+fn bit_3_is_asked_for_but_never_granted() {
+    // Bit 3 is not assigned (ACCESS §2.1): an app may still name it, and it
+    // is carried in the request, but the wallet neither supports nor grants it.
+    let (mut a, mut w, _, _) = paired("Josh");
+    let (rid, out) = a.request_access(Modules::from_bits(0b1001), &mut OsEntropy).unwrap();
+    assert_eq!(to_wallet(&mut w, &out).modules, Some(0b1001));
+    assert!(w.grant_access(&rid, 0b1000, 0).is_err(), "bit 3 alone");
+    assert!(w.grant_access(&rid, 0b1001, 0).is_err(), "bit 3 beside address");
+    let Event::AccessGrant(g) = to_app(&mut a, &w.grant_access(&rid, 0b1, 0).unwrap()) else { panic!("not a grant") };
+    assert_eq!((g.granted.bits(), g.supported.bits() & 0b1000), (0b1, 0), "address granted; bit 3 not supported");
 }
 
 #[test]
@@ -236,7 +250,7 @@ fn each_session_has_its_own_shielded_address_for_its_whole_life() {
 #[test]
 fn a_query_for_a_module_not_granted_is_refused_on_both_sides() {
     let (mut a, mut w, _, _) = paired("Josh");
-    grant(&mut a, &mut w, 0b1001, 0b1000, 0);
+    grant(&mut a, &mut w, 0b101, 0b100, 0);
     assert!(a.query_address(&mut OsEntropy).is_err(), "the app does not send it");
     assert!(message(w.answer_address(&[1; 16]).err().unwrap()).contains("UnknownQuery"), "the wallet has no such query");
 }
@@ -302,9 +316,10 @@ fn full_history_starts_at_the_chosen_since_and_app_history_is_empty() {
     // A second grant while fullHistory is held keeps its since.
     let g = grant(&mut c, &mut x, 0b1, 0b1_0001, now - 60 * 86_400);
     assert_eq!(g.since, now - 60 * 86_400);
-    let (rid, out) = c.request_access(Modules::from_bits(0b1000), &mut OsEntropy).unwrap();
+    let (rid, out) = c.request_access(Modules::SIGN_IN, &mut OsEntropy).unwrap();
     to_wallet(&mut x, &out);
-    assert!(x.grant_access(&rid, 0b1_1001, now).is_err(), "a moved since is refused");
+    assert!(x.grant_access(&rid, 0b1_0011, now).is_err(), "a moved since is refused");
+    assert!(x.grant_access(&rid, 0b1_0011, now - 60 * 86_400).is_ok(), "the held since is kept");
 
     let (mut b, mut v, _, _) = paired("Josh");
     grant(&mut b, &mut v, 0b100, 0b100, 0);
@@ -312,38 +327,6 @@ fn full_history_starts_at_the_chosen_since_and_app_history_is_empty() {
     assert_eq!(to_wallet(&mut v, &out).full, Some(false));
     let Event::History(h) = to_app(&mut b, &v.answer_history(&qid, false, NOW, now).unwrap()) else { panic!("not history") };
     assert!(h.read && h.entries.is_empty() && h.since == NOW);
-}
-
-#[test]
-fn can_pay_answers_four_amounts_a_day_then_limited() {
-    let (mut a, mut w, _, _) = paired("Josh");
-    grant(&mut a, &mut w, 8, 8, 0);
-    let mut ask = |zat: u64| {
-        let (qid, out) = a.query_can_pay(zat, &mut OsEntropy).unwrap();
-        assert_eq!(to_wallet(&mut w, &out).zat, Some(zat));
-        let r = w.answer_can_pay(&qid, zat, NOW).unwrap();
-        let o = &r.outgoing;
-        let Event::CanPay(c) = to_app(&mut a, o) else { panic!("not canPay") };
-        (r.answer, c.answer)
-    };
-    let edge = PRETEND_BALANCE_ZAT - PRETEND_FEE_ZAT;
-    assert_eq!(ask(30_000_000), ("yes".into(), CanPay::Yes));
-    assert_eq!(ask(edge.min(MAX_ZAT)), ("yes".into(), CanPay::Yes));
-    assert_eq!(ask(30_000_000), ("yes".into(), CanPay::Yes), "an amount already answered does not count again");
-    assert_eq!(ask(1), ("yes".into(), CanPay::Yes));
-    assert_eq!(ask(2), ("yes".into(), CanPay::Yes));
-    assert_eq!(ask(3), ("limited".into(), CanPay::Limited), "a fifth amount");
-}
-
-#[test]
-fn can_pay_says_no_past_the_pretend_balance() {
-    let (mut a, mut w, _, _) = paired_with("Josh", 200_000_000);
-    grant(&mut a, &mut w, 8, 8, 0);
-    for (zat, want) in [(PRETEND_BALANCE_ZAT - PRETEND_FEE_ZAT, "yes"), (PRETEND_BALANCE_ZAT - PRETEND_FEE_ZAT + 1, "no")] {
-        let (qid, out) = a.query_can_pay(zat, &mut OsEntropy).unwrap();
-        to_wallet(&mut w, &out);
-        assert_eq!(w.answer_can_pay(&qid, zat, NOW).unwrap().answer, want, "{zat}");
-    }
 }
 
 #[test]

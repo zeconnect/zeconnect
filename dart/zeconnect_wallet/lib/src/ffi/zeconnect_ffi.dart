@@ -432,53 +432,6 @@ class BuildInfo {
   int get hashCode => Object.hash(devRelay, debugAssertions);
 }
 
-class CanPayAnswer {
-  const CanPayAnswer({
-    required this.queryId,
-    required this.answer,
-  });
-
-  final Uint8List queryId;
-  final CanPay answer;
-
-  Map<String, dynamic> toJson() {
-    return {
-      'queryId': base64Encode(this.queryId),
-      'answer': CanPayFfiCodec.encode(this.answer),
-    };
-  }
-
-  factory CanPayAnswer.fromJson(Map<String, dynamic> json) {
-    return CanPayAnswer(
-      queryId: base64Decode(json['queryId'] as String),
-      answer: CanPayFfiCodec.decode(json['answer'] as String),
-    );
-  }
-
-  CanPayAnswer copyWith({
-    Uint8List? queryId,
-    CanPay? answer,
-  }) {
-    return CanPayAnswer(
-      queryId: queryId ?? this.queryId,
-      answer: answer ?? this.answer,
-    );
-  }
-
-  @override
-  String toString() {
-    return 'CanPayAnswer(queryId: $queryId, answer: $answer)';
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is CanPayAnswer && queryId == other.queryId && answer == other.answer;
-
-  @override
-  int get hashCode => Object.hash(queryId, answer);
-}
-
 /// An address that passed §6.2 rules 1, 2 and 7, in its canonical encoding.
 class CheckedPayee {
   const CheckedPayee({
@@ -2496,15 +2449,6 @@ class WalletPaired {
   int get hashCode => Object.hash(app, confirmationCode, handoff);
 }
 
-enum CanPay {
-  yes,
-  no,
-  /// The wallet has not read its balance yet.
-  unread,
-  /// Past the limit of ACCESS §8.
-  limited,
-}
-
 /// A refusal. `detail` names the rule; hosts branch on the variant.
 sealed class ConnectError {
   const ConnectError();
@@ -3315,50 +3259,6 @@ final class EventHistory extends Event {
   int get hashCode => answer.hashCode;
 }
 
-/// Wallet side: answer with `answer_can_pay` (ACCESS §8).
-final class EventCanPayQuery extends Event {
-  const EventCanPayQuery({
-    required this.queryId,
-    required this.zat,
-  });
-  final Uint8List queryId;
-  final int zat;
-
-  @override
-  String toString() {
-    return 'EventCanPayQuery(queryId: $queryId, zat: $zat)';
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is EventCanPayQuery && queryId == other.queryId && zat == other.zat;
-
-  @override
-  int get hashCode => Object.hash(queryId, zat);
-}
-
-/// App side: the answer to a CanPayQuery.
-final class EventCanPay extends Event {
-  const EventCanPay({
-    required this.answer,
-  });
-  final CanPayAnswer answer;
-
-  @override
-  String toString() {
-    return 'EventCanPay(answer: $answer)';
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is EventCanPay && answer == other.answer;
-
-  @override
-  int get hashCode => answer.hashCode;
-}
-
 final class EventRevoked extends Event {
   const EventRevoked();
 
@@ -3848,25 +3748,6 @@ ConnectErrorException _uniffiLiftConnectErrorException(Uint8List bytes) {
   throw StateError('Unknown ConnectError error variant while lifting exception: $value');
 }
 
-String _encodeCanPay(CanPay value) {
-  return switch (value) {
-    CanPay.yes => 'yes',
-    CanPay.no => 'no',
-    CanPay.unread => 'unread',
-    CanPay.limited => 'limited',
-  };
-}
-
-CanPay _decodeCanPay(String raw) {
-  return switch (raw) {
-    'yes' => CanPay.yes,
-    'no' => CanPay.no,
-    'unread' => CanPay.unread,
-    'limited' => CanPay.limited,
-    _ => throw StateError('Unknown CanPay variant: $raw'),
-  };
-}
-
 String _encodeConnectError(ConnectError value) {
   if (value is ConnectErrorMalformed) {
     return jsonEncode({
@@ -4190,19 +4071,6 @@ String _encodeEvent(Event value) {
       'answer': value.answer.toJson(),
     });
   }
-  if (value is EventCanPayQuery) {
-    return jsonEncode({
-      'tag': 'canPayQuery',
-      'queryId': base64Encode(value.queryId),
-      'zat': value.zat,
-    });
-  }
-  if (value is EventCanPay) {
-    return jsonEncode({
-      'tag': 'canPay',
-      'answer': value.answer.toJson(),
-    });
-  }
   if (value is EventRevoked) {
     return jsonEncode({
       'tag': 'revoked',
@@ -4303,15 +4171,6 @@ Event _decodeEvent(String raw) {
     case 'history':
       return EventHistory(
         answer: HistoryAnswer.fromJson(map['answer'] as Map<String, dynamic>),
-      );
-    case 'canPayQuery':
-      return EventCanPayQuery(
-        queryId: base64Decode(map['queryId'] as String),
-        zat: (map['zat'] as num).toInt(),
-      );
-    case 'canPay':
-      return EventCanPay(
-        answer: CanPayAnswer.fromJson(map['answer'] as Map<String, dynamic>),
       );
     case 'revoked':
       return EventRevoked(
@@ -4698,14 +4557,6 @@ ConnectErrorException _decodeConnectErrorException(Object? raw) {
   }
 }
 
-final class CanPayFfiCodec {
-  const CanPayFfiCodec._();
-
-  static String encode(CanPay value) => _encodeCanPay(value);
-
-  static CanPay decode(String raw) => _decodeCanPay(raw);
-}
-
 final class ConnectErrorFfiCodec {
   const ConnectErrorFfiCodec._();
 
@@ -5078,34 +4929,6 @@ BuildInfo _uniffiDecodeBuildInfo(Uint8List bytes) {
   final value = _uniffiReadBuildInfo(reader);
   if (!reader.isDone) {
     throw StateError('extra bytes remaining while decoding BuildInfo');
-  }
-  return value;
-}
-
-void _uniffiWriteCanPayAnswer(CanPayAnswer value, _UniFfiBinaryWriter writer) {
-  writer.writeI32(value.queryId.length);
-  writer.writeBytes(value.queryId);
-  _uniffiWriteCanPay(value.answer, writer);
-}
-
-Uint8List _uniffiEncodeCanPayAnswer(CanPayAnswer value) {
-  final writer = _UniFfiBinaryWriter();
-  _uniffiWriteCanPayAnswer(value, writer);
-  return writer.toBytes();
-}
-
-CanPayAnswer _uniffiReadCanPayAnswer(_UniFfiBinaryReader reader) {
-  return CanPayAnswer(
-    queryId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
-    answer: _uniffiReadCanPay(reader),
-  );
-}
-
-CanPayAnswer _uniffiDecodeCanPayAnswer(Uint8List bytes) {
-  final reader = _UniFfiBinaryReader(bytes);
-  final value = _uniffiReadCanPayAnswer(reader);
-  if (!reader.isDone) {
-    throw StateError('extra bytes remaining while decoding CanPayAnswer');
   }
   return value;
 }
@@ -6200,47 +6023,6 @@ WalletPaired _uniffiDecodeWalletPaired(Uint8List bytes) {
   return value;
 }
 
-void _uniffiWriteCanPay(CanPay value, _UniFfiBinaryWriter writer) {
-  final int tag = switch (value) {
-    CanPay.yes => 1,
-    CanPay.no => 2,
-    CanPay.unread => 3,
-    CanPay.limited => 4,
-  };
-  writer.writeI32(tag);
-}
-
-Uint8List _uniffiEncodeCanPay(CanPay value) {
-  final writer = _UniFfiBinaryWriter();
-  _uniffiWriteCanPay(value, writer);
-  return writer.toBytes();
-}
-
-CanPay _uniffiReadCanPay(_UniFfiBinaryReader reader) {
-  final int tag = reader.readI32();
-  switch (tag) {
-    case 1:
-      return CanPay.yes;
-    case 2:
-      return CanPay.no;
-    case 3:
-      return CanPay.unread;
-    case 4:
-      return CanPay.limited;
-    default:
-      throw StateError('Unknown CanPay variant tag: $tag');
-  }
-}
-
-CanPay _uniffiDecodeCanPay(Uint8List bytes) {
-  final reader = _UniFfiBinaryReader(bytes);
-  final value = _uniffiReadCanPay(reader);
-  if (!reader.isDone) {
-    throw StateError('extra bytes remaining while decoding CanPay');
-  }
-  return value;
-}
-
 void _uniffiWriteConnectError(ConnectError value, _UniFfiBinaryWriter writer) {
   if (value is ConnectErrorMalformed) {
     writer.writeI32(1);
@@ -6501,21 +6283,11 @@ void _uniffiWriteEvent(Event value, _UniFfiBinaryWriter writer) {
     writer.writeI32(17);
     _uniffiWriteHistoryAnswer(value.answer, writer);
   }
-  else if (value is EventCanPayQuery) {
-    writer.writeI32(18);
-    writer.writeI32(value.queryId.length);
-    writer.writeBytes(value.queryId);
-    writer.writeU64(value.zat);
-  }
-  else if (value is EventCanPay) {
-    writer.writeI32(19);
-    _uniffiWriteCanPayAnswer(value.answer, writer);
-  }
   else if (value is EventRevoked) {
-    writer.writeI32(20);
+    writer.writeI32(18);
   }
   else if (value is EventRekeyed) {
-    writer.writeI32(21);
+    writer.writeI32(19);
     writer.writeU32(value.epoch);
     if (value.reply == null) {
       writer.writeI8(0);
@@ -6525,7 +6297,7 @@ void _uniffiWriteEvent(Event value, _UniFfiBinaryWriter writer) {
     }
   }
   else if (value is EventIgnored) {
-    writer.writeI32(22);
+    writer.writeI32(20);
   }
   else {
     throw StateError('Unknown Event variant instance: $value');
@@ -6619,22 +6391,13 @@ Event _uniffiReadEvent(_UniFfiBinaryReader reader) {
         answer: _uniffiReadHistoryAnswer(reader),
       );
     case 18:
-      return EventCanPayQuery(
-        queryId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
-        zat: reader.readU64(),
-      );
-    case 19:
-      return EventCanPay(
-        answer: _uniffiReadCanPayAnswer(reader),
-      );
-    case 20:
       return const EventRevoked();
-    case 21:
+    case 19:
       return EventRekeyed(
         epoch: reader.readU32(),
         reply: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return _uniffiReadOutgoing(reader); })(),
       );
-    case 22:
+    case 20:
       return const EventIgnored();
     default:
       throw StateError('Unknown Event variant tag: $tag');
@@ -7167,16 +6930,6 @@ class ZeconnectFfiFfi {
     if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_address != 5496) {
       throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_answer_address`: expected 5496, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_address');
     }
-    final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_can_pay;
-    try {
-      final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_method_session_answer_can_pay');
-      _checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_can_pay = checksumFn();
-    } catch (err) {
-      throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_method_session_answer_can_pay`: $err');
-    }
-    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_can_pay != 9070) {
-      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_answer_can_pay`: expected 9070, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_can_pay');
-    }
     final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_history;
     try {
       final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_method_session_answer_history');
@@ -7256,16 +7009,6 @@ class ZeconnectFfiFfi {
     }
     if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_query_address != 37711) {
       throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_query_address`: expected 37711, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_query_address');
-    }
-    final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_query_can_pay;
-    try {
-      final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_method_session_query_can_pay');
-      _checksum_uniffi_zeconnect_ffi_checksum_method_session_query_can_pay = checksumFn();
-    } catch (err) {
-      throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_method_session_query_can_pay`: $err');
-    }
-    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_query_can_pay != 44532) {
-      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_query_can_pay`: expected 44532, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_query_can_pay');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_query_history;
     try {
@@ -9162,112 +8905,6 @@ class ZeconnectFfiFfi {
     }
   }
 
-  late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _sessionAnswerCanPayFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_method_session_answer_can_pay');
-
-  Outgoing sessionInvokeAnswerCanPay(int handle, CanPayAnswer answer, int now) {
-    final ffi.Pointer<_UniFfiFfiBufferElement> argBuf = calloc<_UniFfiFfiBufferElement>(5);
-    final ffi.Pointer<_UniFfiFfiBufferElement> returnBuf = calloc<_UniFfiFfiBufferElement>(7);
-    final foreignArgPtrs = <ffi.Pointer<ffi.Uint8>>[];
-    final rustRetBufferPtrs = <ffi.Pointer<_UniFfiRustBuffer>>[];
-    try {
-      final int clonedHandle;
-      {
-        final cloneStatusPtr = calloc<_UniFfiRustCallStatus>();
-        try {
-          cloneStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
-          cloneStatusPtr.ref.errorBuf
-            ..capacity = 0
-            ..len = 0
-            ..data = ffi.nullptr;
-          clonedHandle = _sessionClone(handle, cloneStatusPtr);
-          if (cloneStatusPtr.ref.code != _uniFfiRustCallStatusSuccess) {
-            throw StateError('UniFFI clone failed with status ${cloneStatusPtr.ref.code}');
-          }
-        } finally {
-          calloc.free(cloneStatusPtr);
-        }
-      }
-      (argBuf + 0).ref.u64 = clonedHandle;
-      final Uint8List answerBytes = _uniffiEncodeCanPayAnswer(answer);
-      final ffi.Pointer<ffi.Uint8> answerPtr = answerBytes.isEmpty ? ffi.nullptr : calloc<ffi.Uint8>(answerBytes.length);
-      if (answerBytes.isNotEmpty) { answerPtr.asTypedList(answerBytes.length).setAll(0, answerBytes); }
-      foreignArgPtrs.add(answerPtr);
-      final ffi.Pointer<_UniFfiRustCallStatus> answerFromBytesStatusPtr = calloc<_UniFfiRustCallStatus>();
-      answerFromBytesStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
-      answerFromBytesStatusPtr.ref.errorBuf
-        ..capacity = 0
-        ..len = 0
-        ..data = ffi.nullptr;
-      final ffi.Pointer<_UniFfiForeignBytes> answerForeignPtr = calloc<_UniFfiForeignBytes>();
-      answerForeignPtr.ref
-        ..len = answerBytes.length
-        ..data = answerPtr;
-      final _UniFfiRustBuffer answerRustBuffer = _uniFfiRustBufferFromBytes(answerForeignPtr.ref, answerFromBytesStatusPtr);
-      calloc.free(answerForeignPtr);
-      final int answerFromBytesCode = answerFromBytesStatusPtr.ref.code;
-      final _UniFfiRustBuffer answerFromBytesErrBuf = answerFromBytesStatusPtr.ref.errorBuf;
-      calloc.free(answerFromBytesStatusPtr);
-      if (answerFromBytesCode != _uniFfiRustCallStatusSuccess) {
-        final ffi.Pointer<_UniFfiRustBuffer> answerFromBytesErrBufPtr = calloc<_UniFfiRustBuffer>();
-        answerFromBytesErrBufPtr.ref
-          ..capacity = answerFromBytesErrBuf.capacity
-          ..len = answerFromBytesErrBuf.len
-          ..data = answerFromBytesErrBuf.data;
-        rustRetBufferPtrs.add(answerFromBytesErrBufPtr);
-        throw StateError('UniFFI rustbuffer_from_bytes failed with status $answerFromBytesCode');
-      }
-      (argBuf + 1).ref.u64 = answerRustBuffer.capacity;
-      (argBuf + 2).ref.u64 = answerRustBuffer.len;
-      (argBuf + 3).ref.ptr = answerRustBuffer.data.cast<ffi.Void>();
-      (argBuf + 4).ref.u64 = now;
-      _sessionAnswerCanPayFfiBuffer(argBuf, returnBuf);
-      final int statusCode = (returnBuf + 3).ref.i8;
-      if (statusCode != _uniFfiRustCallStatusSuccess) {
-        final ffi.Pointer<_UniFfiRustBuffer> errBufPtr = calloc<_UniFfiRustBuffer>();
-        errBufPtr.ref
-          ..capacity = (returnBuf + 4).ref.u64
-          ..len = (returnBuf + 5).ref.u64
-          ..data = (returnBuf + 6).ref.ptr.cast<ffi.Uint8>();
-        rustRetBufferPtrs.add(errBufPtr);
-        if (statusCode == _uniFfiRustCallStatusError) {
-          final Uint8List errBytes = errBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(errBufPtr.ref.data.asTypedList(errBufPtr.ref.len));
-          throw _uniffiLiftConnectErrorException(errBytes);
-        }
-        throw StateError('UniFFI ffibuffer call failed with status $statusCode');
-      }
-      final ffi.Pointer<_UniFfiRustBuffer> retBufPtr = calloc<_UniFfiRustBuffer>();
-      retBufPtr.ref
-        ..capacity = (returnBuf + 0).ref.u64
-        ..len = (returnBuf + 1).ref.u64
-        ..data = (returnBuf + 2).ref.ptr.cast<ffi.Uint8>();
-      rustRetBufferPtrs.add(retBufPtr);
-      final Uint8List retBytes = retBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(retBufPtr.ref.data.asTypedList(retBufPtr.ref.len));
-      return _uniffiDecodeOutgoing(retBytes);
-    } finally {
-      for (final ptr in foreignArgPtrs) {
-        if (ptr != ffi.nullptr) {
-          calloc.free(ptr);
-        }
-      }
-      for (final bufPtr in rustRetBufferPtrs) {
-        if (bufPtr.ref.data == ffi.nullptr && bufPtr.ref.len == 0 && bufPtr.ref.capacity == 0) {
-          continue;
-        }
-        final ffi.Pointer<_UniFfiRustCallStatus> freeStatusPtr = calloc<_UniFfiRustCallStatus>();
-        freeStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
-        freeStatusPtr.ref.errorBuf
-          ..capacity = 0
-          ..len = 0
-          ..data = ffi.nullptr;
-        _uniFfiRustBufferFree(bufPtr.ref, freeStatusPtr);
-        calloc.free(freeStatusPtr);
-        calloc.free(bufPtr);
-      }
-      calloc.free(argBuf);
-      calloc.free(returnBuf);
-    }
-  }
-
   late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _sessionAnswerHistoryFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_method_session_answer_history');
 
   Outgoing sessionInvokeAnswerHistory(int handle, HistoryAnswer answer) {
@@ -9969,81 +9606,6 @@ class ZeconnectFfiFfi {
       }
       (argBuf + 0).ref.u64 = clonedHandle;
       _sessionQueryAddressFfiBuffer(argBuf, returnBuf);
-      final int statusCode = (returnBuf + 3).ref.i8;
-      if (statusCode != _uniFfiRustCallStatusSuccess) {
-        final ffi.Pointer<_UniFfiRustBuffer> errBufPtr = calloc<_UniFfiRustBuffer>();
-        errBufPtr.ref
-          ..capacity = (returnBuf + 4).ref.u64
-          ..len = (returnBuf + 5).ref.u64
-          ..data = (returnBuf + 6).ref.ptr.cast<ffi.Uint8>();
-        rustRetBufferPtrs.add(errBufPtr);
-        if (statusCode == _uniFfiRustCallStatusError) {
-          final Uint8List errBytes = errBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(errBufPtr.ref.data.asTypedList(errBufPtr.ref.len));
-          throw _uniffiLiftConnectErrorException(errBytes);
-        }
-        throw StateError('UniFFI ffibuffer call failed with status $statusCode');
-      }
-      final ffi.Pointer<_UniFfiRustBuffer> retBufPtr = calloc<_UniFfiRustBuffer>();
-      retBufPtr.ref
-        ..capacity = (returnBuf + 0).ref.u64
-        ..len = (returnBuf + 1).ref.u64
-        ..data = (returnBuf + 2).ref.ptr.cast<ffi.Uint8>();
-      rustRetBufferPtrs.add(retBufPtr);
-      final Uint8List retBytes = retBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(retBufPtr.ref.data.asTypedList(retBufPtr.ref.len));
-      return _uniffiDecodeQuerySent(retBytes);
-    } finally {
-      for (final ptr in foreignArgPtrs) {
-        if (ptr != ffi.nullptr) {
-          calloc.free(ptr);
-        }
-      }
-      for (final bufPtr in rustRetBufferPtrs) {
-        if (bufPtr.ref.data == ffi.nullptr && bufPtr.ref.len == 0 && bufPtr.ref.capacity == 0) {
-          continue;
-        }
-        final ffi.Pointer<_UniFfiRustCallStatus> freeStatusPtr = calloc<_UniFfiRustCallStatus>();
-        freeStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
-        freeStatusPtr.ref.errorBuf
-          ..capacity = 0
-          ..len = 0
-          ..data = ffi.nullptr;
-        _uniFfiRustBufferFree(bufPtr.ref, freeStatusPtr);
-        calloc.free(freeStatusPtr);
-        calloc.free(bufPtr);
-      }
-      calloc.free(argBuf);
-      calloc.free(returnBuf);
-    }
-  }
-
-  late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _sessionQueryCanPayFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_method_session_query_can_pay');
-
-  QuerySent sessionInvokeQueryCanPay(int handle, int zat) {
-    final ffi.Pointer<_UniFfiFfiBufferElement> argBuf = calloc<_UniFfiFfiBufferElement>(2);
-    final ffi.Pointer<_UniFfiFfiBufferElement> returnBuf = calloc<_UniFfiFfiBufferElement>(7);
-    final foreignArgPtrs = <ffi.Pointer<ffi.Uint8>>[];
-    final rustRetBufferPtrs = <ffi.Pointer<_UniFfiRustBuffer>>[];
-    try {
-      final int clonedHandle;
-      {
-        final cloneStatusPtr = calloc<_UniFfiRustCallStatus>();
-        try {
-          cloneStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
-          cloneStatusPtr.ref.errorBuf
-            ..capacity = 0
-            ..len = 0
-            ..data = ffi.nullptr;
-          clonedHandle = _sessionClone(handle, cloneStatusPtr);
-          if (cloneStatusPtr.ref.code != _uniFfiRustCallStatusSuccess) {
-            throw StateError('UniFFI clone failed with status ${cloneStatusPtr.ref.code}');
-          }
-        } finally {
-          calloc.free(cloneStatusPtr);
-        }
-      }
-      (argBuf + 0).ref.u64 = clonedHandle;
-      (argBuf + 1).ref.u64 = zat;
-      _sessionQueryCanPayFfiBuffer(argBuf, returnBuf);
       final int statusCode = (returnBuf + 3).ref.i8;
       if (statusCode != _uniFfiRustCallStatusSuccess) {
         final ffi.Pointer<_UniFfiRustBuffer> errBufPtr = calloc<_UniFfiRustBuffer>();
@@ -12416,13 +11978,6 @@ final class Session {
     return _ffi.sessionInvokeAnswerAddress(_handle, answer);
   }
 
-  /// Wallet: answers a CanPayQuery once. Yes or No past the limit of
-  /// ACCESS §8 is refused; answer Limited.
-  Outgoing answerCanPay(CanPayAnswer answer, int now) {
-    _ensureOpen();
-    return _ffi.sessionInvokeAnswerCanPay(_handle, answer, now);
-  }
-
   /// Wallet: answers a HistoryQuery once.
   Outgoing answerHistory(HistoryAnswer answer) {
     _ensureOpen();
@@ -12467,12 +12022,6 @@ final class Session {
   QuerySent queryAddress() {
     _ensureOpen();
     return _ffi.sessionInvokeQueryAddress(_handle);
-  }
-
-  /// App: asks whether the account can pay `zat` now (ACCESS §8).
-  QuerySent queryCanPay(int zat) {
-    _ensureOpen();
-    return _ffi.sessionInvokeQueryCanPay(_handle, zat);
   }
 
   /// App: asks for a page of history (ACCESS §6, §7); `cursor` 0 for the newest.

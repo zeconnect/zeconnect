@@ -177,14 +177,11 @@ abstract final class AccessModule {
   /// Transactions of this session's address and requests (ACCESS §6).
   static const appHistory = 1 << 2;
 
-  /// Whether the account can pay an amount (ACCESS §8).
-  static const canPay = 1 << 3;
-
   /// Every transaction of the account from a chosen time (ACCESS §7).
   static const fullHistory = 1 << 4;
 
   /// Every module this package carries.
-  static const known = address | signIn | appHistory | canPay | fullHistory;
+  static const known = address | signIn | appHistory | fullHistory;
 }
 
 /// What a [HistoryHandler] is asked for (ACCESS §6, §7).
@@ -225,13 +222,6 @@ typedef SessionAddressHandler = Future<String> Function();
 /// refuses, answers unread.
 typedef HistoryHandler = Future<HistoryPage> Function(HistoryScope scope);
 
-/// Whether the account's spendable shielded balance covers [zat] plus the
-/// fee of one payment (ACCESS §8): [CanPay.yes] or [CanPay.no], or
-/// [CanPay.unread] when the balance is not known. Throwing answers unread;
-/// past the limit of ACCESS §8 the answer is [CanPay.limited] whatever this
-/// returns.
-typedef CanPayHandler = Future<CanPay> Function(int zat);
-
 enum SessionEnd { byApp, byWallet }
 
 /// The wake to deliver to the app once message 1 is stored, in a pairing of
@@ -261,7 +251,6 @@ class WalletConnector extends ChangeNotifier {
     this.accessModules = 0,
     this.sessionAddress,
     this.history,
-    this.canPay,
     @visibleForTesting Mailbox Function(MailboxRoute route, http.Client client)? mailboxFactory,
   })  : _http = httpClient ?? http.Client(),
         _newMailbox = mailboxFactory ?? ((route, client) => Mailbox(route, client: client)),
@@ -279,7 +268,6 @@ class WalletConnector extends ChangeNotifier {
     for (final (bit, handler, name) in [
       (AccessModule.address, sessionAddress, 'sessionAddress'),
       (history, this.history, 'history'),
-      (AccessModule.canPay, canPay, 'canPay'),
     ]) {
       if (accessModules & bit != 0 && handler == null) {
         throw ArgumentError('a wallet that supports this module answers it: pass $name');
@@ -301,8 +289,7 @@ class WalletConnector extends ChangeNotifier {
   /// The modules of ACCESS §2.1 this wallet offers ([AccessModule] bits);
   /// nonzero only with a hello that declares `access`. Each needs its
   /// handler: [sessionAddress] for address, [history] for appHistory and
-  /// fullHistory, [canPay] for canPay. signIn is answered by the person
-  /// ([answerSignIn]).
+  /// fullHistory. signIn is answered by the person ([answerSignIn]).
   final int accessModules;
 
   /// Answers AddressQuery (ACCESS §4).
@@ -310,9 +297,6 @@ class WalletConnector extends ChangeNotifier {
 
   /// Answers HistoryQuery (ACCESS §6, §7).
   final HistoryHandler? history;
-
-  /// Answers CanPayQuery (ACCESS §8).
-  final CanPayHandler? canPay;
   final WalletStore store;
   final Duration pollEvery;
 
@@ -1236,9 +1220,6 @@ class WalletConnector extends ChangeNotifier {
       case EventHistoryQuery(:final queryId, :final cursor, :final full):
         final out = await _answerHistory(s, queryId, cursor, full);
         _outbox.add(StoredFrame(f.relay, out.id, out.frame));
-      case EventCanPayQuery(:final queryId, :final zat):
-        final out = await _answerCanPay(s, queryId, zat);
-        _outbox.add(StoredFrame(f.relay, out.id, out.frame));
       case EventRevoked():
         _endSession(SessionEnd.byApp);
       case EventAccessGrant():
@@ -1246,7 +1227,6 @@ class WalletConnector extends ChangeNotifier {
       case EventSignInPending():
       case EventSignIn():
       case EventHistory():
-      case EventCanPay():
       case EventPaymentResult():
       case EventSwapPaymentResult():
       case EventRequestStatus():
@@ -1339,24 +1319,6 @@ class WalletConnector extends ChangeNotifier {
     } on Object catch (e) {
       lastError = e;
       return s.answerHistory(unread());
-    }
-  }
-
-  /// Asks [canPay] and seals its answer. A handler that throws answers
-  /// unread; past the core's limit (ACCESS §8) the answer is limited.
-  Future<Outgoing> _answerCanPay(Session s, Uint8List queryId, int zat) async {
-    CanPay answer;
-    try {
-      answer = await canPay!(zat);
-    } on Object catch (e) {
-      lastError = e;
-      answer = CanPay.unread;
-    }
-    try {
-      return s.answerCanPay(CanPayAnswer(queryId: queryId, answer: answer), _clock());
-    } on ConnectErrorException catch (e) {
-      lastError = e;
-      return s.answerCanPay(CanPayAnswer(queryId: queryId, answer: CanPay.limited), _clock());
     }
   }
 

@@ -27,7 +27,6 @@ const QUESTIONS = {
   2: (app) => [`Let ${app} recognise you?`, "Next time it will know it's you. Other places can't tell it's the same you."],
   4: (app) => [`Show ${app} the payments you made there?`, "Nothing from anywhere else."],
   16: (app) => [`Show ${app} your payments since 1 January?`, "Amounts and dates of every payment this year. It can keep this list."],
-  8: (app) => [`Let ${app} ask if you can afford something?`, "It only hears yes or no."],
 };
 /** 1 January of this year, local time, in Unix seconds: where a full history starts. */
 const yearStart = () => BigInt(Math.floor(new Date(new Date().getFullYear(), 0, 1).getTime() / 1000));
@@ -176,9 +175,6 @@ async function answer(c, ev) {
     }
     case "historyQuery":
       return send(c, c.session.answerHistory(ev.queryId, ev.full, c.pairedAt, now()));
-    case "canPayQuery": {
-      return send(c, c.session.answerCanPay(ev.queryId, ev.zat, now()).outgoing);
-    }
   }
 }
 

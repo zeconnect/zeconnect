@@ -20,7 +20,7 @@ requires. "CONNECT §n" names section n of that ZIP; §n alone names a section
 of this document.
 
 A **module** is one access capability an app may ask for and a person may
-grant: an address, a sign-in, a view of history, a check of funds. Modules
+grant: an address, a sign-in, a view of history. Modules
 are independent: each has its own bit, its own message types and its own
 rules, and any one of them can be implemented, left out or withdrawn without
 changing the others.
@@ -39,11 +39,11 @@ request any payment.
 Every module is asked for, shown and granted separately, and the person may
 refuse any of them. Defaults reveal the least: each app gets an address no
 other app was given, a sign-in key no other site shares, a history limited
-to its own transactions, and a funds check that answers yes or no. No module
+to its own transactions. No module
 hands over a viewing key.
 
 The extension adds two WalletHello capability bits and message types
-0x40..=0x49. A wallet that sets neither bit carries none of it.
+0x40..=0x47. A wallet that sets neither bit carries none of it.
 
 
 # Motivation
@@ -91,7 +91,7 @@ This ZIP assigns two WalletHello capability bits (CONNECT §6.1):
 
 | Bit | Name | Meaning |
 |---|---|---|
-| 6 | `access` | W takes AccessRequest (§2) and the module messages of §4..§8 for the modules it grants |
+| 6 | `access` | W takes AccessRequest (§2) and the module messages of §4..§7 for the modules it grants |
 | 7 | `viewOnly` | W takes an AppHello with `max_zat` = 0 (§3) |
 
 Either bit MAY be set without the other. A sends no message of this ZIP to a
@@ -115,10 +115,9 @@ AccessGrant   (0x41): request_id [16]  the request's, or all zero (§2.3)
 | 0 | `address` | 0x42, 0x43 (§4) |
 | 1 | `signIn` | 0x44, 0x45 (§5) |
 | 2 | `appHistory` | 0x46, 0x47 (§6) |
-| 3 | `canPay` | 0x48, 0x49 (§8) |
 | 4 | `fullHistory` | 0x46, 0x47 (§7) |
 
-Bits 5..=31 are unassigned. A new module takes the next free bit and new
+Bit 3 and bits 5..=31 are unassigned. A new module takes the next free bit and new
 message types; it changes no other module.
 
 ### 2.2 Rules
@@ -167,7 +166,7 @@ With W's `viewOnly` bit set, A MAY send `max_zat` = 0 in its AppHello. W's
 pairing screen then says that the app cannot request payments, and W MUST
 refuse every PaymentRequest (0x10) and SwapPaymentRequest (0x16) in the
 session. A view-only app uses §6.5 TxStatusQuery and the modules of this ZIP
-only; `canPay` (§8) has no amount it may ask about. A W without `viewOnly`
+only. A W without `viewOnly`
 refuses `max_zat` = 0 as CONNECT §6.1 already requires, and A does not send
 a view-only AppHello to such a W: it ends the pairing at message 1.
 
@@ -304,22 +303,7 @@ amounts and times of every transaction from `since` on, and that it can keep
 them. Every answer under `fullHistory` carries the grant's `since`; A MUST
 refuse one that does not.
 
-## 8. Module `canPay`
-
-```
-CanPayQuery  (0x48): query_id [16]
-                     zat      u64   1..=max_zat of the session
-CanPayAnswer (0x49): query_id [16]
-                     answer   u8    0 yes, 1 no, 2 unread, 3 limited
-```
-
-`yes` means the account's spendable shielded balance covers `zat` plus a fee
-for one payment. W answers at most 4 distinct `zat` values in any 24 hours of
-a session and answers 3 to any further value, so a session learns at most
-4 bits of the balance a day. A value already answered in the window may be
-answered again; answers 2 and 3 do not count.
-
-## 9. Type registry
+## 8. Type registry
 
 | Type | Name | Direction |
 |---|---|---|
@@ -331,13 +315,11 @@ answered again; answers 2 and 3 do not count.
 | 0x45 | SignInPart | W → A |
 | 0x46 | HistoryQuery | A → W, `appHistory` or `fullHistory` granted |
 | 0x47 | HistoryAnswer | W → A |
-| 0x48 | CanPayQuery | A → W, `canPay` granted |
-| 0x49 | CanPayAnswer | W → A |
 
-0x4A..=0x4F are reserved for modules of this ZIP. Queries follow CONNECT §6.4
+0x48..=0x4F are reserved for modules of this ZIP. Queries follow CONNECT §6.4
 for open-query limits and for refusing an answer to no open query.
 
-## 10. Replacing algorithms
+## 9. Replacing algorithms
 
 Three layers can each be replaced without the others:
 
@@ -366,8 +348,6 @@ Three layers can each be replaced without the others:
   origin and relays it there signs the person in at that origin. A verifier
   SHOULD treat a zeconnect sign-in as proof that the wallet's holder
   approved a sign-in, not as phishing-resistant authentication.
-- **`canPay` leaks bits.** Each answer gives at most one bit about the
-  balance; the 4-value limit bounds the rate.
 - **`fullHistory` is the largest grant.** It is the only module that shows
   what the account did outside this app. It has its own bit so that a
   wallet can omit it entirely.

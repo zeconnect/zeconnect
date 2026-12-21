@@ -42,9 +42,9 @@ impl V6 for Session {
     fn to_v6(&self) -> Vec<u8> {
         let mut b = self.to_bytes().unwrap().to_vec();
         // swap pending count 2, access supported 4, granted 4, since 8,
-        // open count 1, canPay count 1
-        assert_eq!((b[0], &b[b.len() - 20..]), (8, &[0u8; 20][..]), "version 8, no swap pending, no access state");
-        b.truncate(b.len() - 20);
+        // open count 1
+        assert_eq!((b[0], &b[b.len() - 19..]), (9, &[0u8; 19][..]), "version 9, no swap pending, no access state");
+        b.truncate(b.len() - 19);
         b[0] = 6;
         b
     }
@@ -2300,7 +2300,7 @@ fn swap_result_fields() {
     assert_eq!(SwapPaymentResult::decode(&w.0).err(), Some(Error::Swap("provider")));
 }
 
-/// Saved and restored (state version 8, and 7), a swap request keeps its kind.
+/// Saved and restored (state version 9, and 7), a swap request keeps its kind.
 #[test]
 fn swap_pending_survives_save_and_restore() {
     let (mut a, mut w) = swap_pair(105);
@@ -2311,7 +2311,7 @@ fn swap_pending_survives_save_and_restore() {
     assert_ne!(sid, pid);
     for s in [&mut a, &mut w] {
         let saved = s.to_bytes().unwrap();
-        assert_eq!(saved[0], 8);
+        assert_eq!(saved[0], 9);
         let back = Session::from_bytes(&saved).unwrap();
         assert_eq!(back.to_bytes().unwrap(), saved);
         *s = back;
@@ -2324,12 +2324,12 @@ fn swap_pending_survives_save_and_restore() {
     // a swap id not pending, or listed twice, is refused on load
     let (mut a2, _) = swap_pair(106);
     let (sid2, _) = a2.request_swap_payment(&swap_req(5000), &mut rng()).unwrap();
-    // version 7: version 8 without its 18 bytes of empty access state
-    let v8 = a2.to_bytes().unwrap();
-    assert_eq!(&v8[v8.len() - 18..], &[0u8; 18][..]);
-    let mut good = v8[..v8.len() - 18].to_vec();
+    // version 7: version 9 without its 17 bytes of empty access state
+    let v9 = a2.to_bytes().unwrap();
+    assert_eq!(&v9[v9.len() - 17..], &[0u8; 17][..]);
+    let mut good = v9[..v9.len() - 17].to_vec();
     good[0] = 7;
-    assert_eq!(Session::from_bytes(&good).unwrap().to_bytes().unwrap(), v8);
+    assert_eq!(Session::from_bytes(&good).unwrap().to_bytes().unwrap(), v9);
     let n = good.len();
     assert_eq!(&good[n - 18..], &[&[0u8, 1][..], &sid2[..]].concat()[..]);
     let refused = Some(Error::Malformed("swap pending id not pending once"));
@@ -2879,14 +2879,14 @@ fn a_wake_is_only_the_exact_wake_text_on_the_link() {
 // ------------------------------------------------------------ access modules (ACCESS)
 
 use crate::access::{
-    AccessGrant, AccessRequest, CanPay, CanPayAnswer, HistoryAnswer, HistoryEntry, HistoryState, Modules, SignInAlg,
+    AccessGrant, AccessRequest, HistoryAnswer, HistoryEntry, HistoryState, Modules, SignInAlg,
     SignInOutcome,
 };
 use crate::messages::{CAP_ACCESS, CAP_VIEW_ONLY};
 use crate::session::{T_ACCESS_GRANT, T_ACCESS_REQUEST, T_ADDRESS_QUERY, T_HISTORY_ANSWER};
 
 const ACCESS_CAPS: u32 = CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_ACCESS;
-const OFFERED: Modules = Modules::ADDRESS.union(Modules::SIGN_IN).union(Modules::APP_HISTORY).union(Modules::CAN_PAY);
+const OFFERED: Modules = Modules::ADDRESS.union(Modules::SIGN_IN).union(Modules::APP_HISTORY);
 
 fn access_pair(seed: u8) -> (Session, Session) {
     let (pa, pw) = pair_hellos(seed, WalletHello { caps: ACCESS_CAPS, ..wh() }, ah());
@@ -2942,7 +2942,7 @@ fn grants_hold_only_what_was_asked_or_held() {
     assert!(req.modules.contains(unknown));
     let over = Some(Error::Access("granted a module that was neither held nor asked for"));
     // original: granting a module not asked for
-    assert_eq!(w.grant_access(Some(rid), OFFERED, Modules::CAN_PAY, 0).err(), over);
+    assert_eq!(w.grant_access(Some(rid), OFFERED, Modules::APP_HISTORY, 0).err(), over);
     // variants: an unknown bit offered, a request never sent, the withdrawal id
     assert!(w.grant_access(Some(rid), OFFERED.union(unknown), Modules::ADDRESS, 0).is_err());
     assert_eq!(w.grant_access(Some([9; 16]), OFFERED, Modules::ADDRESS, 0).err(), Some(Error::UnknownRequest));
@@ -2958,7 +2958,7 @@ fn grants_hold_only_what_was_asked_or_held() {
     // a hostile wallet's grant beyond the request is refused by the app
     let (rid2, f) = a.request_access(Modules::ADDRESS, &mut rng()).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
-    let wide = AccessGrant { request_id: rid2, supported: OFFERED, granted: Modules::ADDRESS.union(Modules::CAN_PAY), since: 0 };
+    let wide = AccessGrant { request_id: rid2, supported: OFFERED, granted: Modules::ADDRESS.union(Modules::SIGN_IN), since: 0 };
     let f = w.seal(T_ACCESS_GRANT, &wide.encode().unwrap()).unwrap();
     assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), over);
     assert_eq!(a.granted_modules(), Modules::ADDRESS);
@@ -3042,20 +3042,19 @@ fn sign_in_crosses_in_parts_for_every_algorithm() {
 fn an_open_module_query_survives_restore() {
     // The app is saved and restored while each module query is open; the
     // restored app holds the query and takes its answer.
-    let mods = Modules::ADDRESS.union(Modules::APP_HISTORY).union(Modules::CAN_PAY);
+    let mods = Modules::ADDRESS.union(Modules::APP_HISTORY);
     let (mut a, mut w) = access_pair(121);
     grant(&mut a, &mut w, mods, mods, 0);
     let mut ids = Seeded([0x49; 32], 0);
     let (addr, qa) = a.query_address(&mut ids).unwrap();
     let (hist, qh) = a.query_history(0, &mut ids).unwrap();
-    let (pay, qp) = a.query_can_pay(1000, &mut ids).unwrap();
     let held = a.pending_queries().to_vec();
-    assert_eq!(held.len(), 3);
+    assert_eq!(held.len(), 2);
     let saved = a.to_bytes().unwrap();
     let mut a = Session::from_bytes(&saved).unwrap();
     assert_eq!(a.pending_queries(), &held[..]);
     assert_eq!(a.to_bytes().unwrap(), saved);
-    for q in [&qa, &qh, &qp] {
+    for q in [&qa, &qh] {
         w.receive(&q.id, &q.frame, &mut rng()).unwrap();
     }
     let f = w.answer_address(addr, &test_ua(4)).unwrap();
@@ -3063,23 +3062,21 @@ fn an_open_module_query_survives_restore() {
     let page = HistoryAnswer { query_id: hist, read: true, since: 0, next: 0, entries: vec![history_entry(1, NOW)] };
     let f = w.answer_history(&page).unwrap();
     assert_eq!(deliver(&mut w, &mut a, &f).unwrap(), Event::History(page));
-    let f = w.answer_can_pay(&CanPayAnswer { query_id: pay, answer: CanPay::Yes }, NOW).unwrap();
-    assert!(matches!(deliver(&mut w, &mut a, &f).unwrap(), Event::CanPay(CanPayAnswer { answer: CanPay::Yes, .. })));
     assert!(a.pending_queries().is_empty());
 }
 
 #[test]
 fn a_state_before_version_8_holds_no_module_query() {
-    // Version 7 is version 8 without its access state: its open queries are
+    // Version 7 is version 9 without its access state: its open queries are
     // request and tx-status queries only, and a module query kind is refused.
     let (mut a, _) = swap_pair(122);
     let (qid, _) = a.query_tx_status(&[[0x5A; 32]], &mut rng()).unwrap();
-    let v8 = a.to_bytes().unwrap();
-    assert_eq!(&v8[v8.len() - 18..], &[0u8; 18][..]);
-    let mut v7 = v8[..v8.len() - 18].to_vec();
+    let v9 = a.to_bytes().unwrap();
+    assert_eq!(&v9[v9.len() - 17..], &[0u8; 17][..]);
+    let mut v7 = v9[..v9.len() - 17].to_vec();
     v7[0] = 7;
     // legitimate: the tx-status query restores from version 7
-    assert_eq!(Session::from_bytes(&v7).unwrap().to_bytes().unwrap(), v8);
+    assert_eq!(Session::from_bytes(&v7).unwrap().to_bytes().unwrap(), v9);
     let at = v7.windows(17).position(|w| w[..16] == qid && w[16] == 1).unwrap() + 16;
     assert_eq!(v7.windows(17).filter(|w| w[..16] == qid).count(), 1);
     for kind in [2u8, 3, 4, 5] {
@@ -3122,36 +3119,56 @@ fn history_pages_and_full_history_since() {
     assert!(w.grant_access(Some(rid), all, Modules::FULL_HISTORY, NOW - 1000).is_ok());
 }
 
-#[test]
-fn can_pay_is_limited_and_survives_restore() {
-    let (mut a, mut w) = access_pair(120);
-    grant(&mut a, &mut w, Modules::CAN_PAY, Modules::CAN_PAY, 0);
-    let mut ids = Seeded([0x48; 32], 0);
-    let mut ask = |a: &mut Session, w: &mut Session, zat: u64| {
-        let (qid, q) = a.query_can_pay(zat, &mut ids).unwrap();
-        assert!(matches!(w.receive(&q.id, &q.frame, &mut rng()).unwrap(), Event::CanPayQuery(_)));
-        qid
-    };
-    for zat in [1000, 2000, 3000, 4000] {
-        let qid = ask(&mut a, &mut w, zat);
-        let f = w.answer_can_pay(&CanPayAnswer { query_id: qid, answer: CanPay::Yes }, NOW).unwrap();
-        assert!(matches!(deliver(&mut w, &mut a, &f).unwrap(), Event::CanPay(_)));
+/// `v9` as version 8: the version byte 8 and, after the access state that
+/// ends it, a funds-check ledger of `ledger` (count, then zat u64 + time u64 each).
+fn as_v8(v9: &[u8], count: u8, entries: &[(u64, u64)]) -> Vec<u8> {
+    let mut b = v9.to_vec();
+    assert_eq!(b[0], 9);
+    b[0] = 8;
+    b.push(count);
+    for (z, at) in entries {
+        b.extend_from_slice(&z.to_be_bytes());
+        b.extend_from_slice(&at.to_be_bytes());
     }
-    let mut w = Session::from_bytes(&w.to_bytes().unwrap()).unwrap();
-    // a fifth value inside the window is not answered yes or no
-    let qid = ask(&mut a, &mut w, 5000);
-    let limit = Some(Error::Access("canPay limit reached: answer Limited"));
-    assert_eq!(w.answer_can_pay(&CanPayAnswer { query_id: qid, answer: CanPay::No }, NOW + 1).err(), limit);
-    // a value already answered is free; Limited always is
-    let again = ask(&mut a, &mut w, 2000);
-    assert!(w.answer_can_pay(&CanPayAnswer { query_id: again, answer: CanPay::Yes }, NOW + 1).is_ok());
-    let f = w.answer_can_pay(&CanPayAnswer { query_id: qid, answer: CanPay::Limited }, NOW + 1).unwrap();
-    assert!(matches!(deliver(&mut w, &mut a, &f).unwrap(), Event::CanPay(CanPayAnswer { answer: CanPay::Limited, .. })));
-    // past the window the new value is answered
-    let qid = ask(&mut a, &mut w, 5000);
-    assert!(w.answer_can_pay(&CanPayAnswer { query_id: qid, answer: CanPay::Yes }, NOW + 86_400).is_ok());
-    // over the session's max_zat it is not asked
-    assert!(a.query_can_pay(ah().max_zat + 1, &mut rng()).is_err());
+    b
+}
+
+#[test]
+fn a_version_8_state_loads_without_its_funds_check() {
+    // Version 8 kept a funds-check ledger and could hold an open funds
+    // check (query kind 5); both are read and dropped, and the session
+    // saves again as version 9.
+    let (mut a, mut w) = access_pair(120);
+    grant(&mut a, &mut w, Modules::APP_HISTORY, Modules::APP_HISTORY, 0);
+    let (qid, _) = a.query_history(7, &mut rng()).unwrap();
+    let v9 = a.to_bytes().unwrap();
+    // original: a full ledger of four
+    let full = as_v8(&v9, 4, &[(1, NOW), (2, NOW), (3, NOW), (4, NOW)]);
+    assert_eq!(Session::from_bytes(&full).unwrap().to_bytes().unwrap(), v9);
+    // legitimate: an empty ledger, and the wallet side
+    assert_eq!(Session::from_bytes(&as_v8(&v9, 0, &[])).unwrap().to_bytes().unwrap(), v9);
+    let wv9 = w.to_bytes().unwrap();
+    assert_eq!(Session::from_bytes(&as_v8(&wv9, 1, &[(5, NOW)])).unwrap().to_bytes().unwrap(), wv9);
+    // variants: more than four entries, a ledger cut short, a ledger after version 9's end
+    let five = as_v8(&v9, 5, &[(1, NOW), (2, NOW), (3, NOW), (4, NOW), (5, NOW)]);
+    assert_eq!(Session::from_bytes(&five).err(), Some(Error::Malformed("funds-check ledger")));
+    let mut short = as_v8(&v9, 2, &[(1, NOW), (2, NOW)]);
+    short.truncate(short.len() - 1);
+    assert!(Session::from_bytes(&short).is_err());
+    let mut extra = v9.to_vec();
+    extra.push(0);
+    assert!(Session::from_bytes(&extra).is_err());
+    // an open funds check (kind 5, + zat u64) is dropped from version 8 ...
+    let at = v9.windows(17).position(|x| x[..16] == qid && x[16] == 4).unwrap() + 16;
+    assert_eq!(v9.windows(17).filter(|x| x[..16] == qid).count(), 1);
+    let mut check = as_v8(&v9, 0, &[]);
+    check[at] = 5;
+    let back = Session::from_bytes(&check).unwrap();
+    assert!(back.pending_queries().is_empty());
+    // ... and refused in version 9
+    let mut bad = v9.to_vec();
+    bad[at] = 5;
+    assert_eq!(Session::from_bytes(&bad).err(), Some(Error::Malformed("query kind")));
 }
 
 #[test]
@@ -3174,9 +3191,8 @@ fn view_only_pairs_only_with_a_wallet_that_takes_it() {
     body.extend_from_slice(uri.as_bytes());
     let f = a.seal(T_PAYMENT_REQUEST, &body).unwrap();
     assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), refused);
-    // canPay has no amount to ask about; the modules still work
-    grant(&mut a, &mut w, Modules::ADDRESS.union(Modules::CAN_PAY), Modules::ADDRESS.union(Modules::CAN_PAY), 0);
-    assert!(a.query_can_pay(1, &mut rng()).is_err());
+    // the modules still work
+    grant(&mut a, &mut w, Modules::ADDRESS, Modules::ADDRESS, 0);
     assert!(a.query_address(&mut rng()).is_ok());
     // variant: a wallet without viewOnly is not paired, by either side
     let mut ra = Seeded([122; 32], 0);
@@ -3202,7 +3218,7 @@ fn access_state_survives_restore_and_refuses_inconsistency() {
     w.receive(&q.id, &q.frame, &mut rng()).unwrap();
     for s in [&a, &w] {
         let b = s.to_bytes().unwrap();
-        assert_eq!(b[0], 8);
+        assert_eq!(b[0], 9);
         let back = Session::from_bytes(&b).unwrap();
         assert_eq!(back.to_bytes().unwrap(), b);
         assert_eq!(back.granted_modules(), Modules::APP_HISTORY);
@@ -3211,8 +3227,8 @@ fn access_state_survives_restore_and_refuses_inconsistency() {
     // an open history query with its grant gone is refused on load
     let b = w.to_bytes().unwrap();
     let n = b.len();
-    // tail: supported 4, granted 4, since 8, open count 1 + one 20, canPay count 1
-    let granted_at = n - 1 - 21 - 8 - 4;
+    // tail: supported 4, granted 4, since 8, open count 1 + one 20
+    let granted_at = n - 21 - 8 - 4;
     assert_eq!(&b[granted_at..granted_at + 4], &Modules::APP_HISTORY.bits().to_be_bytes());
     let mut bad = b.to_vec();
     bad[granted_at..granted_at + 4].copy_from_slice(&Modules::ADDRESS.bits().to_be_bytes());
@@ -3232,21 +3248,8 @@ fn access_state_survives_restore_and_refuses_inconsistency() {
 
 #[test]
 fn saved_access_state_refusals() {
-    use crate::access::{CanPayLedger, SignInAssembly};
+    use crate::access::SignInAssembly;
     use crate::codec::{Reader, Writer};
-    let ledger = |n: u8, zats: &[u64]| {
-        let mut w = Writer::default();
-        w.u8(n);
-        for z in zats {
-            w.u64(*z).u64(NOW);
-        }
-        CanPayLedger::read(&mut Reader::new(&w.0)).map(|_| ())
-    };
-    let bad = Err(Error::Malformed("canPay ledger"));
-    assert_eq!(ledger(4, &[1, 2, 3, 4]), Ok(()));
-    assert_eq!(ledger(5, &[1, 2, 3, 4, 5]), bad);
-    assert_eq!(ledger(2, &[7, 7]), bad);
-    assert_eq!(ledger(0, &[]), Ok(()));
     // sign-in parts in flight: some received, never none or all
     let asm = |parts: u8, slots: &[Option<usize>]| {
         let mut w = Writer::default();
@@ -3270,13 +3273,13 @@ fn saved_access_state_refusals() {
     assert_eq!(asm(2, &[Some(10), Some(10)]), parts);
     assert_eq!(asm(2, &[Some(4001), None]), Err(Error::Malformed("sign-in part")));
     assert_eq!(SignInAssembly::read(&mut Reader::new(&[2])).map(|_| ()), Err(Error::Malformed("flag")));
-    // the session's access tail: supported 4, granted 4, since 8, open, canPay
+    // the session's access tail: supported 4, granted 4, since 8, open
     let (mut a, mut w) = access_pair(126);
     grant(&mut a, &mut w, Modules::ADDRESS, Modules::ADDRESS, 0);
     let b = a.to_bytes().unwrap().to_vec();
     let n = b.len();
     assert!(Session::from_bytes(&b).is_ok());
-    let tail = n - 18;
+    let tail = n - 17;
     let with = |f: &dyn Fn(&mut Vec<u8>)| {
         let mut x = b.clone();
         f(&mut x);
@@ -3289,13 +3292,12 @@ fn saved_access_state_refusals() {
     // five open requests; one id twice
     let opens = |k: u8, same: bool| {
         move |x: &mut Vec<u8>| {
-            x.truncate(n - 2);
+            x.truncate(n - 1);
             x.push(k);
             for i in 0..k {
                 x.extend_from_slice(&[if same { 1 } else { i + 1 }; 16]);
                 x.extend_from_slice(&1u32.to_be_bytes());
             }
-            x.push(0);
         }
     };
     assert!(with(&opens(4, false)).is_none());

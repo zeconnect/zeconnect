@@ -18,7 +18,7 @@ use zcash_address::unified::{self, Encoding, Receiver, Revision, Uitem};
 use zcash_address::{ToAddress, ZcashAddress};
 use zcash_protocol::consensus::NetworkType;
 use zeconnect as core;
-use zeconnect::access::{CanPay, CanPayAnswer, HistoryAnswer, HistoryEntry, HistoryState, Modules};
+use zeconnect::access::{HistoryAnswer, HistoryEntry, HistoryState, Modules};
 use zeconnect::crypto::{Entropy, OsEntropy};
 use zeconnect::messages::{Network, PaymentResult, RequestState, RequestStatusAnswer, ResultStatus, WalletHello};
 
@@ -38,9 +38,6 @@ pub const PRETEND_HISTORY: [(u64, u64, u64); 6] = [
 
 /// 1.29 ZEC: what [`PRETEND_HISTORY`] adds up to.
 pub const PRETEND_BALANCE_ZAT: u64 = 129_000_000;
-
-/// The fee a `canPay` answer adds to the amount asked about.
-pub const PRETEND_FEE_ZAT: u64 = 10_000;
 
 /// The pretend chain tip, and the blocks a day (75-second blocks).
 const PRETEND_TIP: u32 = 3_400_000;
@@ -181,7 +178,7 @@ pub struct Payment {
 /// `payments`), "requestStatusQuery" (`queryId`, `requestId`),
 /// "accessRequest" (`requestId`, `modules`), "addressQuery" (`queryId`),
 /// "signInRequest" (`queryId`, `origin`), "historyQuery" (`queryId`,
-/// `full`), "canPayQuery" (`queryId`, `zat`), "rekeyed" (`reply` when
+/// `full`), "rekeyed" (`reply` when
 /// there is a frame to PUT), "revoked", "ignored", or "other" for a message
 /// this wallet does not take.
 #[wasm_bindgen(getter_with_clone)]
@@ -196,7 +193,6 @@ pub struct WalletEvent {
     pub modules: Option<u32>,
     pub origin: Option<String>,
     pub full: Option<bool>,
-    pub zat: Option<u64>,
     pub reply: Option<Outgoing>,
 }
 
@@ -210,7 +206,6 @@ impl WalletEvent {
             modules: None,
             origin: None,
             full: None,
-            zat: None,
             reply: None,
         }
     }
@@ -264,7 +259,6 @@ impl WalletSession {
             E::AddressQuery(q) => WalletEvent::query("addressQuery", q.query_id),
             E::SignInRequest(r) => WalletEvent { origin: Some(r.origin), ..WalletEvent::query("signInRequest", r.query_id) },
             E::HistoryQuery { query, full } => WalletEvent { full: Some(full), ..WalletEvent::query("historyQuery", query.query_id) },
-            E::CanPayQuery(q) => WalletEvent { zat: Some(q.zat), ..WalletEvent::query("canPayQuery", q.query_id) },
             E::Rekeyed { reply, .. } => WalletEvent { reply: reply.map(Into::into), ..WalletEvent::kind("rekeyed") },
             E::Revoked => WalletEvent::kind("revoked"),
             E::Ignored => WalletEvent::kind("ignored"),
@@ -361,31 +355,6 @@ impl WalletSession {
         Ok(self.inner.answer_history(&answer).map_err(err)?.into())
     }
 
-    /// Answers a canPay query (ACCESS §8) against [`PRETEND_BALANCE_ZAT`]:
-    /// yes when the balance covers `zat` and [`PRETEND_FEE_ZAT`]. Past four
-    /// amounts in a day the answer is `limited`. Returns the answer given
-    /// ("yes", "no" or "limited") and the frame.
-    #[wasm_bindgen(js_name = answerCanPay)]
-    pub fn answer_can_pay(&mut self, query_id: &[u8], zat: u64, now: u64) -> Result<CanPayReply, JsError> {
-        let query_id = fixed(query_id, "query id")?;
-        let yes = zat.checked_add(PRETEND_FEE_ZAT).is_some_and(|need| need <= PRETEND_BALANCE_ZAT);
-        let answer = if yes { CanPay::Yes } else { CanPay::No };
-        let (answer, out) = match self.inner.answer_can_pay(&CanPayAnswer { query_id, answer }, now) {
-            Ok(out) => (answer, out),
-            Err(core::Error::Access(_)) => {
-                let out = self.inner.answer_can_pay(&CanPayAnswer { query_id, answer: CanPay::Limited }, now).map_err(err)?;
-                (CanPay::Limited, out)
-            }
-            Err(e) => return Err(err(e)),
-        };
-        let answer = match answer {
-            CanPay::Yes => "yes",
-            CanPay::No => "no",
-            _ => "limited",
-        };
-        Ok(CanPayReply { answer: answer.to_owned(), outgoing: out.into() })
-    }
-
     /// Ends the session (§5.4); the frame tells the app.
     pub fn revoke(&mut self) -> Result<Outgoing, JsError> {
         Ok(self.inner.revoke().map_err(err)?.into())
@@ -396,13 +365,6 @@ impl WalletSession {
     pub fn request_code(&self, request_id: &[u8]) -> Result<String, JsError> {
         self.inner.request_code(&fixed(request_id, "request id")?).map_err(err)
     }
-}
-
-/// What [`WalletSession::answer_can_pay`] answered, and the frame to PUT.
-#[wasm_bindgen(getter_with_clone)]
-pub struct CanPayReply {
-    pub answer: String,
-    pub outgoing: Outgoing,
 }
 
 /// [`PRETEND_HISTORY`] from `since` on, as history entries at `now`. Each

@@ -1,7 +1,7 @@
 //! Writes access module vectors as JSON (docs/ACCESS.md) for the differential
 //! lane (diff/access_ref.py):
 //!
-//! - `bodies`: one body of each type 0x40..=0x49 per case, with its fields;
+//! - `bodies`: one body of each type 0x40..=0x47 per case, with its fields;
 //! - `mutations`: each body with one byte changed, cut or added, and the
 //!   core's verdict on it (`ok` or the error);
 //! - `addresses`: generated Unified Addresses and the core's §4 verdict;
@@ -118,8 +118,8 @@ fn sign_in_request(d: &mut Draw) -> SignInRequest {
     }
 }
 
-/// One body of each type, with its fields and the network or max_zat it
-/// is checked under.
+/// One body of each type, with its fields and the network it is checked
+/// under.
 fn bodies(i: u32) -> Vec<Value> {
     let mut d = Draw::new("bodies", i);
     let mut out = Vec::new();
@@ -164,19 +164,11 @@ fn bodies(i: u32) -> Vec<Value> {
     v["type"] = json!(0x47);
     v["body"] = json!(h(&ha.encode().unwrap()));
     out.push(v);
-    let max_zat = 1 + d.below(21_000_000 * 100_000_000);
-    let zat = 1 + d.below(max_zat);
-    let cq = CanPayQuery { query_id: d.bytes(), zat };
-    out.push(json!({"type": 0x48, "body": h(&cq.encode(max_zat).unwrap()), "query_id": h(&cq.query_id), "zat": cq.zat,
-                    "max_zat": max_zat}));
-    let answer = [CanPay::Yes, CanPay::No, CanPay::Unread, CanPay::Limited][d.below(4) as usize];
-    let ca = CanPayAnswer { query_id: d.bytes(), answer };
-    out.push(json!({"type": 0x49, "body": h(&ca.encode()), "query_id": h(&ca.query_id), "answer": answer as u8}));
     out
 }
 
 /// The core's verdict on `body` as a message of type `ty`, under the
-/// network or max_zat of the body it came from.
+/// network of the body it came from.
 fn decide(ty: u64, body: &[u8], from: &Value) -> String {
     let net = if from["network"] == 0 { Network::Main } else { Network::Test };
     match ty {
@@ -187,9 +179,7 @@ fn decide(ty: u64, body: &[u8], from: &Value) -> String {
         0x44 => verdict(SignInRequest::decode(body)),
         0x45 => verdict(SignInPart::decode(body)),
         0x46 => verdict(HistoryQuery::decode(body)),
-        0x47 => verdict(HistoryAnswer::decode(body)),
-        0x48 => verdict(CanPayQuery::decode(body, from["max_zat"].as_u64().unwrap())),
-        _ => verdict(CanPayAnswer::decode(body)),
+        _ => verdict(HistoryAnswer::decode(body)),
     }
 }
 
@@ -227,10 +217,8 @@ fn mutations(i: u32, bodies: &[Value]) -> Vec<Value> {
 
 fn mutated(ty: u64, m: Vec<u8>, from: &Value) -> Value {
     let mut v = json!({"type": ty, "body": h(&m), "verdict": decide(ty, &m, from)});
-    for key in ["network", "max_zat"] {
-        if !from[key].is_null() {
-            v[key] = from[key].clone();
-        }
+    if !from["network"].is_null() {
+        v["network"] = from["network"].clone();
     }
     v
 }

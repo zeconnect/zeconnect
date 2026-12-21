@@ -2,8 +2,8 @@
 docs/ACCESS.md, ZIP 32 (Registered key derivation) and FIPS 204 only.
 Test-only. Against core/examples/gen_access_vectors.rs output it
 
-- builds every body of types 0x40..=0x49 from its fields and parses it back,
-  byte for byte, under the rules of ACCESS §2-§8;
+- builds every body of types 0x40..=0x47 from its fields and parses it back,
+  byte for byte, under the rules of ACCESS §2-§7;
 - decides every mutated body and must reach the core's verdict (accepted or
   refused);
 - decides every generated address by the §4 rule and must reach the core's
@@ -35,7 +35,7 @@ _spec.loader.exec_module(c)
 
 # ---------------------------------------------------------------- registries (§2.1, §5.1)
 
-ADDRESS, SIGN_IN, APP_HISTORY, CAN_PAY, FULL_HISTORY = (1 << b for b in range(5))
+ADDRESS, SIGN_IN, APP_HISTORY, FULL_HISTORY = 1 << 0, 1 << 1, 1 << 2, 1 << 4
 ALGS = {1: (ML_DSA_44, 1312, 2420), 2: (ML_DSA_65, 1952, 3309), 3: (ML_DSA_87, 2592, 4627)}
 SIGN_IN_CTX = b"zeconnect/v1/sign-in"                                 # §5.3
 KEY_CONTEXT = b"zeconnect sign-in"                                    # §5.2
@@ -289,34 +289,6 @@ def parse_history_answer(b):
     return dict(query_id=query_id, read=status == 0, since=since, next=nxt, entries=entries)
 
 
-# ---------------------------------------------------------------- §8 canPay
-
-def can_pay_query(query_id, zat, max_zat):
-    assert 1 <= zat <= max_zat, "CanPayAmount"
-    return query_id + c.u64(zat)
-
-
-def parse_can_pay_query(b, max_zat):
-    r = Body(b)
-    out = dict(query_id=r.take(16), zat=r.u64())
-    r.done()
-    assert 1 <= out["zat"] <= max_zat, "CanPayAmount"
-    return out
-
-
-def can_pay_answer(query_id, answer):
-    assert answer in (0, 1, 2, 3), "Answer"
-    return query_id + bytes([answer])
-
-
-def parse_can_pay_answer(b):
-    r = Body(b)
-    out = dict(query_id=r.take(16), answer=r.u8())
-    r.done()
-    assert out["answer"] in (0, 1, 2, 3), "Answer"
-    return out
-
-
 # ---------------------------------------------------------------- the checks
 
 X = bytes.fromhex
@@ -343,16 +315,12 @@ def build(v):
         return sign_in_part(X(v["query_id"]), v["status"], v["alg"], v["part"], v["parts"], X(v["bytes"]))
     if t == 0x46:
         return history_query(X(v["query_id"]), v["cursor"])
-    if t == 0x47:
-        entries = [dict(e, txid=X(e["txid"])) for e in v["entries"]]
-        return history_answer(X(v["query_id"]), v["read"], v["since"], v["next"], entries)
-    if t == 0x48:
-        return can_pay_query(X(v["query_id"]), v["zat"], v["max_zat"])
-    return can_pay_answer(X(v["query_id"]), v["answer"])
+    entries = [dict(e, txid=X(e["txid"])) for e in v["entries"]]
+    return history_answer(X(v["query_id"]), v["read"], v["since"], v["next"], entries)
 
 
 def parse(t, b, v):
-    """Parses `b` as type `t` under the network or max_zat recorded in `v`."""
+    """Parses `b` as type `t` under the network recorded in `v`."""
     if t == 0x40:
         return parse_access_request(b)
     if t == 0x41:
@@ -370,11 +338,7 @@ def parse(t, b, v):
         return parse_sign_in_part(b)
     if t == 0x46:
         return parse_history_query(b)
-    if t == 0x47:
-        return parse_history_answer(b)
-    if t == 0x48:
-        return parse_can_pay_query(b, v["max_zat"])
-    return parse_can_pay_answer(b)
+    return parse_history_answer(b)
 
 
 def as_vector(d):
@@ -395,7 +359,7 @@ def check_bodies(bodies):
         body = X(v["body"])
         assert build(v) == body, "type %#x: built bytes differ" % v["type"]
         got = as_vector(parse(v["type"], body, v))
-        want = {k: x for k, x in v.items() if k not in ("type", "body", "network", "max_zat")}
+        want = {k: x for k, x in v.items() if k not in ("type", "body", "network")}
         assert got == want, "type %#x: parsed %r, recorded %r" % (v["type"], got, want)
     print("access bodies: %d built and parsed byte for byte" % len(bodies))
 

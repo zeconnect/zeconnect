@@ -1,6 +1,6 @@
 //! Access modules (docs/ACCESS.md): bodies of types 0x40..=0x49, the module
 //! and sign-in algorithm registries, the sign-in key derivation, statement,
-//! signature and part split, and the `canPay` rate limit.
+//! signature and part split.
 //!
 //! Every module is independent: a bit in [`Modules`], its own bodies, and its
 //! own rules. A module bit that one side does not implement is never granted
@@ -49,10 +49,6 @@ pub const SIGN_IN_KEY_CONTEXT: &[u8] = b"zeconnect sign-in";
 pub const SIGN_IN_ZIP_NUMBER: u16 = 0;
 /// Most entries in one HistoryAnswer (ACCESS §6).
 pub const HISTORY_PAGE_MAX: usize = 60;
-/// Distinct `zat` values W answers yes or no to in any window (ACCESS §8).
-pub const CAN_PAY_VALUES: usize = 4;
-/// The `canPay` window, seconds (ACCESS §8).
-pub const CAN_PAY_WINDOW: u64 = 24 * 3600;
 
 /// A set of access modules (ACCESS §2.1). Any u32 is a valid set: bits this
 /// implementation does not know are carried, never refused.
@@ -64,10 +60,9 @@ impl Modules {
     pub const ADDRESS: Modules = Modules(1 << 0);
     pub const SIGN_IN: Modules = Modules(1 << 1);
     pub const APP_HISTORY: Modules = Modules(1 << 2);
-    pub const CAN_PAY: Modules = Modules(1 << 3);
     pub const FULL_HISTORY: Modules = Modules(1 << 4);
     /// Every module this implementation knows.
-    pub const KNOWN: Modules = Modules(0b1_1111);
+    pub const KNOWN: Modules = Modules(0b1_0111);
 
     pub const fn from_bits(bits: u32) -> Self {
         Modules(bits)
@@ -699,123 +694,6 @@ impl HistoryAnswer {
         let a = HistoryAnswer { query_id, read, since, next, entries };
         a.check()?;
         Ok(a)
-    }
-}
-
-/// CanPayQuery (0x48) (ACCESS §8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CanPayQuery {
-    pub query_id: [u8; 16],
-    pub zat: u64,
-}
-
-impl CanPayQuery {
-    /// `zat` in 1..=`max_zat` of the session.
-    pub fn check(&self, max_zat: u64) -> Result<(), Error> {
-        if self.zat == 0 || self.zat > max_zat {
-            return Err(Error::Amount("canPay amount"));
-        }
-        Ok(())
-    }
-    pub fn encode(&self, max_zat: u64) -> Result<Vec<u8>, Error> {
-        self.check(max_zat)?;
-        let mut w = Writer::default();
-        w.bytes(&self.query_id).u64(self.zat);
-        Ok(w.0)
-    }
-    pub fn decode(b: &[u8], max_zat: u64) -> Result<Self, Error> {
-        let mut r = Reader::new(b);
-        let q = CanPayQuery { query_id: r.array()?, zat: r.u64()? };
-        r.finish()?;
-        q.check(max_zat)?;
-        Ok(q)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CanPay {
-    Yes,
-    No,
-    Unread,
-    /// Past the rate limit of ACCESS §8.
-    Limited,
-}
-
-/// CanPayAnswer (0x49) (ACCESS §8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CanPayAnswer {
-    pub query_id: [u8; 16],
-    pub answer: CanPay,
-}
-
-impl CanPayAnswer {
-    pub fn encode(&self) -> Vec<u8> {
-        let a = match self.answer {
-            CanPay::Yes => 0,
-            CanPay::No => 1,
-            CanPay::Unread => 2,
-            CanPay::Limited => 3,
-        };
-        let mut w = Writer::default();
-        w.bytes(&self.query_id).u8(a);
-        w.0
-    }
-    pub fn decode(b: &[u8]) -> Result<Self, Error> {
-        let mut r = Reader::new(b);
-        let query_id = r.array()?;
-        let answer = match r.u8()? {
-            0 => CanPay::Yes,
-            1 => CanPay::No,
-            2 => CanPay::Unread,
-            3 => CanPay::Limited,
-            _ => return Err(Error::Access("canPay answer")),
-        };
-        r.finish()?;
-        Ok(CanPayAnswer { query_id, answer })
-    }
-}
-
-/// Wallet: the `zat` values answered yes or no, with when, for the rate limit
-/// of ACCESS §8. Saved with the session.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CanPayLedger {
-    /// (zat, unix seconds first answered in the current window), oldest first.
-    pub(crate) answered: Vec<(u64, u64)>,
-}
-
-impl CanPayLedger {
-    /// True when `zat` may be answered yes or no at `now`, recording it.
-    /// A value already answered within the window costs nothing more.
-    pub fn admit(&mut self, zat: u64, now: u64) -> bool {
-        // An entry stamped after `now` (the clock stepped back) stays in force.
-        self.answered.retain(|&(_, t)| now.saturating_sub(t) < CAN_PAY_WINDOW);
-        if self.answered.iter().any(|&(z, _)| z == zat) {
-            return true;
-        }
-        if self.answered.len() >= CAN_PAY_VALUES {
-            return false;
-        }
-        self.answered.push((zat, now));
-        true
-    }
-
-    /// Persistence: u8 count (0..=CAN_PAY_VALUES) + (zat u64, time u64) each.
-    pub(crate) fn write(&self, w: &mut Writer) {
-        w.u8(self.answered.len() as u8);
-        for &(z, t) in &self.answered {
-            w.u64(z).u64(t);
-        }
-    }
-    pub(crate) fn read(r: &mut Reader) -> Result<Self, Error> {
-        let n = r.u8()? as usize;
-        if n > CAN_PAY_VALUES {
-            return Err(Error::Malformed("canPay ledger"));
-        }
-        let answered = (0..n).map(|_| Ok((r.u64()?, r.u64()?))).collect::<Result<Vec<_>, Error>>()?;
-        if answered.iter().enumerate().any(|(i, (z, _))| answered[..i].iter().any(|(p, _)| p == z)) {
-            return Err(Error::Malformed("canPay ledger"));
-        }
-        Ok(CanPayLedger { answered })
     }
 }
 

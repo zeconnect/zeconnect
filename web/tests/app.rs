@@ -229,7 +229,7 @@ fn grant(a: &mut Session, w: &mut zeconnect::session::Session, modules: u32) {
     use zeconnect::access::Modules;
     let sent = a.request_access(modules).unwrap();
     let CoreEvent::AccessRequest(req) = wallet_receives(w, &sent.outgoing) else { panic!("not an access request") };
-    let supported = Modules::ADDRESS.union(Modules::SIGN_IN).union(Modules::APP_HISTORY).union(Modules::CAN_PAY);
+    let supported = Modules::ADDRESS.union(Modules::SIGN_IN).union(Modules::APP_HISTORY);
     let g = w.grant_access(Some(req.request_id), supported, req.modules, 0).unwrap();
     let ev = app_receives(a, &g);
     assert_eq!(ev.kind, "accessGrant");
@@ -273,7 +273,7 @@ fn a_view_only_page_pairs_and_reads_address_history_and_sign_in() {
     let ev = app_receives(&mut a, &frames[0]);
     assert_eq!((ev.kind.as_str(), ev.status.as_deref(), ev.alg), ("signIn", Some("signed"), Some(1)));
     assert_eq!((ev.public_key.unwrap().len(), ev.signature.unwrap().len()), (1312, 2420));
-    // a short nonce and canPay in a view-only session are refused
+    // a short nonce is refused
     assert!(message(a.request_sign_in("https://explorer.example".into(), &[6; 31], NOW, NOW + 600, vec![1]).err().unwrap()).contains("nonce"));
 }
 

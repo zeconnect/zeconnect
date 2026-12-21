@@ -90,8 +90,7 @@ fuzz_target!(|data: &[u8]| {
                 let seed = inp.take(40).to_vec();
                 let _ = ws.answer_sign_in(f::SignInDecision { query_id: aid.clone(), approved: sel & 8 != 0, seed, account: bits, now: since });
                 let entry = f::HistoryEntry { txid: inp.take(33).to_vec(), state: f::HistoryState::Mined, height: bits, time: since, in_zat: since, out_zat: 0 };
-                let _ = ws.answer_history(f::HistoryAnswer { query_id: aid.clone(), read: true, since, next: 0, entries: vec![entry] });
-                let _ = ws.answer_can_pay(f::CanPayAnswer { query_id: aid, answer: f::CanPay::Yes }, since);
+                let _ = ws.answer_history(f::HistoryAnswer { query_id: aid, read: true, since, next: 0, entries: vec![entry] });
                 let a = app.session().unwrap();
                 let _ = a.request_access(bits);
                 let _ = a.request_sign_in(f::SignInRequest { query_id: vec![], origin: s(inp.take(40)), nonce: inp.take(33).to_vec(), issued_at: since, expires: since.wrapping_add(bits as u64), algs: vec![bits as u16] });

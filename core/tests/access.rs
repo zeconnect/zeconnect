@@ -1,6 +1,6 @@
 //! Access modules (docs/ACCESS.md): body codecs and their refusals, the
 //! session address rule over every UA revision vector, sign-in key
-//! derivation, signing, part split and reassembly, and the canPay limit.
+//! derivation, signing, part split and reassembly.
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use wasm_bindgen_test::wasm_bindgen_test as test;
@@ -269,37 +269,6 @@ fn history_rules() {
 }
 
 #[test]
-fn can_pay_rules() {
-    let q = CanPayQuery { query_id: [1; 16], zat: 500 };
-    let amount = Err(Error::Amount("canPay amount"));
-    assert!(q.encode(500).is_ok());
-    assert_eq!(q.encode(499), amount);
-    assert_eq!(CanPayQuery { zat: 0, ..q }.encode(500), amount);
-    assert_eq!(CanPayQuery::decode(&q.encode(500).unwrap(), 499).err(), amount.err());
-    let mut b = CanPayAnswer { query_id: [1; 16], answer: CanPay::Limited }.encode();
-    assert_eq!(CanPayAnswer::decode(&b).unwrap().answer, CanPay::Limited);
-    b[16] = 4;
-    assert_eq!(CanPayAnswer::decode(&b), Err(Error::Access("canPay answer")));
-    // four values a window; a repeat costs nothing; the window's edge
-    let t = 1_000_000;
-    let mut l = CanPayLedger::default();
-    for z in 1..=4 {
-        assert!(l.admit(z, t));
-    }
-    assert!(!l.admit(5, t + 10));
-    assert!(l.admit(2, t + 10));
-    assert!(!l.admit(5, t + CAN_PAY_WINDOW - 1));
-    assert!(l.admit(5, t + CAN_PAY_WINDOW));
-    // a clock stepped back keeps the entries in force
-    let mut l = CanPayLedger::default();
-    for z in 1..=4 {
-        assert!(l.admit(z, t));
-    }
-    assert!(!l.admit(5, t - 5000));
-    assert!(!l.admit(5, 0));
-}
-
-#[test]
 fn address_answer_rules() {
     let v: serde_json::Value = serde_json::from_str(include_str!("vectors/ua-revisions.json")).unwrap();
     let addresses = v["addresses"].as_array().unwrap();
@@ -325,19 +294,11 @@ fn module_set_operations() {
 
 #[test]
 fn time_bounds_are_24_hours() {
-    // ACCESS §5.3 and §8: 24 hours, in seconds
+    // ACCESS §5.3: 24 hours, in seconds
     assert_eq!(SIGN_IN_MAX_VALIDITY, 86_400);
-    assert_eq!(CAN_PAY_WINDOW, 86_400);
     let ok = request(&[1]);
     assert!(SignInRequest { expires: ok.issued_at + 86_400, ..ok.clone() }.encode().is_ok());
     assert_eq!(SignInRequest { expires: ok.issued_at + 86_401, ..ok }.encode(), Err(Error::Access("validity")));
-    let t = 1_000_000;
-    let mut l = CanPayLedger::default();
-    for z in 1..=4 {
-        assert!(l.admit(z, t));
-    }
-    assert!(!l.admit(5, t + 86_399));
-    assert!(l.admit(5, t + 86_400));
 }
 
 #[test]
@@ -403,12 +364,4 @@ fn history_amounts_up_to_max_money_and_every_state_decode() {
     assert_eq!(HistoryAnswer::decode(&states.encode().unwrap()).unwrap(), states);
     let unread = HistoryAnswer { read: false, next: 0, entries: vec![], ..states };
     assert_eq!(HistoryAnswer::decode(&unread.encode().unwrap()).unwrap(), unread);
-}
-
-#[test]
-fn every_can_pay_answer_decodes() {
-    for answer in [CanPay::Yes, CanPay::No, CanPay::Unread, CanPay::Limited] {
-        let a = CanPayAnswer { query_id: [1; 16], answer };
-        assert_eq!(CanPayAnswer::decode(&a.encode()).unwrap(), a);
-    }
 }

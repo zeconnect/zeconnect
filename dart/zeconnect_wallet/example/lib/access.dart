@@ -7,7 +7,6 @@ abstract class MyAccessWallet {
   /// A fresh shielded address of the account: used by no other session.
   Future<String> newShieldedAddress();
   Future<HistoryPage> history(HistoryScope scope);
-  Future<CanPay> covers(int zat);
   Future<Uint8List> seed();
 }
 
@@ -25,17 +24,16 @@ WalletConnector accessConnector(MyAccessWallet wallet, WalletStore store) => Wal
         viewOnly: true, // also pairs apps that ask for no payments
       ),
       store: store,
-      accessModules: AccessModule.address | AccessModule.signIn | AccessModule.appHistory | AccessModule.canPay,
+      accessModules: AccessModule.address | AccessModule.signIn | AccessModule.appHistory,
       sessionAddress: wallet.newShieldedAddress, // asked once per session
       history: wallet.history, // throws: answered unread
-      canPay: wallet.covers, // past 4 amounts a day: answered limited
     );
 
 /// After a poll: the person decides what waits.
 Future<void> decide(WalletConnector c, MyAccessWallet wallet, {required bool Function(int module) approve}) async {
   for (final r in c.accessRequests) {
     var chosen = 0; // none preselected (ACCESS §2.2)
-    for (final m in [AccessModule.address, AccessModule.signIn, AccessModule.appHistory, AccessModule.canPay]) {
+    for (final m in [AccessModule.address, AccessModule.signIn, AccessModule.appHistory]) {
       if (r.modules & c.accessModules & ~c.grantedModules & m != 0 && approve(m)) chosen |= m;
     }
     await c.grantAccess(r.requestId, chosen);
