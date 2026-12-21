@@ -22,12 +22,18 @@ const orchardUa3 =
     'utest1hyrg6enrj07vzm93hj8r469gfgp29rvkwqpsk3q5x6e4s60ur266sdwtaweyqqzs8dt79lsewekfecgzpe59zr2p97e3nqllkq9syluc';
 const sapling4 =
     'ztestsapling1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqg5u7gee';
+const orchardSaplingUa4 =
+    'utest1ynl5yltk5cqjkpvxly9539zpe9ljv96zy8d9ghz7hyh6tjsqplrzssp8e0np9fpwfjkkfrz762rh3ym3plk54qw8nadt7axhq3ydqzkpepys6sfx4zhlacjay0aheg8y509ms9qfgukm53chhzely846cas4k2q2u4gguyvuluujr3g7';
 const mainSapling4 =
     'zs1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgutvt7d';
+const mainOrchardSaplingUa4 =
+    'u1w72s8f5gec5y2maq7exfmp2kcg8uhyqjwq7nz9kap6sk7l08vd2dv0wvdh7gc2v9q6n3786akr3femwkjdx0lajsrrcyrgyk9daknstu0pyy9q5cctehxurnc9dzqc7knyaf2prjxh5gmrjes3lya22y4da7mgsnsudhtmpnageaxp0z';
 const regtestOrchardUa2 =
     'uregtest1mdl5l4xll5vlzna8cy26mg7e63crz5ukjpdzdzxt5lxdd24a56zk5tnllks8wtfe05uj24e6khgglqxla382k9apn947wckd7gt5m8ea';
 const regtestSapling4 =
     'zregtestsapling1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgtch9g7';
+const regtestOrchardSaplingUa4 =
+    'uregtest126p4u93k5aaj257x496u3gujg59enusj0wcpjd2rzwdve9az8k7lxtcat0ht5y63hl8gnmnkjqj4zd0r222cactumlcd8jhs5mvkjqur266jh3jswhmqn6uw6e3806e6czny3sqtnpk4xht80286skcmfn6m0eyesdxqcfhmuv97mlxs';
 
 String _repo() => Directory.current.parent.parent.path;
 

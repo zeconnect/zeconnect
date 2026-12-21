@@ -127,11 +127,11 @@ fn a_request_is_answered_once_and_only_when_received() {
 }
 
 #[test]
-fn demo_payees_are_testnet_sapling_with_distinct_receivers() {
+fn demo_payees_are_testnet_orchard_with_distinct_receivers() {
     let a: Vec<_> = (1..=3).map(demo_address).collect();
     for addr in &a {
-        assert!(addr.starts_with("ztestsapling1"), "{addr}");
-        check_payee(addr, Network::Test, false).expect("a shielded testnet payee without nu63");
+        assert!(addr.starts_with("utest1"), "{addr}");
+        check_payee(addr, Network::Test, true).expect("a testnet Orchard payee to a nu63 wallet");
         assert!(check_payee(addr, Network::Main, true).is_err(), "not a mainnet address");
     }
     assert!(a[0] != a[1] && a[1] != a[2] && a[0] != a[2]);

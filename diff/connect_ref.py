@@ -339,13 +339,13 @@ def receiver_typecodes(addr, network):
 
 def check_ua_vectors(path):
     """Each address of tests/vectors/ua-revisions.json gets the outcome the
-    core recorded for it: orchard, sapling, NotShielded or WrongNetwork."""
+    core recorded for it: orchard, NotShielded or WrongNetwork."""
     v = json.load(open(path))["addresses"]
     for a in v:
         try:
             tcs = receiver_typecodes(a["address"], a["network"])
-            assert tcs & {0x02, 0x03}, "NotShielded"
-            got = "orchard" if 0x03 in tcs else "sapling"
+            assert 0x03 in tcs, "NotShielded"
+            got = "orchard"
         except AssertionError as e:
             got = str(e).split(":")[0]
         assert got == a["outcome"], "UA vector %r: %s, recorded %s" % (a["name"], got, a["outcome"])
@@ -487,8 +487,9 @@ def request_rules(uri, network, caps, max_payments, max_zat):
     for i in sorted(pays):
         p = pays[i]
         tcs = receiver_typecodes(p["address"], network)
-        assert tcs & {0x02, 0x03}, "NotShielded"
-        assert 0x03 not in tcs or caps & CAP_NU63, "OrchardNeedsNu63: %s" % p["address"]
+        # rule 1: an Orchard receiver; Sapling-only is refused (ZIP 219)
+        assert 0x03 in tcs, "NotShielded: %s" % p["address"]
+        assert caps & CAP_NU63, "OrchardNeedsNu63: %s" % p["address"]
         assert "amount" in p, "AmountMissing"
         assert p["amount"] >= 1, "AmountZero"
         if "label" in p:

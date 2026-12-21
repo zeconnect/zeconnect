@@ -30,8 +30,15 @@ fn cat(parts: &[&[u8]]) -> Vec<u8> {
 fn main() {
     let dir = std::env::args().nth(1).expect("output dir");
     let dir = Path::new(&dir);
-    let sapling = zcash_address::ZcashAddress::from_sapling(zcash_protocol::consensus::NetworkType::Test, [1; 43]).encode();
-    let sapling = sapling.as_str();
+    // a testnet UA with Orchard and Sapling receivers (CONNECT §6.2 rule 1)
+    use zcash_address::unified::{self, Encoding, Receiver, Revision, Uitem};
+    let payee = unified::Address::try_from_items(
+        Revision::R0,
+        vec![Uitem::Data(Receiver::Sapling([1; 43])), Uitem::Data(Receiver::Orchard([1; 43]))],
+    )
+    .unwrap()
+    .encode(&zcash_protocol::consensus::NetworkType::Test);
+    let payee = payee.as_str();
     let (app, m0, mut w, _, mut rw) = offer(1);
     let text = app.offer_text().unwrap();
     put(dir, "offer", "text", text.as_bytes());
@@ -46,12 +53,13 @@ fn main() {
     put(dir, "handshake_msg2", "block", &cat(&[&[1], &ahb[..64]]));
 
     let uri = build_request(
-        &[PaymentSpec { address: sapling.into(), amount_zat: 1000, label: Some("Ana".into()) }],
+        &[PaymentSpec { address: payee.into(), amount_zat: 1000, label: Some("Ana".into()) }],
         Network::Test, 100_000_000, true, true, 0,
     )
     .unwrap();
     put(dir, "payment_request", "one", &cat(&[&[1 | 4 | 8, 0, 0], uri.as_bytes()]));
-    put(dir, "ffi_entry", "check-payee", &cat(&[&[0x12], sapling.as_bytes()]));
+    // selector 0x1D: 0x1D % 9 == 2 is check_payee, (0x1D >> 4) % 3 == 1 is test, bit 8 is nu63
+    put(dir, "ffi_entry", "check-payee", &cat(&[&[0x1D], payee.as_bytes()]));
     put(dir, "ffi_entry", "offer", &cat(&[&[1], text.as_bytes()]));
 
     let rid = [5u8; 16];

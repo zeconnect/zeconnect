@@ -211,8 +211,8 @@ final class HistoryPage {
   final int next;
 }
 
-/// The session's own address (ACCESS §4): a Unified Address with a Sapling
-/// or Orchard receiver and no transparent one, for the session's network,
+/// The session's own address (ACCESS §4): a Unified Address with an Orchard
+/// receiver and no transparent one, for the session's network,
 /// given to no other session. Asked once per session; the answer is kept
 /// and given to every later AddressQuery of the session. Throwing leaves
 /// the query unanswered and is asked again at the next query.

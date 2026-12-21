@@ -173,7 +173,7 @@ wallet reports `access`:
 
 | Bit | Module | What the page gets |
 |---|---|---|
-| `1` | `address` | `queryAddress()` → `kind` `address`: `address`, a unified address with shielded receivers only |
+| `1` | `address` | `queryAddress()` → `kind` `address`: `address`, a unified address with an Orchard receiver and no transparent one |
 | `2` | `signIn` | `requestSignIn(…)` → `signInPending` per part, then `signIn`: `status` `signed` (`alg`, `publicKey`, `signature`, checked), `declined` or `noAcceptedAlgorithm` |
 | `4` | `appHistory` | `queryHistory(cursor)` → `history`: `read`, `since`, `next`, `entries` (`txid`, `state`, `height`, `time`, `inZat`, `outZat`), transactions of this session only |
 | `16` | `fullHistory` | `queryHistory(cursor)` over the account from the grant's `since` |

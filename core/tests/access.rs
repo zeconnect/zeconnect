@@ -61,7 +61,7 @@ fn grant_rules() {
 }
 
 /// ACCESS §4 over every address of ua-revisions.json: accepted exactly when
-/// the address is shielded and has no transparent receiver.
+/// the address is payable (an Orchard receiver) and has no transparent receiver.
 #[test]
 fn session_address_over_the_ua_vectors() {
     let v: serde_json::Value = serde_json::from_str(include_str!("vectors/ua-revisions.json")).unwrap();
@@ -74,7 +74,7 @@ fn session_address_over_the_ua_vectors() {
             1 => Network::Test,
             _ => Network::Regtest,
         };
-        let shielded = matches!(a["outcome"].as_str().unwrap(), "orchard" | "sapling");
+        let shielded = a["outcome"] == "orchard";
         let transparent = name.contains("p2pkh") || name.contains("p2sh");
         assert_eq!(check_session_address(addr, network).is_ok(), shielded && !transparent, "{name}");
         if shielded && transparent {

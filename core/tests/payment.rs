@@ -17,14 +17,18 @@ fn ua(net: NetworkType, rs: Vec<Receiver>) -> String {
 fn sapling(net: NetworkType, b: u8) -> String {
     ZcashAddress::from_sapling(net, [b; 43]).encode()
 }
+/// A UA with Orchard and Sapling receivers: payable, through its Orchard receiver.
+fn both(net: NetworkType, b: u8) -> String {
+    ua(net, vec![Receiver::Orchard([b; 43]), Receiver::Sapling([b; 43])])
+}
 const T: NetworkType = NetworkType::Test;
 
 #[test]
-fn shielded_receivers_accepted() {
+fn orchard_receivers_accepted() {
     for a in [
-        sapling(T, 1),
+        both(T, 1),
         ua(T, vec![Receiver::Orchard([2; 43])]),
-        ua(T, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])]),
+        ua(T, vec![Receiver::Orchard([3; 43]), Receiver::P2pkh([4; 20])]),
         ua(T, vec![Receiver::Orchard([5; 43]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
     ] {
         assert!(check_address(&a, Network::Test).is_ok(), "{a}");
@@ -41,6 +45,11 @@ fn non_shielded_refused_by_typecode() {
         ZcashAddress::from_tex(T, [9; 20]).encode(),
         "not-an-address".to_string(),
         String::new(),
+        // ZIP 219: no value enters the Sapling pool from NU8
+        sapling(T, 1),
+        ua(T, vec![Receiver::Sapling([3; 43])]),
+        ua(T, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])]),
+        ua(T, vec![Receiver::Sapling([3; 43]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
     ];
     for a in cases {
         assert_eq!(check_address(&a, Network::Test).err(), Some(Error::NotShielded), "{a}");
@@ -49,10 +58,16 @@ fn non_shielded_refused_by_typecode() {
 
 #[test]
 fn network_must_match() {
-    assert_eq!(check_address(&sapling(NetworkType::Main, 1), Network::Test).err(), Some(Error::WrongNetwork));
+    assert_eq!(check_address(&both(NetworkType::Main, 1), Network::Test).err(), Some(Error::WrongNetwork));
     let main_ua = ua(NetworkType::Main, vec![Receiver::Orchard([2; 43])]);
     assert_eq!(check_address(&main_ua, Network::Test).err(), Some(Error::WrongNetwork));
     assert!(check_address(&main_ua, Network::Main).is_ok());
+    assert!(check_address(&both(NetworkType::Main, 1), Network::Main).is_ok());
+    // Sapling-only on its own network is refused by rule 1, not rule 2
+    for a in [sapling(NetworkType::Main, 1), ua(NetworkType::Main, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])])] {
+        assert_eq!(check_address(&a, Network::Main).err(), Some(Error::NotShielded), "{a}");
+        assert_eq!(check_address(&a, Network::Test).err(), Some(Error::WrongNetwork), "{a}");
+    }
 }
 
 fn spec(a: String, z: u64) -> PaymentSpec {
@@ -62,7 +77,7 @@ fn spec(a: String, z: u64) -> PaymentSpec {
 #[test]
 fn single_and_multi_recipient() {
     let a = ua(T, vec![Receiver::Orchard([2; 43])]);
-    let b = sapling(T, 1);
+    let b = both(T, 1);
     let one = build_request(&[spec(a.clone(), 150_000)], Network::Test, 1_000_000, false, true, 0).unwrap();
     assert_eq!(check_request(&one, Network::Test, 1_000_000, false, true, 0).unwrap().len(), 1);
 
@@ -86,14 +101,18 @@ fn every_payee_is_checked_not_only_the_first() {
     let t = ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode();
     let uri = format!("zcash:?address={a}&amount=0.001&address.1={t}&amount.1=0.002");
     assert_eq!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, true, true, 0).err(), Some(Error::NotShielded));
-    let uri_ok = format!("zcash:?address={a}&amount=0.001&address.1={}&amount.1=0.002", sapling(T, 3));
+    for s in [sapling(T, 3), ua(T, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])])] {
+        let uri = format!("zcash:?address={a}&amount=0.001&address.1={s}&amount.1=0.002");
+        assert_eq!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, true, true, 0).err(), Some(Error::NotShielded), "{uri}");
+    }
+    let uri_ok = format!("zcash:?address={a}&amount=0.001&address.1={}&amount.1=0.002", both(T, 3));
     assert_eq!(check_request(&uri_ok, Network::Test, MAX_MONEY_ZAT, true, true, 0).unwrap().len(), 2);
 }
 
 #[test]
 fn amount_bounds() {
     let a = ua(T, vec![Receiver::Orchard([2; 43])]);
-    let b = sapling(T, 1);
+    let b = both(T, 1);
     let max = 400_000;
     assert!(build_request(&[spec(a.clone(), 150_000), spec(b.clone(), 250_000)], Network::Test, max, true, true, 0).is_ok());
     assert_eq!(
@@ -122,11 +141,12 @@ fn uri_length_bound() {
     assert_eq!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, false, true, 0).err(), Some(Error::TooLarge));
 }
 
-/// §6.2 rule 7 (ZIP 326): an Orchard receiver goes only to a wallet that set `nu63`.
+/// §6.2 rule 7 (ZIP 326): an Orchard receiver goes only to a wallet that
+/// set `nu63`; every payable address has one (rule 1).
 #[test]
 fn orchard_receiver_needs_nu63() {
     let orchard = ua(T, vec![Receiver::Orchard([2; 43])]);
-    let both = ua(T, vec![Receiver::Orchard([3; 43]), Receiver::Sapling([4; 43])]);
+    let both = both(T, 3);
     let orchard_t = ua(T, vec![Receiver::Orchard([5; 43]), Receiver::P2pkh([6; 20])]);
     let sap = sapling(T, 1);
     let sap_ua = ua(T, vec![Receiver::Sapling([7; 43]), Receiver::P2pkh([8; 20])]);
@@ -142,23 +162,28 @@ fn orchard_receiver_needs_nu63() {
         assert!(build_request(&[spec(a.clone(), 1000)], Network::Test, max, false, true, 0).is_ok(), "{a}");
         assert_eq!(check_request(&uri, Network::Test, max, false, true, 0).unwrap().len(), 1);
     }
-    // variant: two payees, only the second has an Orchard receiver
-    let two = [spec(sap.clone(), 1000), spec(both.clone(), 2000)];
+    // variant: two payees, the second Orchard+Sapling
+    let two = [spec(orchard.clone(), 1000), spec(both.clone(), 2000)];
     assert_eq!(build_request(&two, Network::Test, max, true, false, 0).err(), e);
-    let uri2 = format!("zcash:?address={sap}&amount=0.001&address.1={orchard}&amount.1=0.002");
+    let uri2 = format!("zcash:?address={orchard}&amount=0.001&address.1={both}&amount.1=0.002");
     assert_eq!(check_request(&uri2, Network::Test, max, true, false, 0).err(), e);
     assert_eq!(check_request(&uri2, Network::Test, max, true, true, 0).unwrap().len(), 2);
-    // honest: Sapling-only payees to a wallet without nu63
-    let ok = [spec(sap.clone(), 1000), spec(sap_ua.clone(), 2000)];
-    let uri = build_request(&ok, Network::Test, max, true, false, 0).unwrap();
-    assert_eq!(check_request(&uri, Network::Test, max, true, false, 0).unwrap().len(), 2);
+    // rule 1 decides first: Sapling-only payees are NotShielded with or without nu63
+    for nu63 in [false, true] {
+        for a in [&sap, &sap_ua] {
+            assert_eq!(build_request(&[spec(a.clone(), 1000)], Network::Test, max, false, nu63, 0).err(), Some(Error::NotShielded), "{a}");
+            let uri = format!("zcash:{a}?amount=0.001");
+            assert_eq!(check_request(&uri, Network::Test, max, false, nu63, 0).err(), Some(Error::NotShielded), "{a}");
+        }
+    }
     // other rules still decide first: transparent and wrong network keep their errors
     let tr = ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode();
     assert_eq!(build_request(&[spec(tr, 1)], Network::Test, max, false, false, 0).err(), Some(Error::NotShielded));
     let main_o = ua(NetworkType::Main, vec![Receiver::Orchard([2; 43])]);
     assert_eq!(build_request(&[spec(main_o, 1)], Network::Test, max, false, false, 0).err(), Some(Error::WrongNetwork));
-    // the unpaired QR fallback declares no capabilities and is not subject to the rule
+    // the unpaired QR fallback declares no capabilities and is not subject to rule 7, but is to rule 1
     assert!(single_payee_uri(&spec(orchard, 1), Network::Test).is_ok());
+    assert_eq!(single_payee_uri(&spec(sap, 1), Network::Test).err(), Some(Error::NotShielded));
 }
 
 fn labelled(a: String, z: u64, l: &str) -> PaymentSpec {
@@ -169,7 +194,7 @@ fn labelled(a: String, z: u64, l: &str) -> PaymentSpec {
 #[test]
 fn labels() {
     let a = ua(T, vec![Receiver::Orchard([2; 43])]);
-    let b = sapling(T, 1);
+    let b = both(T, 1);
     let max = MAX_MONEY_ZAT;
     // honest: Unicode, URI-reserved characters, and exactly 96 bytes
     let at96 = "é".repeat(48);
@@ -260,8 +285,10 @@ fn check_payee_one_address() {
     let o = ua(T, vec![Receiver::Orchard([2; 43])]);
     assert!(check_payee(&o, Network::Test, true).is_ok());
     assert_eq!(check_payee(&o, Network::Test, false).err(), Some(zeconnect::Error::OrchardNeedsNu63));
-    assert!(check_payee(&sapling(T, 1), Network::Test, false).is_ok());
-    assert_eq!(check_payee(&sapling(NetworkType::Main, 1), Network::Test, true).err(), Some(zeconnect::Error::WrongNetwork));
+    assert!(check_payee(&both(T, 1), Network::Test, true).is_ok());
+    assert_eq!(check_payee(&sapling(T, 1), Network::Test, true).err(), Some(zeconnect::Error::NotShielded));
+    assert_eq!(check_payee(&sapling(T, 1), Network::Test, false).err(), Some(zeconnect::Error::NotShielded));
+    assert_eq!(check_payee(&both(NetworkType::Main, 1), Network::Test, true).err(), Some(zeconnect::Error::WrongNetwork));
     let t = ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode();
     assert_eq!(check_payee(&t, Network::Test, true).err(), Some(zeconnect::Error::NotShielded));
     assert_eq!(check_payee(&ZcashAddress::from_tex(T, [9; 20]).encode(), Network::Test, true).err(), Some(zeconnect::Error::NotShielded));
@@ -272,7 +299,7 @@ fn check_payee_one_address() {
 #[test]
 fn declared_payment_limit() {
     let max = MAX_MONEY_ZAT;
-    let specs: Vec<PaymentSpec> = (1..=4u8).map(|b| spec(sapling(T, b), 1000)).collect();
+    let specs: Vec<PaymentSpec> = (1..=4u8).map(|b| spec(both(T, b), 1000)).collect();
     let uri4 = build_request(&specs, Network::Test, max, true, true, 0).unwrap();
     for limit in [2u16, 3] {
         let e = Some(Error::TooManyPayments { max: limit });
@@ -307,22 +334,27 @@ fn regtest_addresses() {
     let max = MAX_MONEY_ZAT;
     let r = Network::Regtest;
     // accepted on regtest, refused as another network on test and main
-    let shielded = [
-        RT_SAPLING_ZERO.to_string(),
-        RT_UA_SAPLING_ZERO.to_string(),
-        sapling(RT, 1),
-        ua(RT, vec![Receiver::Orchard([2; 43])]),
-        ua(RT, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])]),
-    ];
-    for a in &shielded {
+    let payable = [both(RT, 1), ua(RT, vec![Receiver::Orchard([2; 43])]), ua(RT, vec![Receiver::Orchard([3; 43]), Receiver::P2pkh([4; 20])])];
+    for a in &payable {
         assert!(check_address(a, r).is_ok(), "{a}");
         assert_eq!(check_address(a, Network::Test).err(), Some(Error::WrongNetwork), "{a}");
         assert_eq!(check_address(a, Network::Main).err(), Some(Error::WrongNetwork), "{a}");
     }
-    assert!(RT_SAPLING_ZERO.starts_with("zregtestsapling1") && sapling(RT, 1).starts_with("zregtestsapling1"));
     assert!(ua(RT, vec![Receiver::Orchard([2; 43])]).starts_with("uregtest1"));
-    // test and main shielded addresses are another network on regtest
-    for a in [sapling(T, 1), ua(T, vec![Receiver::Orchard([2; 43])]), sapling(NetworkType::Main, 1)] {
+    // Sapling-only on regtest (ZIP 219), refused as another network on test and main
+    for a in [
+        RT_SAPLING_ZERO.to_string(),
+        RT_UA_SAPLING_ZERO.to_string(),
+        sapling(RT, 1),
+        ua(RT, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])]),
+    ] {
+        assert_eq!(check_address(&a, r).err(), Some(Error::NotShielded), "{a}");
+        assert_eq!(check_address(&a, Network::Test).err(), Some(Error::WrongNetwork), "{a}");
+        assert_eq!(check_address(&a, Network::Main).err(), Some(Error::WrongNetwork), "{a}");
+    }
+    assert!(RT_SAPLING_ZERO.starts_with("zregtestsapling1") && sapling(RT, 1).starts_with("zregtestsapling1"));
+    // test and main addresses are another network on regtest
+    for a in [both(T, 1), ua(T, vec![Receiver::Orchard([2; 43])]), sapling(T, 1), both(NetworkType::Main, 1)] {
         assert_eq!(check_address(&a, r).err(), Some(Error::WrongNetwork), "{a}");
     }
     // not shielded on regtest: transparent (regtest shares test's Base58Check
@@ -338,18 +370,20 @@ fn regtest_addresses() {
     }
     assert!(ZcashAddress::from_tex(RT, [9; 20]).encode().starts_with("texregtest1"));
     // rule 7: an Orchard receiver on regtest needs nu63
-    let orchard = ua(RT, vec![Receiver::Orchard([2; 43]), Receiver::Sapling([3; 43])]);
+    let orchard = both(RT, 3);
     assert_eq!(check_payee(&orchard, r, false).err(), Some(Error::OrchardNeedsNu63));
     assert!(check_payee(&orchard, r, true).is_ok());
     // a request built for regtest checks on regtest only
-    let uri = build_request(&[spec(orchard.clone(), 1000), spec(RT_SAPLING_ZERO.into(), 2000)], r, max, true, true, 0).unwrap();
+    let uri = build_request(&[spec(orchard.clone(), 1000), spec(both(RT, 4), 2000)], r, max, true, true, 0).unwrap();
     assert_eq!(check_request(&uri, r, max, true, true, 0).unwrap().len(), 2);
     assert_eq!(check_request(&uri, Network::Test, max, true, true, 0).err(), Some(Error::WrongNetwork));
-    assert_eq!(single_payee_uri(&spec(sapling(T, 1), 1), r).err(), Some(Error::WrongNetwork));
+    assert_eq!(single_payee_uri(&spec(both(T, 1), 1), r).err(), Some(Error::WrongNetwork));
+    let sap_rt = format!("zcash:?address={orchard}&amount=0.001&address.1={RT_SAPLING_ZERO}&amount.1=0.002");
+    assert_eq!(check_request(&sap_rt, r, max, true, true, 0).err(), Some(Error::NotShielded));
 }
 
 fn form_check(q: &str) -> Result<Vec<CheckedPayment>, Error> {
-    check_request(&format!("zcash:{}?{q}", sapling(T, 1)), Network::Test, MAX_MONEY_ZAT, true, true, 0)
+    check_request(&format!("zcash:{}?{q}", both(T, 1)), Network::Test, MAX_MONEY_ZAT, true, true, 0)
 }
 
 #[test]

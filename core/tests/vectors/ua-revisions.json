@@ -10,7 +10,7 @@
       "address": "zu1ntuuchdfns2v3excydkfzpefx5x0jrtswya52ut2azmj8pau46ppm6us2e08v5w6r7ycmh4c53c9pwgvwy8ngln89cesm5l5ng8zq5u7",
       "name": "r2 sapling",
       "network": 0,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
     },
     {
       "address": "zu17svpgt7a6slscaytswkwyegypnv9spz9fjzt79aswg4yqmqczawwheppgs5daedggwzfh7vxkmrz4hayyg8u82yzpsu9ncg974mm3ssle488eyzu68c5jylh20majgg6eqqj4pz5djgzx3chfg9frvy6r4scdlgjajyl7td42kg53gysfgmq66zm5y",
@@ -28,7 +28,7 @@
       "address": "zu1zjkfenhw29sevdjvvrtpv9lsxcxfhxpu8vujk73l8yg97xg2udw8p4prhtuyc49y6rzj4cdhhyr7mvatvfeansfdy4w6yn4aj070yj23gyn2x5xc4yu",
       "name": "r2 sapling, should-understand metadata 0xC0",
       "network": 0,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
     },
     {
       "address": "tu1rmqqp2zdn227v4jag62xgxrx244q4e02leaj8fxweyv980m90ysgrlt8gce0ykqx54lh7rntkwgv6zewqvdqwepej9ls3t4ghwe5uwu0svgftgj3kahztxawqpm4yhy2mh60qa80gll",
@@ -64,7 +64,7 @@
       "address": "u1lv0snv6zzjtwrrl692v0r9fxk2z8n8h2z6v2q340gn32mccxks2p46z8jdth2dse2ktmanrz3ywh9z36qa5ka8pqydcemlazaywqs7x8usy3cnmss5z",
       "name": "r0 sapling, should-understand metadata 0xC0",
       "network": 0,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
     },
     {
       "address": "zutest1q82nz3uu7wf9p49sruzja4gg8q4fvucqtw88f9nzr4nszrvcy5pknwd8xyp2kmvffq5730zfywqhcju7r798flnfl8utta44qv002794",
@@ -160,7 +160,25 @@
       "address": "tu13rypdemdaf75tdvyyaseuk0wn8k78ey6zcxaxwq52stnhz34q2cj6n9cgne4hczc4lfa58xsf88ntzfjct5spu93z4hwvwn3tk9zkkufuf7mj7guhphq7ckcwvanyt4cem9mcvh5eyx9npsu9zqqj",
       "name": "tu framed, p2pkh+sapling+expiry",
       "network": 0,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zs1qgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqy4dan0y",
+      "name": "sapling address",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "u130xc7u3dcpuaucljpu446450na80c77j2xqtfgprelrwfr9xlqh3qzcvlj3253y782j60zr3qw4fd246q8elaaut3ghdmk3ya83h8xvj2ayg9rpfy3w3g3kr4rk8cfvymg4e7737h39",
+      "name": "r0 p2pkh+sapling",
+      "network": 0,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "ztestsapling1qgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqya60sgs",
+      "name": "sapling address on another network",
+      "network": 0,
+      "outcome": "WrongNetwork"
     },
     {
       "address": "zutest1va7ew9qzrdgq4htswl3dsu5pe6l47phnv5mkjreupyy7nz55nmga0sa8a06pq2zct4kwqztxnhdnyzcmcr37puvrys4q22492gvzz27d",
@@ -172,7 +190,7 @@
       "address": "zutest1cz4nt4jsyzzxe558c5gkkd7qgfgkthrhpn46rjze4v2m27wtewpv3crzwqjklwr8a5yx4tuywa487fpw87gc0yhjfh68anjzav0vjkyg",
       "name": "r2 sapling",
       "network": 1,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
     },
     {
       "address": "zutest1cqaew8efcm69x2xytq4jfcgpdx0lagp9u72m9grjlzjjj56z4es62tf34d52vx9z59nm24scejkgn0clqgk968dfway42ekylshfj2wju0vexljnz8h2ua52229wzkfpkn3tdx7x97utvkx9kzhj8czr052fmchpdn758ck7rwn4cmnfpmqq05znm7",
@@ -190,7 +208,7 @@
       "address": "zutest1j5psywu3qszmd480um6pss6lz7s9u97weqv9el3qajw26vvzlkqd0wgw8p3s989n9paywqq0sasdx8dz0qzr05jwts6t52la9r82ugqtew6fjt2ruvy",
       "name": "r2 sapling, should-understand metadata 0xC0",
       "network": 1,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
     },
     {
       "address": "tutest1yfdpgwjcxutmrnwkkca3yx2rer2n07g7q0vwmmsgf9gj2yt0z5qeqgnx5f4j7ewjsvvym6uwvpdv37ag0xgxan5qfyxxug5cxe0pvjtxjz7wna9aynakl4p96ngglh2hukx4v8zaxas",
@@ -226,7 +244,7 @@
       "address": "utest19m05wm96vkzz68adxuje48yuw0crl4787wetehkh2vzdqaraw26jamkupgr07t2u7yrl34yna30xm39958qhmf2ktcz7cntvvwwh3sm5l0p8su9mf94",
       "name": "r0 sapling, should-understand metadata 0xC0",
       "network": 1,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
     },
     {
       "address": "zuregtest1qvuqhwgzzgzzmtvtntc7te8w6dwwywpcyvf77gxrjkewhg2hu8l689jqxfumscal3sy5y4eqlvgjr3yqtg90ftvd09w3gtw9cvw8sn3z",
@@ -322,7 +340,25 @@
       "address": "tutest16pt75empe4ekhw3syj2cd3g0kxy3mjn0c05kht3347wylftwj0jywe3vktcjkwhg5ueulgzp350zl9qjukelp8fulcwptzln2ned6xj0qm4n9szhm8wdszcwfpcyhvckeax332tkvdvtpcct436lr",
       "name": "tu framed, p2pkh+sapling+expiry",
       "network": 1,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "ztestsapling1zgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyhmdef3",
+      "name": "sapling address",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "utest1gkf8sv3y85dlazrdrnv6qel8az0mc4y80up6lnr0rqvp6zumremxf768vv6x3wmx0ep5r6lkaapcjmcntgq8ghe9wtmptd9jl45wp024j5lkm3nuqf52c59zw7pfjeukgr472zg3zn4",
+      "name": "r0 p2pkh+sapling",
+      "network": 1,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zregtestsapling1zgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpygly5ck",
+      "name": "sapling address on another network",
+      "network": 1,
+      "outcome": "WrongNetwork"
     },
     {
       "address": "zuregtest1jupcse7rj6v6d265guch0humfml82t23czfsx384p0f5vdza3e7exaxyezfz5sz5uvc06wz9qelmd5ny7m8es4zseg36pcxwvggyk7zx",
@@ -334,7 +370,7 @@
       "address": "zuregtest1wkae6f64ga4uzhxm8eehltvqdc9jc7sgayj72c2ty6599te2n5nj320wsgh7wg5usfp5zapshkf6sw6m8rx48qszt3lff8lkgqr7ag8l",
       "name": "r2 sapling",
       "network": 2,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
     },
     {
       "address": "zuregtest18x3suevx74zkm3el7vv4mcasc9xf0f6qmswhnmf3deefew2xu4zztnha05u4l25han0n770q7gqwkk45ft0ufx7wznc7vc87dngq79lmsj23xatuck2zk94eqzzzvyqqysze427q5cjyvv3aevel8e6frqulncc34dxqv3hxx55rx76a7f4qvpuqv9",
@@ -352,7 +388,7 @@
       "address": "zuregtest1xf72tpylkpwdv26eslw5y6zfusnzq47sy302cpj6x3z4f7tddr858c2fdxmjqn75zmhdygupawewd36up0hu9s53uhns8hazmx7d964fzw6jujt265u",
       "name": "r2 sapling, should-understand metadata 0xC0",
       "network": 2,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
     },
     {
       "address": "turegtest18zsmu0e368zrflhtw2wr9xgtc8lq9px42pdgheppqtqtz6wrw94wgtnldwwe4ncw22fkl0pytkm8gghgc78dgur39al0uyt29kjyc658wqns0vlq0za4v7uq748lxexej4f5s7cy9sz",
@@ -388,7 +424,7 @@
       "address": "uregtest172vv2tls09en66q8qn0aexkklxfhet0utxllmktzj0p2yvhv3nlpf2hlrnc0zrrecxfhxw0asvlttd68jhf8xcpqqmn9yq9z6yx5c6zsdhvksf5kqna",
       "name": "r0 sapling, should-understand metadata 0xC0",
       "network": 2,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
     },
     {
       "address": "zu1arvzl6z8z5w2h4q5j3qhv8uzmkdsp9jma5dwls6yrvcwunsduzytlm6qq0kvrh4pcdl6nqr04q58tq46azuwwdrmf2hwqpl3ay5aqj7c",
@@ -484,7 +520,25 @@
       "address": "turegtest18v3vpqd3939c8d7stslt5237g7zse5dfz7w9xuf8ujug6pd5kcugn3xy67cctd4xn4wyl4ywfmjwtlnw06a3f9jf0fca6pcd9shrxs0q76593ny5g6sqsflv4nl0hs4zuuvvp9g6y29tzsqel6h76",
       "name": "tu framed, p2pkh+sapling+expiry",
       "network": 2,
-      "outcome": "sapling"
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zregtestsapling1yg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zy778nyz",
+      "name": "sapling address",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "uregtest1zhnk6jfdvspzk4gfh66aayg9aj288xn3nq7704ct5gt34ezs40nm5h0zcse6a2dh276zpgj3nu7ldhfwz52kltqj8p3gsawl6kf3z7f0ylvxe4gfr5kphn3wgcgpqwq77tgxkqm64x2",
+      "name": "r0 p2pkh+sapling",
+      "network": 2,
+      "outcome": "NotShielded"
+    },
+    {
+      "address": "zs1yg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyfduaj3",
+      "name": "sapling address on another network",
+      "network": 2,
+      "outcome": "WrongNetwork"
     }
   ]
 }

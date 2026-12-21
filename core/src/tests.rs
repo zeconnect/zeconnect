@@ -382,38 +382,67 @@ fn sapling_spec(b: u8, z: u64) -> PaymentSpec {
     use zcash_address::{ToAddress, ZcashAddress};
     PaymentSpec { address: ZcashAddress::from_sapling(NetworkType::Test, [b; 43]).encode(), amount_zat: z, label: None }
 }
-
-/// §6.2 rule 7: an Orchard receiver needs `nu63`, checked by the app before
-/// sending and by the wallet on receipt.
+fn sapling_ua_spec(b: u8, z: u64) -> PaymentSpec {
+    let items = vec![Uitem::Data(Receiver::Sapling([b; 43])), Uitem::Data(Receiver::P2pkh([b; 20]))];
+    PaymentSpec { address: unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&NetworkType::Test), amount_zat: z, label: None }
+}
+fn orchard_sapling_spec(b: u8, z: u64) -> PaymentSpec {
+    let items = vec![Uitem::Data(Receiver::Sapling([b; 43])), Uitem::Data(Receiver::Orchard([b; 43]))];
+    PaymentSpec { address: unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&NetworkType::Test), amount_zat: z, label: None }
+}
+/// §6.2 rule 7: every payee has an Orchard receiver, so it needs `nu63`,
+/// checked by the app before sending and by the wallet on receipt.
 #[test]
 fn orchard_payee_needs_nu63_on_both_sides() {
     let (pa, pw) = pair(23);
     let (mut a, mut w) = (pa.session, pw.session);
     a.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT;
     w.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT;
-    // app side: Orchard-only, and a second payee that is Orchard
+    // app side: Orchard-only, and Orchard with Sapling
     assert_eq!(a.request_payment(&[spec(1, 1000)], &mut rng()).err(), Some(Error::OrchardNeedsNu63));
-    assert_eq!(
-        a.request_payment(&[sapling_spec(1, 1000), spec(2, 1000)], &mut rng()).err(),
-        Some(Error::OrchardNeedsNu63)
-    );
+    assert_eq!(a.request_payment(&[orchard_sapling_spec(1, 1000)], &mut rng()).err(), Some(Error::OrchardNeedsNu63));
     assert!(a.pending_requests().is_empty());
-    // honest: Sapling payees reach a wallet without nu63
-    let (_, ok) = a.request_payment(&[sapling_spec(1, 1000), sapling_spec(2, 2000)], &mut rng()).unwrap();
-    assert!(matches!(w.receive(&ok.id, &ok.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
     // wallet side: an app that skips its own check is refused on receipt
-    let uri = crate::payment::build_request(&[sapling_spec(1, 1000), spec(2, 1000)], Network::Test, 1_000_000, true, true, 0)
+    let uri = crate::payment::build_request(&[spec(1, 1000), orchard_sapling_spec(2, 1000)], Network::Test, 1_000_000, true, true, 0)
         .unwrap();
-    let mut body = vec![8u8; 16];
-    body.extend_from_slice(&(uri.len() as u16).to_be_bytes());
-    body.extend_from_slice(uri.as_bytes());
-    let f = a.seal(T_PAYMENT_REQUEST, &body).unwrap();
+    let f = raw_request(&mut a, [8; 16], &uri);
     assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::OrchardNeedsNu63));
-    assert_eq!(w.pending_requests().len(), 1, "refused request not queued");
+    assert!(w.pending_requests().is_empty(), "refused request not queued");
     // the same request is accepted once the wallet declared nu63
     w.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT | CAP_NU63;
-    let f = a.seal(T_PAYMENT_REQUEST, &body).unwrap();
+    let f = raw_request(&mut a, [8; 16], &uri);
     assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
+}
+
+/// §6.2 rule 1 (ZIP 219): a Sapling address, or a Unified Address whose only
+/// shielded receiver is Sapling, is refused as a payee on both sides, in any
+/// position of a request, with or without `nu63`.
+#[test]
+fn sapling_only_payee_refused_on_both_sides() {
+    let (pa, pw) = pair(24);
+    let (mut a, mut w) = (pa.session, pw.session);
+    a.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT | CAP_NU63;
+    w.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT | CAP_NU63;
+    for bad in [sapling_spec(3, 1000), sapling_ua_spec(3, 1000)] {
+        assert_eq!(a.request_payment(std::slice::from_ref(&bad), &mut rng()).err(), Some(Error::NotShielded));
+        assert_eq!(a.request_payment(&[spec(1, 1000), bad.clone()], &mut rng()).err(), Some(Error::NotShielded));
+        assert_eq!(a.request_payment(&[bad, spec(1, 1000)], &mut rng()).err(), Some(Error::NotShielded));
+    }
+    // rule 1 is applied before rule 7: without nu63 a Sapling payee is still NotShielded
+    a.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT;
+    assert_eq!(a.request_payment(&[sapling_spec(3, 1000)], &mut rng()).err(), Some(Error::NotShielded));
+    a.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT | CAP_NU63;
+    assert!(a.pending_requests().is_empty());
+    // wallet side: second payee Sapling-only, written past the app's checks
+    for (i, bad) in [sapling_spec(3, 2000), sapling_ua_spec(3, 2000)].into_iter().enumerate() {
+        let uri = format!("zcash:?address={}&amount=0.00001&address.1={}&amount.1=0.00002", test_ua(1), bad.address);
+        let f = raw_request(&mut a, [9 + i as u8; 16], &uri);
+        assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::NotShielded), "{uri}");
+    }
+    assert!(w.pending_requests().is_empty(), "refused request not queued");
+    // honest: Orchard-only and Orchard with Sapling, in one request
+    let (_, ok) = a.request_payment(&[spec(1, 1000), orchard_sapling_spec(2, 2000)], &mut rng()).unwrap();
+    assert!(matches!(w.receive(&ok.id, &ok.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
 }
 
 #[test]

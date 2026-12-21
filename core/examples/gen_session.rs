@@ -10,11 +10,11 @@
 use serde_json::{Value, json};
 use zeconnect::crypto::{Entropy, sha256};
 use zeconnect::handshake::{AppPairing, WalletPairing};
-use zeconnect::messages::{AppHello, Network, PaymentResult, ResultStatus, WalletHello};
+use zeconnect::messages::{AppHello, CAP_NU63, Network, PaymentResult, ResultStatus, WalletHello};
 use zeconnect::payment::PaymentSpec;
 use zeconnect::session::{Event, REKEY_RESEND_SECS, Session};
 use zeconnect::{Error, Outgoing};
-use zcash_address::{ToAddress, ZcashAddress};
+use zcash_address::unified::{self, Encoding, Receiver, Revision, Uitem};
 use zcash_protocol::consensus::NetworkType;
 
 /// SHA-256(seed || counter) stream that records each draw.
@@ -47,6 +47,11 @@ impl Dice {
         self.1 += 1;
         u64::from_be_bytes(b[..8].try_into().unwrap()) % n
     }
+}
+
+/// A testnet UA with one Orchard receiver (§6.2 rule 1).
+fn orchard(b: u8) -> String {
+    unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard([b; 43]))]).unwrap().encode(&NetworkType::Test)
 }
 
 fn h(b: &[u8]) -> String {
@@ -82,7 +87,7 @@ fn run(i: u32) -> Value {
         keys_hash: [9; 32],
     };
     let ah = AppHello { app_name: "Example App".into(), max_zat: 21_000_000 * 100_000_000, return_link: None };
-    let wh = WalletHello { wallet_name: "Example Wallet".into(), network: Network::Test, caps: 0, max_payments: 0 };
+    let wh = WalletHello { wallet_name: "Example Wallet".into(), network: Network::Test, caps: CAP_NU63, max_payments: 0 };
     let mut ra = Rec { seed: sha256(&[&seed, b"app"]), ctr: 0, draws: vec![] };
     let mut rw = Rec { seed: sha256(&[&seed, b"wallet"]), ctr: 0, draws: vec![] };
     let (mut ap, m0) = AppPairing::new(&route, ah, now0, 120, &mut ra).unwrap();
@@ -119,7 +124,7 @@ fn run(i: u32) -> Value {
         if roll < 30 && !sides[x].s.is_revoked() {
             // send: a request (app), a result for a received request (wallet)
             if x == 0 {
-                let addr = ZcashAddress::from_sapling(NetworkType::Test, [dice.below(256) as u8; 43]).encode();
+                let addr = orchard(dice.below(256) as u8);
                 let spec = PaymentSpec { address: addr, amount_zat: 1 + dice.below(1000), label: None };
                 let r = sides[0].s.request_payment(&[spec], &mut sides[0].rng).map(|(_, o)| o);
                 let d = sides[0].rng.take();
@@ -145,7 +150,7 @@ fn run(i: u32) -> Value {
             // a burst of requests while the wallet is away: up to twice the
             // window ahead of what it has read
             for _ in 0..30 + dice.below(110) {
-                let addr = ZcashAddress::from_sapling(NetworkType::Test, [dice.below(256) as u8; 43]).encode();
+                let addr = orchard(dice.below(256) as u8);
                 let spec = PaymentSpec { address: addr, amount_zat: 1, label: None };
                 let r = sides[0].s.request_payment(&[spec], &mut sides[0].rng).map(|(_, o)| o);
                 let d = sides[0].rng.take();
@@ -206,5 +211,11 @@ fn run(i: u32) -> Value {
 fn main() {
     let n: u32 = std::env::args().nth(1).map(|s| s.parse().unwrap()).unwrap_or(32);
     let runs: Vec<Value> = (0..n).map(run).collect();
+    let requests = runs
+        .iter()
+        .flat_map(|r| r["steps"].as_array().unwrap().iter())
+        .filter(|s| s["op"] == "send" && s["type"] == 0x10)
+        .count();
+    assert!(n == 0 || requests > 0, "the runs send payment requests");
     println!("{}", serde_json::to_string(&json!({"runs": runs})).unwrap());
 }

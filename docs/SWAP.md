@@ -54,7 +54,7 @@ address, so it is the party that can run the swap; the app names only what
 is sent and what the recipient is paid in.
 
 A swap deposit is a transparent output, and the payout is public on its
-own chain (§3). The zeconnect ZIP pays only shielded receivers (CONNECT §6.2
+own chain (§3). The zeconnect ZIP pays only Orchard receivers (CONNECT §6.2
 rule 1). Keeping swaps in this separate document leaves the base protocol
 shielded-only: a wallet that does not implement this extension leaves
 `swaps` unset, and a session with it carries no swap.
@@ -187,7 +187,7 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    may define one) is paid with that field, and an address that carries a
    checksum (an EIP-55 mixed-case address among them) passes it. A wallet
    that cannot — no provider carries the asset, the asset is on a Zcash
-   chain (ZEC is paid by a CONNECT §6.2 payment, to a shielded receiver),
+   chain (ZEC is paid by a CONNECT §6.2 payment, to an Orchard receiver),
    the recipient is not an address on the asset's chain, its checksum
    fails, a part of it cannot be delivered, the provider quotes another
    amount — MUST refuse the whole request (status 2) and pays nothing in

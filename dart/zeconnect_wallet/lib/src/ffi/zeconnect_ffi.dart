@@ -6797,8 +6797,8 @@ class ZeconnectFfiFfi {
     } catch (err) {
       throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_func_check_payee`: $err');
     }
-    if (_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee != 45319) {
-      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_check_payee`: expected 45319, got $_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee');
+    if (_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee != 26020) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_check_payee`: expected 26020, got $_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_func_handoff_wake_link;
     try {
@@ -6927,8 +6927,8 @@ class ZeconnectFfiFfi {
     } catch (err) {
       throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_method_session_answer_address`: $err');
     }
-    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_address != 5496) {
-      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_answer_address`: expected 5496, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_address');
+    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_address != 32563) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_answer_address`: expected 32563, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_address');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_history;
     try {
@@ -11972,7 +11972,8 @@ final class Session {
   }
 
   /// Wallet: answers an AddressQuery with a unified address of the
-  /// session's own account, shielded receivers only (ACCESS §4).
+  /// session's own account, with an Orchard receiver and no transparent
+  /// one (ACCESS §4).
   Outgoing answerAddress(AddressAnswer answer) {
     _ensureOpen();
     return _ffi.sessionInvokeAnswerAddress(_handle, answer);
@@ -12251,8 +12252,9 @@ BuildInfo buildInfo() {
   return _bindings().buildInfo();
 }
 
-/// §6.2 rules 1, 2 and 7 for one address: shielded, on `network`, and an
-/// Orchard receiver only when `nu63` (the paired wallet's declaration).
+/// §6.2 rules 1, 2 and 7 for one address: a Unified Address with an
+/// Orchard receiver, on `network`, paid only when `nu63` (the paired
+/// wallet's declaration). Sapling-only addresses are refused (ZIP 219).
 CheckedPayee checkPayee(String address, Network network, bool nu63) {
   return _bindings().checkPayee(address, network, nu63);
 }

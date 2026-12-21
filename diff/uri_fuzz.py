@@ -64,15 +64,32 @@ def mutate(rng, uri, others):
     return uri[:at] + chr(rng.choice([0x25, 0x2B, 0x3D, 0x26, 0x2E, 0x30, 0x41, 0x7E, 0xE9])) + uri[at:]
 
 
+UA_VECTORS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core", "tests", "vectors", "ua-revisions.json")
+
+
+def payees():
+    """Per network, addresses §6.2 rule 1 decides: Sapling-only ones it
+    refuses and an Orchard+Sapling UA it accepts."""
+    ua = {(a["name"], a["network"]): a["address"] for a in json.load(open(UA_VECTORS))["addresses"]}
+    names = ("sapling address", "r0 p2pkh+sapling", "r2 sapling", "r2 sapling+orchard, expiry height")
+    return {net: [ua[(nm, net)] for nm in names] for net in (0, 1, 2)}
+
+
 def make(vec_path, out_path, n):
     base = honest(json.load(open(vec_path)))
     uris = [b[0] for b in base]
+    extra = payees()
     rng = random.Random(0x321)
     with open(out_path, "w") as f:
         for b in base:
             f.write(json.dumps(dict(zip(FIELDS, b))) + "\n")
             for t in TOKENS:                          # every token once on every request
                 f.write(json.dumps(dict(zip(FIELDS, (b[0] + t,) + b[1:]))) + "\n")
+            # rule 7: the same request to a wallet without nu63
+            f.write(json.dumps(dict(zip(FIELDS, (b[0], b[1], b[2] & ~ref.CAP_NU63) + b[3:]))) + "\n")
+            # rule 1: one more payee, Sapling-only or Orchard+Sapling
+            for a in extra[b[1]]:
+                f.write(json.dumps(dict(zip(FIELDS, (b[0] + "&address.9=%s&amount.9=0.00000001" % a,) + b[1:]))) + "\n")
         for _ in range(n):
             uri, *ctx = rng.choice(base)
             for _ in range(1 + rng.randrange(3)):

@@ -55,7 +55,8 @@ pub struct Paired {
     pub network: String,
     #[wasm_bindgen(js_name = multiRecipient)]
     pub multi_recipient: bool,
-    /// Orchard receivers may be paid (§6.2 rule 7).
+    /// Orchard receivers may be paid (§6.2 rule 7). Every payee has one
+    /// (rule 1), so a wallet without it takes no payment request.
     pub nu63: bool,
     /// The wallet answers `queryRequestStatus`.
     pub queries: bool,

@@ -203,7 +203,9 @@ impl AddressAnswer {
     }
 }
 
-/// A Unified Address with at least one shielded receiver and no transparent one.
+/// A Unified Address with an Orchard receiver and no transparent one. A UA
+/// whose only shielded receiver is Sapling is refused, as for a payee
+/// (CONNECT §6.2 rule 1, ZIP 219).
 struct ShieldedUnified;
 
 impl TryFromAddress for ShieldedUnified {
@@ -214,15 +216,16 @@ impl TryFromAddress for ShieldedUnified {
         if items.iter().any(|r| matches!(r, Receiver::P2pkh(_) | Receiver::P2sh(_))) {
             return Err(ConversionError::User("transparent receiver"));
         }
-        if items.iter().any(|r| matches!(r, Receiver::Orchard(_) | Receiver::Sapling(_))) {
+        if items.iter().any(|r| matches!(r, Receiver::Orchard(_))) {
             Ok(ShieldedUnified)
         } else {
-            Err(ConversionError::User("no shielded receiver"))
+            Err(ConversionError::User("no Orchard receiver"))
         }
     }
 }
 
-/// ACCESS §4: a Unified Address for `network` with no transparent receiver.
+/// ACCESS §4: a Unified Address for `network` with an Orchard receiver and
+/// no transparent receiver.
 pub fn check_session_address(addr: &str, network: Network) -> Result<(), Error> {
     let nt = match network {
         Network::Main => NetworkType::Main,

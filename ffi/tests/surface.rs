@@ -77,7 +77,7 @@ fn pair_settle_two_payees_and_answer() {
     let sent = a
         .request_payment(vec![
             PaymentSpec { address: orchard_ua(2), amount_zat: 150_000, label: None },
-            PaymentSpec { address: sapling(3), amount_zat: 250_000, label: None },
+            PaymentSpec { address: orchard_sapling_ua(3), amount_zat: 250_000, label: None },
         ])
         .unwrap();
     assert_eq!(a.info().unwrap().pending_requests, vec![sent.request_id.clone()]);
@@ -105,7 +105,7 @@ fn pair_settle_two_payees_and_answer() {
 fn every_status_crosses_the_boundary_with_its_txid_rule() {
     let (a, w, _, _) = pair(true);
     let ask = |b: u8| {
-        let sent = a.request_payment(vec![PaymentSpec { address: sapling(b), amount_zat: 1000, label: None }]).unwrap();
+        let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(b), amount_zat: 1000, label: None }]).unwrap();
         let Event::PaymentRequest { request_id, .. } = w.receive(got(&sent.outgoing)).unwrap() else { panic!() };
         request_id
     };
@@ -197,31 +197,55 @@ fn transparent_and_tex_refused_shielded_passes() {
         single_payee_uri(PaymentSpec { address: transparent(), amount_zat: 1, label: None }, Network::Test).unwrap_err(),
         ConnectError::NotShielded
     );
-    assert!(single_payee_uri(PaymentSpec { address: sapling(1), amount_zat: 1, label: None }, Network::Test).is_ok());
+    assert!(single_payee_uri(PaymentSpec { address: orchard_sapling_ua(1), amount_zat: 1, label: None }, Network::Test).is_ok());
+}
+
+/// §6.2 rule 1 (ZIP 219): a Sapling address and a UA whose only shielded
+/// receiver is Sapling are refused, alone, beside an Orchard payee, and in
+/// the QR fallback; a UA with Orchard and Sapling receivers passes.
+#[test]
+fn sapling_only_refused_orchard_and_sapling_passes() {
+    let (a, w, ..) = pair(true);
+    let sapling_ua = |b: u8| {
+        let items = vec![Uitem::Data(Receiver::Sapling([b; 43])), Uitem::Data(Receiver::P2pkh([b; 20]))];
+        unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&T)
+    };
+    for bad in [sapling(1), sapling_ua(1)] {
+        let one = PaymentSpec { address: bad.clone(), amount_zat: 1, label: None };
+        assert_eq!(a.request_payment(vec![one.clone()]).unwrap_err(), ConnectError::NotShielded, "{bad}");
+        let o = PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None };
+        assert_eq!(a.request_payment(vec![o, one.clone()]).unwrap_err(), ConnectError::NotShielded, "{bad}");
+        assert_eq!(single_payee_uri(one, Network::Test).unwrap_err(), ConnectError::NotShielded, "{bad}");
+        assert_eq!(check_payee(bad.clone(), Network::Test, true).unwrap_err(), ConnectError::NotShielded, "{bad}");
+        assert_eq!(check_payee(bad, Network::Test, false).unwrap_err(), ConnectError::NotShielded);
+    }
+    assert!(a.info().unwrap().pending_requests.is_empty());
+    let sent = a
+        .request_payment(vec![
+            PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None },
+            PaymentSpec { address: orchard_sapling_ua(3), amount_zat: 2, label: None },
+        ])
+        .unwrap();
+    assert!(matches!(w.receive(got(&sent.outgoing)).unwrap(), Event::PaymentRequest { .. }));
 }
 
 #[test]
 fn orchard_payee_refused_unless_nu63_declared() {
-    let (a, w, ..) = pair_with(wallet_caps(true, false));
+    let (a, ..) = pair_with(wallet_caps(true, false));
     for bad in [orchard_ua(2), orchard_sapling_ua(3)] {
         let e = a.request_payment(vec![PaymentSpec { address: bad, amount_zat: 1, label: None }]).unwrap_err();
         assert_eq!(e, ConnectError::OrchardNeedsNu63);
     }
-    // variant: only the second of two payees has an Orchard receiver
+    // variant: the second of two payees; nothing is payable to this wallet
     let mixed = vec![
-        PaymentSpec { address: sapling(1), amount_zat: 1, label: None },
+        PaymentSpec { address: orchard_sapling_ua(1), amount_zat: 1, label: None },
         PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None },
     ];
     assert_eq!(a.request_payment(mixed).unwrap_err(), ConnectError::OrchardNeedsNu63);
+    // rule 1 decides first: a Sapling payee is NotShielded here too
+    let e = a.request_payment(vec![PaymentSpec { address: sapling(1), amount_zat: 1, label: None }]).unwrap_err();
+    assert_eq!(e, ConnectError::NotShielded);
     assert!(a.info().unwrap().pending_requests.is_empty());
-    // honest: Sapling payees to the same wallet pass end to end
-    let sent = a
-        .request_payment(vec![
-            PaymentSpec { address: sapling(1), amount_zat: 1, label: None },
-            PaymentSpec { address: sapling(2), amount_zat: 2, label: None },
-        ])
-        .unwrap();
-    assert!(matches!(w.receive(got(&sent.outgoing)).unwrap(), Event::PaymentRequest { .. }));
 
     // honest: a wallet that declared nu63 takes both Orchard forms
     let (a, w, ..) = pair_with(wallet_caps(false, true));
@@ -366,7 +390,7 @@ fn request_status_query_crosses_the_boundary() {
     // only a request this session sent (§6.4)
     assert_eq!(a.query_request_status(RequestId { request_id: vec![0x5a; 16] }).unwrap_err(), ConnectError::UnknownRequest);
     assert!(a.info().unwrap().pending_queries.is_empty());
-    let sent = a.request_payment(vec![PaymentSpec { address: sapling(1), amount_zat: 10, label: None }]).unwrap();
+    let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: None }]).unwrap();
     w.receive(got(&sent.outgoing)).unwrap();
     // the same frame again, as a reader that crashed before its DELETE would feed it
     assert_eq!(w.receive(got(&sent.outgoing)).unwrap_err(), ConnectError::Crypto);
@@ -437,7 +461,7 @@ fn queries_refused_to_a_wallet_that_did_not_declare_them() {
     assert_eq!(a.query_request_status(RequestId { request_id: vec![1; 16] }).unwrap_err(), ConnectError::QueriesUnsupported);
     assert_eq!(a.query_tx_status(TxIds { txids: vec![vec![1; 32]] }).unwrap_err(), ConnectError::QueriesUnsupported);
     // honest: payments still work
-    let sent = a.request_payment(vec![PaymentSpec { address: sapling(1), amount_zat: 10, label: None }]).unwrap();
+    let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: None }]).unwrap();
     assert!(matches!(w.receive(got(&sent.outgoing)).unwrap(), Event::PaymentRequest { .. }));
 }
 
@@ -446,30 +470,32 @@ fn labels_cross_the_boundary_and_are_checked() {
     let (a, w, ..) = pair(true);
     let sent = a
         .request_payment(vec![
-            PaymentSpec { address: sapling(1), amount_zat: 10, label: Some("Zoë ✓".into()) },
-            PaymentSpec { address: sapling(2), amount_zat: 20, label: None },
+            PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: Some("Zoë ✓".into()) },
+            PaymentSpec { address: orchard_sapling_ua(2), amount_zat: 20, label: None },
         ])
         .unwrap();
     let Event::PaymentRequest { payments, .. } = w.receive(got(&sent.outgoing)).unwrap() else { panic!() };
     assert_eq!(payments[0].label.as_deref(), Some("Zoë ✓"));
     assert_eq!(payments[1].label, None);
     for bad in ["", "a\u{7}", "x\u{202E}y", &"l".repeat(97)] {
-        let e = a.request_payment(vec![PaymentSpec { address: sapling(1), amount_zat: 1, label: Some(bad.into()) }]);
+        let e = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 1, label: Some(bad.into()) }]);
         assert!(matches!(e, Err(ConnectError::Label { .. })), "{bad:?}: {e:?}");
     }
-    let e = single_payee_uri(PaymentSpec { address: sapling(1), amount_zat: 1, label: Some("a\n".into()) }, Network::Test);
+    let e = single_payee_uri(PaymentSpec { address: orchard_ua(1), amount_zat: 1, label: Some("a\n".into()) }, Network::Test);
     assert!(matches!(e, Err(ConnectError::Label { .. })));
 }
 
 #[test]
 fn check_payee_is_exported() {
-    assert_eq!(check_payee(sapling(1), Network::Test, false).unwrap().address, sapling(1));
+    assert_eq!(check_payee(orchard_sapling_ua(1), Network::Test, true).unwrap().address, orchard_sapling_ua(1));
+    assert_eq!(check_payee(sapling(1), Network::Test, true).unwrap_err(), ConnectError::NotShielded);
     assert_eq!(check_payee(orchard_ua(2), Network::Test, true).unwrap().address, orchard_ua(2));
     assert_eq!(check_payee(orchard_ua(2), Network::Test, false).unwrap_err(), ConnectError::OrchardNeedsNu63);
     assert_eq!(check_payee(orchard_sapling_ua(3), Network::Test, false).unwrap_err(), ConnectError::OrchardNeedsNu63);
     assert_eq!(check_payee(transparent(), Network::Test, true).unwrap_err(), ConnectError::NotShielded);
     assert_eq!(check_payee(tex(), Network::Test, true).unwrap_err(), ConnectError::NotShielded);
     assert_eq!(check_payee(sapling(1), Network::Main, true).unwrap_err(), ConnectError::WrongNetwork);
+    assert_eq!(check_payee(orchard_sapling_ua(1), Network::Main, true).unwrap_err(), ConnectError::WrongNetwork);
     assert_eq!(check_payee("garbage".into(), Network::Test, true).unwrap_err(), ConnectError::NotShielded);
 }
 
@@ -481,6 +507,12 @@ fn regtest_wallet_pairs_and_is_paid_on_regtest() {
     let r_orchard = unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard([2; 43]))])
         .unwrap()
         .encode(&r);
+    let r_both = unified::Address::try_from_items(
+        Revision::R0,
+        vec![Uitem::Data(Receiver::Sapling([3; 43])), Uitem::Data(Receiver::Orchard([3; 43]))],
+    )
+    .unwrap()
+    .encode(&r);
     let r_sapling = ZcashAddress::from_sapling(r, [3; 43]).encode();
     let hello = WalletHello { network: Network::Regtest, ..wallet(true) };
     let (a, w, ..) = pair_with(hello);
@@ -488,13 +520,17 @@ fn regtest_wallet_pairs_and_is_paid_on_regtest() {
     let sent = a
         .request_payment(vec![
             PaymentSpec { address: r_orchard.clone(), amount_zat: 10, label: None },
-            PaymentSpec { address: r_sapling.clone(), amount_zat: 20, label: None },
+            PaymentSpec { address: r_both.clone(), amount_zat: 20, label: None },
         ])
         .unwrap();
     let Event::PaymentRequest { payments, .. } = w.receive(got(&sent.outgoing)).unwrap() else { panic!() };
-    assert_eq!(payments.iter().map(|p| p.address.clone()).collect::<Vec<_>>(), vec![r_orchard.clone(), r_sapling]);
+    assert_eq!(payments.iter().map(|p| p.address.clone()).collect::<Vec<_>>(), vec![r_orchard.clone(), r_both]);
+    // a regtest Sapling payee is refused (§6.2 rule 1)
+    let e = a.request_payment(vec![PaymentSpec { address: r_sapling.clone(), amount_zat: 1, label: None }]);
+    assert_eq!(e.err(), Some(ConnectError::NotShielded));
+    assert_eq!(check_payee(r_sapling, Network::Regtest, true).unwrap_err(), ConnectError::NotShielded);
     // a test-network payee is another network to a regtest wallet
-    let e = a.request_payment(vec![PaymentSpec { address: sapling(1), amount_zat: 1, label: None }]);
+    let e = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 1, label: None }]);
     assert_eq!(e.err(), Some(ConnectError::WrongNetwork));
     assert_eq!(check_payee(r_orchard.clone(), Network::Test, true).unwrap_err(), ConnectError::WrongNetwork);
     assert_eq!(check_payee(r_orchard.clone(), Network::Regtest, false).unwrap_err(), ConnectError::OrchardNeedsNu63);
@@ -506,7 +542,7 @@ fn regtest_wallet_pairs_and_is_paid_on_regtest() {
 // ---- max_payments (§6.1), request code (§6.2.1), re-sent rekey offer (§5.3)
 
 fn payees(n: u8) -> Vec<PaymentSpec> {
-    (1..=n).map(|b| PaymentSpec { address: sapling(b), amount_zat: 1000, label: None }).collect()
+    (1..=n).map(|b| PaymentSpec { address: orchard_sapling_ua(b), amount_zat: 1000, label: None }).collect()
 }
 
 #[test]
@@ -672,7 +708,7 @@ fn debug_output_names_no_secret() {
 fn sent_request_tells_a_sent_request_from_one_never_sent() {
     let (a, w, ..) = pair(false);
     let saved = a.to_bytes().unwrap();
-    let pay = |s: &Session, b: u8| s.request_payment(vec![PaymentSpec { address: sapling(b), amount_zat: 1000, label: None }]).unwrap();
+    let pay = |s: &Session, b: u8| s.request_payment(vec![PaymentSpec { address: orchard_ua(b), amount_zat: 1000, label: None }]).unwrap();
     let unsaved = pay(&a, 1);
     let rid = |s: &RequestSent| RequestId { request_id: s.request_id.clone() };
     assert!(a.sent_request(rid(&unsaved)).unwrap(), "pending in the live state");

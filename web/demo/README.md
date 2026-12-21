@@ -14,7 +14,7 @@ route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
   (`wallet/`, wasm) and holds no spending key and no funds. It pairs, shows
   each request, and answers an approval with `notBuilt` and the reason
   "approved in a demo wallet, which holds no funds". Every payee is a
-  synthetic testnet Sapling address (`demoAddress`). For the access modules
+  synthetic testnet Orchard-only Unified Address (`demoAddress`). For the access modules
   it gives each session a random Orchard-only testnet address with no key
   behind it, signs in with keys derived from a random seed kept in the
   browser's local storage, and answers history from a fixed pretend

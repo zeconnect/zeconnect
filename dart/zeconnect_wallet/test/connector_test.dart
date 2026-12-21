@@ -367,13 +367,13 @@ void main() {
     final (w, app, st) = await paired();
     final id = await app.request([
       const PaymentSpec(address: orchardUa2, amountZat: 150000, label: null),
-      const PaymentSpec(address: sapling4, amountZat: 250000, label: null),
+      const PaymentSpec(address: orchardSaplingUa4, amountZat: 250000, label: null),
     ]);
     final r = await nextRequest(w);
     expect(r.requestId, id);
     expect(r.payments.map((p) => (p.address, p.amountZat)).toList(), [
       (orchardUa2, 150000),
-      (sapling4, 250000),
+      (orchardSaplingUa4, 250000),
     ]);
     expect(r.uri, startsWith('zcash:'));
 
@@ -489,7 +489,7 @@ void main() {
   test('a wallet refuses a request for another network', () async {
     final (w, app, _) = await paired();
     app.believeWalletNetwork(Network.main);
-    await app.request([const PaymentSpec(address: mainSapling4, amountZat: 5, label: null)]);
+    await app.request([const PaymentSpec(address: mainOrchardSaplingUa4, amountZat: 5, label: null)]);
     for (var i = 0; i < 10 && w.lastError == null; i++) {
       await w.poll();
     }
@@ -502,22 +502,43 @@ void main() {
     expect((await nextRequest(w)).payments.single.address, orchardUa3);
   });
 
+  test('a Sapling-only payee is refused before it is sent; Orchard+Sapling is paid', () async {
+    final (w, app, _) = await paired();
+    for (final payees in [
+      [const PaymentSpec(address: sapling4, amountZat: 1, label: null)],
+      [
+        const PaymentSpec(address: orchardUa2, amountZat: 1, label: null),
+        const PaymentSpec(address: sapling4, amountZat: 2, label: null),
+      ],
+    ]) {
+      expect(() => app.session!.requestPayment(payees), throwsA(isA<ConnectErrorExceptionNotShielded>()));
+    }
+    expect(app.session!.info().pendingRequests, isEmpty);
+    await app.request([const PaymentSpec(address: orchardSaplingUa4, amountZat: 3, label: null)]);
+    expect((await nextRequest(w)).payments.single.address, orchardSaplingUa4);
+  });
+
   test('a regtest wallet pairs and is asked on regtest only', () async {
     final (w, app, _) = await paired(network: Network.regtest);
     expect(app.session!.info().wallet.network, Network.regtest);
     await app.request([
       const PaymentSpec(address: regtestOrchardUa2, amountZat: 7, label: null),
-      const PaymentSpec(address: regtestSapling4, amountZat: 8, label: null),
+      const PaymentSpec(address: regtestOrchardSaplingUa4, amountZat: 8, label: null),
     ]);
-    expect((await nextRequest(w)).payments.map((p) => p.address), [regtestOrchardUa2, regtestSapling4]);
-    // the app's core refuses a test-network payee for this wallet
+    expect((await nextRequest(w)).payments.map((p) => p.address), [regtestOrchardUa2, regtestOrchardSaplingUa4]);
+    // the app's core refuses a regtest Sapling payee (§6.2 rule 1, ZIP 219)
     expect(
         () => app.session!.requestPayment(
-            [const PaymentSpec(address: sapling4, amountZat: 1, label: null)]),
+            [const PaymentSpec(address: regtestSapling4, amountZat: 1, label: null)]),
+        throwsA(isA<ConnectErrorExceptionNotShielded>()));
+    // and a test-network payee for this wallet
+    expect(
+        () => app.session!.requestPayment(
+            [const PaymentSpec(address: orchardSaplingUa4, amountZat: 1, label: null)]),
         throwsA(isA<ConnectErrorExceptionWrongNetwork>()));
     // and the wallet's core refuses one sent by an app that believes test
     app.believeWalletNetwork(Network.test);
-    await app.request([const PaymentSpec(address: sapling4, amountZat: 9, label: null)]);
+    await app.request([const PaymentSpec(address: orchardSaplingUa4, amountZat: 9, label: null)]);
     for (var i = 0; i < 10 && w.lastError == null; i++) {
       await w.poll();
     }
@@ -559,7 +580,7 @@ void main() {
     final (w, app, _) = await paired(store: st);
     final id = await app.request([
       const PaymentSpec(address: orchardUa2, amountZat: 11, label: null),
-      const PaymentSpec(address: sapling4, amountZat: 12, label: null),
+      const PaymentSpec(address: orchardSaplingUa4, amountZat: 12, label: null),
     ]);
     st.crashWhen = (s) => s.requests.isNotEmpty;
     final o = await w.poll();
@@ -818,7 +839,7 @@ void main() {
     expect(w.lastError, isNull);
     // a refusal is not a mailbox failure: a later good poll leaves it
     app.believeWalletNetwork(Network.main);
-    await app.request([const PaymentSpec(address: mainSapling4, amountZat: 5, label: null)]);
+    await app.request([const PaymentSpec(address: mainOrchardSaplingUa4, amountZat: 5, label: null)]);
     for (var i = 0; i < 10 && w.lastError == null; i++) {
       await w.poll();
     }
@@ -1052,7 +1073,7 @@ void main() {
     final (w, app, st) = await paired();
     await app.request([
       const PaymentSpec(address: orchardUa2, amountZat: 7, label: 'Zoë ✓'),
-      const PaymentSpec(address: sapling4, amountZat: 8, label: null),
+      const PaymentSpec(address: orchardSaplingUa4, amountZat: 8, label: null),
     ]);
     final r = await nextRequest(w);
     expect(r.payments.map((p) => p.label), ['Zoë ✓', null]);
@@ -1063,7 +1084,7 @@ void main() {
     // a label with a control character never leaves the app
     expect(
         () => app.session!.requestPayment(
-            [const PaymentSpec(address: sapling4, amountZat: 1, label: 'a\u0007')]),
+            [const PaymentSpec(address: orchardUa2, amountZat: 1, label: 'a\u0007')]),
         throwsA(isA<ConnectErrorExceptionLabel>()));
   });
 
@@ -1072,7 +1093,7 @@ void main() {
     expect(app.wallet!.maxPayments, 2);
     const three = [
       PaymentSpec(address: orchardUa2, amountZat: 1, label: null),
-      PaymentSpec(address: sapling4, amountZat: 2, label: null),
+      PaymentSpec(address: orchardSaplingUa4, amountZat: 2, label: null),
       PaymentSpec(address: orchardUa2, amountZat: 3, label: null),
     ];
     // the app's core refuses one request over the limit

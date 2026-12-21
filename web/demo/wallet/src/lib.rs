@@ -15,7 +15,6 @@ use qrcode::QrCode;
 use qrcode::render::svg;
 use wasm_bindgen::prelude::*;
 use zcash_address::unified::{self, Encoding, Receiver, Revision, Uitem};
-use zcash_address::{ToAddress, ZcashAddress};
 use zcash_protocol::consensus::NetworkType;
 use zeconnect as core;
 use zeconnect::access::{HistoryAnswer, HistoryEntry, HistoryState, Modules};
@@ -395,11 +394,14 @@ fn pretend_entries(since: u64, now: u64) -> Vec<HistoryEntry> {
         .collect()
 }
 
-/// A testnet Sapling address whose 43-byte receiver is `tag` repeated. No
-/// spending key exists for it: it is the demo's payee, never paid.
+/// A testnet Unified Address with one Orchard receiver, `tag` repeated
+/// (CONNECT §6.2 rule 1). No spending key exists for it: it is the demo's
+/// payee, never paid.
 #[wasm_bindgen(js_name = demoAddress)]
 pub fn demo_address(tag: u8) -> String {
-    ZcashAddress::from_sapling(NetworkType::Test, [tag; 43]).encode()
+    unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard([tag; 43]))])
+        .unwrap()
+        .encode(&NetworkType::Test)
 }
 
 /// `text` as a QR code, an SVG document drawn in `dark` on `light`.

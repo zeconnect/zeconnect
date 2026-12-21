@@ -445,7 +445,7 @@ final connector = WalletConnector(
     walletName: 'My Wallet',
     network: Network.main,
     multiRecipient: true, // you pay every payee of a request in one transaction
-    nu63: true,           // you pay Orchard receivers into Ironwood (ZIP 326)
+    nu63: true,           // you pay Orchard receivers into Ironwood (ZIP 326); every payee has one
     queries: true,        // you answer status queries (section 8)
     maxPayments: 0,       // most payees you sign in one transaction; 0 = no limit
     swaps: false,         // you run USDC swaps for the app (docs/SWAP.md)
@@ -467,7 +467,7 @@ connector.start(); // polls the mailbox every 2 s; stop() / dispose() end it
 
 `network`: `Network.main`, `Network.test`, or `Network.regtest` for a local
 development chain (CONNECT §6.1). Regtest addresses are checked against
-regtest's own encodings (`zregtestsapling…`, `uregtest…`). An app refuses a
+regtest's own encodings (`uregtest…`, `zuregtest…`). An app refuses a
 regtest wallet in its release builds; do not offer regtest in yours.
 
 `maxPayments`: when your signer limits one transaction (an offline or
@@ -599,10 +599,12 @@ person that two apps tried to connect at once.
 `connector.requests` is the queue for your approval screen, oldest first.
 Each `IncomingRequest` has `requestId`, `uri` (ZIP 321, with any memos) and
 `payments` (address, `amountZat` and `label` for every payee, already
-checked by the core: shielded receivers only, your network, within the
-app's declared limit, a clean label of at most 96 bytes). A `label` is the
-app's name for the payee and is not verified: show it beside the address,
-never instead of it.
+checked by the core: a Unified Address with an Orchard receiver, your
+network, within the app's declared limit, a clean label of at most 96
+bytes). Pay each address's Orchard receiver into Ironwood, never its
+Sapling or transparent receiver (CONNECT §6.2 rules 1, 7, 9). A `label` is
+the app's name for the payee and is not verified: show it beside the
+address, never instead of it.
 
 Each pairing names the app's mailbox route in the offer: the directory
 URL, an Oblivious HTTP relay, and the hash of the directory gateway's key
@@ -905,7 +907,7 @@ void main() {
     await w.poll();
     expect(w.confirmationCode, app.code);
     await w.confirm();
-    const payee = 'ztestsapling1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqg5u7gee';
+    const payee = 'utest1dgxp9ecyjckf62qra442g6dhhsgn6eer85eje7d279zjnyawqmh8dp70lrx82advlw5es3d5c3meyh39rc50c55xyeh6clmugg5hgwga';
     await app.request([const PaymentSpec(address: payee, amountZat: 1000, label: null)]);
     for (var i = 0; i < 20 && w.requests.isEmpty; i++) {
       await w.poll();

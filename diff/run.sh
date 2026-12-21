@@ -97,7 +97,7 @@ print("control: sent record holds 1024 pending and the last 1024 sent")
 PY
 # controls: §6.2 rule 3 and §6.1 — a zero amount and a max_zat outside
 # 1..=21e14 are refused by the Python side, and the honest bounds pass.
-"$venv/bin/python" -I - "$root/diff" <<'PY'
+"$venv/bin/python" -I - "$root/diff" "$root/core/tests/vectors/ua-revisions.json" <<'PY'
 import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
@@ -113,6 +113,22 @@ def refused(f, reason):
 refused(lambda: r.request_rules("zcash:%s?amount=0" % a, 1, r.CAP_MULTI_RECIPIENT | r.CAP_NU63, 0, 10**8), "AmountZero")
 refused(lambda: r.request_rules("zcash:?address=%s&amount=0.00000001&address.1=%s&amount.1=0.0" % (a, a), 1, r.CAP_MULTI_RECIPIENT | r.CAP_NU63, 0, 10**8), "AmountZero")
 r.request_rules("zcash:%s?amount=0.00000001" % a, 1, r.CAP_MULTI_RECIPIENT | r.CAP_NU63, 0, 10**8)
+# §6.2 rule 1 (ZIP 219): Sapling-only payees refused at either index, with
+# or without nu63; a UA with Orchard and Sapling receivers passes
+import json
+ua = {(x["name"], x["network"]): x["address"] for x in json.load(open(sys.argv[2]))["addresses"]}
+caps = r.CAP_MULTI_RECIPIENT | r.CAP_NU63
+for net in (0, 1, 2):
+    o = ua[("r0 orchard", net)]
+    for s in (ua[("sapling address", net)], ua[("r0 p2pkh+sapling", net)], ua[("r2 sapling", net)]):
+        refused(lambda: r.request_rules("zcash:?address=%s&amount=0.001&address.1=%s&amount.1=0.002" % (o, s), net, caps, 0, 10**8), "NotShielded")
+        for c in (caps, r.CAP_MULTI_RECIPIENT):
+            refused(lambda: r.request_rules("zcash:?address=%s&amount=0.001&address.1=%s&amount.1=0.002" % (s, o), net, c, 0, 10**8), "NotShielded")
+            refused(lambda: r.request_rules("zcash:%s?amount=0.001" % s, net, c, 0, 10**8), "NotShielded")
+    both = ua[("r2 sapling+orchard, expiry height", net)]
+    assert len(r.request_rules("zcash:?address=%s&amount=0.001&address.1=%s&amount.1=0.002" % (o, both), net, caps, 0, 10**8)) == 2
+    refused(lambda: r.request_rules("zcash:%s?amount=0.001" % both, net, r.CAP_MULTI_RECIPIENT, 0, 10**8), "OrchardNeedsNu63")
+print("control: Sapling-only payees refused on every network; Orchard+Sapling passes with nu63")
 refused(lambda: r.app_hello("Test App", 0), "Amount(max_zat)")
 refused(lambda: r.app_hello("Test App", r.MAX_MONEY_ZAT + 1), "Amount(max_zat)")
 r.app_hello("Test App", 1); r.app_hello("Test App", r.MAX_MONEY_ZAT)

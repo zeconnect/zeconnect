@@ -1,6 +1,6 @@
 //! Writes Unified Address vectors as JSON: revision 0 and revision 2
-//! encodings on each network, and the §6.2 rule 1/2/7 outcome the core
-//! gives each one. Used by the differential lane (diff/connect_ref.py).
+//! encodings on each network, a Sapling address on each, and the §6.2
+//! rule 1/2/7 outcome the core gives each one. Used by the differential lane (diff/connect_ref.py).
 //!
 //! cargo run --example ua_vectors > tests/vectors/ua-revisions.json
 //!
@@ -10,6 +10,7 @@
 
 use serde_json::{Value, json};
 use zcash_address::unified::{self, Encoding, MetadataItem, Receiver, Revision, Uitem};
+use zcash_address::{ToAddress, ZcashAddress};
 use zcash_protocol::consensus::NetworkType;
 use zeconnect::Error;
 use zeconnect::messages::Network;
@@ -75,13 +76,13 @@ fn frame(hrp: &str, pad_hrp: &str, items: &[(u64, Vec<u8>)]) -> String {
     bech32::encode::<bech32::Bech32m>(bech32::Hrp::parse(hrp).unwrap(), &jumbled).unwrap()
 }
 
-/// The core's outcome for `addr` checked against `n`.
+/// The core's outcome for `addr` checked against `n`. Every payable
+/// address has an Orchard receiver, so it needs `nu63` (§6.2 rules 1, 7).
 fn outcome(addr: &str, n: Network) -> &'static str {
     match check_payee(addr, n, true) {
         Ok(_) => match check_payee(addr, n, false) {
             Err(Error::OrchardNeedsNu63) => "orchard",
-            Ok(_) => "sapling",
-            Err(e) => panic!("{addr}: {e:?} without nu63 only"),
+            other => panic!("{addr}: {other:?} without nu63"),
         },
         Err(Error::NotShielded) => "NotShielded",
         Err(Error::WrongNetwork) => "WrongNetwork",
@@ -105,7 +106,7 @@ fn main() {
         // (name, address, intended outcome)
         let cases: Vec<(&str, String, &str)> = vec![
             ("r2 orchard", encode(Revision::R2, n, vec![d(Receiver::Orchard([b + 1; 43]))]), "orchard"),
-            ("r2 sapling", encode(Revision::R2, n, vec![d(Receiver::Sapling([b + 2; 43]))]), "sapling"),
+            ("r2 sapling", encode(Revision::R2, n, vec![d(Receiver::Sapling([b + 2; 43]))]), "NotShielded"),
             ("r2 sapling+orchard, expiry height", encode(Revision::R2, n, vec![
                 d(Receiver::Sapling([b + 3; 43])), d(Receiver::Orchard([b + 4; 43])), m(MetadataItem::ExpiryHeight(3_000_000)),
             ]), "orchard"),
@@ -114,7 +115,7 @@ fn main() {
             ]), "orchard"),
             ("r2 sapling, should-understand metadata 0xC0", encode(Revision::R2, n, vec![
                 d(Receiver::Sapling([b + 6; 43])), m(MetadataItem::Unknown { typecode: 0xC0, data: vec![9; 5] }),
-            ]), "sapling"),
+            ]), "NotShielded"),
             ("r2 p2pkh+orchard (tu)", encode(Revision::R2, n, vec![d(Receiver::P2pkh([b + 7; 20])), d(Receiver::Orchard([b + 8; 43]))]), "orchard"),
             ("r2 p2pkh+unknown data (tu)", encode(Revision::R2, n, vec![
                 d(Receiver::P2pkh([b + 9; 20])), d(Receiver::Unknown { typecode: 0x30, data: vec![1; 20] }),
@@ -126,7 +127,7 @@ fn main() {
             ("r0 orchard", encode(Revision::R0, n, vec![d(Receiver::Orchard([b + 11; 43]))]), "orchard"),
             ("r0 sapling, should-understand metadata 0xC0", encode(Revision::R0, n, vec![
                 d(Receiver::Sapling([b + 12; 43])), m(MetadataItem::Unknown { typecode: 0xC0, data: vec![9; 5] }),
-            ]), "sapling"),
+            ]), "NotShielded"),
             ("r2 orchard on another network", encode(Revision::R2, other, vec![d(Receiver::Orchard([b + 13; 43]))]), "WrongNetwork"),
             ("r2 p2pkh+sapling (tu) on another network", encode(Revision::R2, other, vec![
                 d(Receiver::P2pkh([b + 14; 20])), d(Receiver::Sapling([b + 14; 43])),
@@ -145,7 +146,11 @@ fn main() {
             ("zu, metadata only", frame(zu, zu, &[(0xC0, vec![1; 40])]), "NotShielded"),
             ("zu of another network holding a p2pkh receiver", frame(hrps(other).1, hrps(other).1, &[t(b), o(b)]), "NotShielded"),
             ("zu framed, orchard", frame(zu, zu, &[o(b + 15)]), "orchard"),
-            ("tu framed, p2pkh+sapling+expiry", frame(tu, tu, &[t(b), s(b), (0xE0, vec![1; 4])]), "sapling"),
+            ("tu framed, p2pkh+sapling+expiry", frame(tu, tu, &[t(b), s(b), (0xE0, vec![1; 4])]), "NotShielded"),
+            // ZIP 219: no value enters the Sapling pool from NU8
+            ("sapling address", ZcashAddress::from_sapling(net_type(n), [b + 2; 43]).encode(), "NotShielded"),
+            ("r0 p2pkh+sapling", encode(Revision::R0, n, vec![d(Receiver::P2pkh([b + 7; 20])), d(Receiver::Sapling([b + 7; 43]))]), "NotShielded"),
+            ("sapling address on another network", ZcashAddress::from_sapling(net_type(other), [b + 2; 43]).encode(), "WrongNetwork"),
         ];
         for (name, addr, want) in cases {
             let got = outcome(&addr, n);

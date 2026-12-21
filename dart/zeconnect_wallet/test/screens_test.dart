@@ -630,7 +630,7 @@ void main() {
       final app = await paired(t, z, ui);
       final id = await request(t, app, [
         const PaymentSpec(address: orchardUa2, amountZat: 1000, label: 'Ana'),
-        const PaymentSpec(address: sapling4, amountZat: 250000000, label: null),
+        const PaymentSpec(address: orchardSaplingUa4, amountZat: 250000000, label: null),
       ]);
       await drive(t, () => find.byKey(ZeconnectKeys.review(hexOf(id))).evaluate().isNotEmpty, poll: z);
       await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty);

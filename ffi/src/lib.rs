@@ -1434,7 +1434,8 @@ impl Session {
     }
 
     /// Wallet: answers an AddressQuery with a unified address of the
-    /// session's own account, shielded receivers only (ACCESS §4).
+    /// session's own account, with an Orchard receiver and no transparent
+    /// one (ACCESS §4).
     pub fn answer_address(&self, answer: AddressAnswer) -> Result<Outgoing> {
         let qid = fixed(&answer.query_id, "query id")?;
         Ok(lock(&self.inner)?.answer_address(qid, &answer.address)?.into())
@@ -1614,8 +1615,9 @@ pub fn single_payee_uri(payment: PaymentSpec, network: Network) -> Result<String
     Ok(core::payment::single_payee_uri(&payment.into(), network.into())?)
 }
 
-/// §6.2 rules 1, 2 and 7 for one address: shielded, on `network`, and an
-/// Orchard receiver only when `nu63` (the paired wallet's declaration).
+/// §6.2 rules 1, 2 and 7 for one address: a Unified Address with an
+/// Orchard receiver, on `network`, paid only when `nu63` (the paired
+/// wallet's declaration). Sapling-only addresses are refused (ZIP 219).
 #[uniffi::export]
 pub fn check_payee(address: String, network: Network, nu63: bool) -> Result<CheckedPayee> {
     Ok(CheckedPayee { address: core::payment::check_payee(&address, network.into(), nu63)?.encode() })

@@ -68,28 +68,25 @@ pub fn check_shown_text(text: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Accepts Sapling addresses and Unified Addresses holding an Orchard or
-/// Sapling receiver; every other address kind is unsupported. `orchard` is
-/// set when the address carries an Orchard receiver (typecode 0x03).
-struct Shielded {
-    orchard: bool,
-}
+/// Accepts a Unified Address with an Orchard receiver (typecode 0x03); every
+/// other address kind is unsupported. A Sapling address and a Unified
+/// Address whose only shielded receiver is Sapling are refused: from NU8 no
+/// transaction may move value into the Sapling pool from outside it
+/// (ZIP 219), so a payer holding Orchard or Ironwood funds cannot pay one.
+struct Orchard;
 
-impl TryFromAddress for Shielded {
+impl TryFromAddress for Orchard {
     type Error = &'static str;
-
-    fn try_from_sapling(_: NetworkType, _: [u8; 43]) -> Result<Self, ConversionError<Self::Error>> {
-        Ok(Shielded { orchard: false })
-    }
 
     fn try_from_unified(
         _: NetworkType,
         ua: unified::Address,
     ) -> Result<Self, ConversionError<Self::Error>> {
-        let items = ua.items();
-        let orchard = items.iter().any(|r| matches!(r, Receiver::Orchard(_)));
-        let sapling = items.iter().any(|r| matches!(r, Receiver::Sapling(_)));
-        if orchard || sapling { Ok(Shielded { orchard }) } else { Err(ConversionError::User("no shielded receiver")) }
+        if ua.items().iter().any(|r| matches!(r, Receiver::Orchard(_))) {
+            Ok(Orchard)
+        } else {
+            Err(ConversionError::User("no Orchard receiver"))
+        }
     }
 }
 
@@ -101,28 +98,21 @@ fn network_type(n: Network) -> NetworkType {
     }
 }
 
-/// Refuses anything but a shielded recipient on `network`.
+/// Refuses anything but a Unified Address with an Orchard receiver on `network`.
 pub fn check_address(addr: &str, network: Network) -> Result<ZcashAddress, Error> {
-    classify(addr, network).map(|(a, _)| a)
-}
-
-/// [`check_address`], also reporting whether the address has an Orchard receiver.
-fn classify(addr: &str, network: Network) -> Result<(ZcashAddress, bool), Error> {
     let parsed = ZcashAddress::try_from_encoded(addr).map_err(|_| Error::NotShielded)?;
-    match parsed.clone().convert_if_network::<Shielded>(network_type(network)) {
-        Ok(Shielded { orchard }) => Ok((parsed, orchard)),
+    match parsed.clone().convert_if_network::<Orchard>(network_type(network)) {
+        Ok(Orchard) => Ok(parsed),
         Err(ConversionError::IncorrectNetwork { .. }) => Err(Error::WrongNetwork),
         Err(_) => Err(Error::NotShielded),
     }
 }
 
-/// Rules 1, 2 and 7 of §6.2 for one payee. An address with an Orchard
-/// receiver goes only to a wallet that declared `nu63`, even when it also
-/// has a Sapling receiver: the wallet chooses the receiver, so it could pay
-/// the Orchard one.
+/// Rules 1, 2 and 7 of §6.2 for one payee. Every payable address has an
+/// Orchard receiver, so it goes only to a wallet that declared `nu63`.
 pub fn check_payee(addr: &str, network: Network, nu63: bool) -> Result<ZcashAddress, Error> {
-    let (parsed, orchard) = classify(addr, network)?;
-    if orchard && !nu63 {
+    let parsed = check_address(addr, network)?;
+    if !nu63 {
         return Err(Error::OrchardNeedsNu63);
     }
     Ok(parsed)

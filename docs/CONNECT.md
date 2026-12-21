@@ -66,8 +66,8 @@ pairing by comparing a six-digit code or, on one device, by approving it in
 the wallet. The session carries ZIP 321 [^zip-0321] payment requests, including requests
 that pay several recipients in one shielded transaction, the wallet's
 results, and status queries. The wallet shows its own approval screen and
-alone builds, proves, signs and broadcasts; only Sapling and Orchard
-receivers are paid.
+alone builds, proves, signs and broadcasts; only Orchard receivers are
+paid, into the Ironwood pool.
 
 Messages are end-to-end encrypted 4096-byte frames under single-use ids that
 only the two sides can derive, held by a mailbox directory reached through an
@@ -134,7 +134,8 @@ a payment but cannot make one without the person's approval on the wallet.
   grants this view of the wallet's history; a wallet can narrow it by
   answering "unread" beyond a limit it sets. Answers are the wallet's
   statements, not proofs about the chain.
-- **The chain.** Every payment goes to a Sapling or Orchard receiver (§6.2);
+- **The chain.** Every payment goes to an Orchard receiver, paid into the
+  Ironwood pool (§6.2);
   how the wallet funds the transaction is its own choice. The optional swap
   extension [^draft-keerthi-chandan-zeconnect-swaps] is the one path on which
   a paired wallet pays a transparent output; a wallet that does not implement
@@ -950,12 +951,16 @@ escapes only as RFC 3986 `pct-encoded` [^rfc3986]).
 
 Rules for the sender, re-checked by the receiver before it shows anything:
 
-1. **Shielded only.** Every recipient address MUST be a Sapling address or
-   a Unified Address whose receivers include an Orchard (typecode `0x03`) or
-   Sapling (`0x02`) receiver. Transparent addresses, TEX addresses (ZIP
-   320 [^zip-0320]) and Unified Addresses with no shielded receiver MUST be refused. The
-   decision is made by decoding the address and reading receiver typecodes,
-   never by its string prefix.
+1. **Orchard only.** Every recipient address MUST be a Unified Address whose
+   receivers include an Orchard (typecode `0x03`) receiver. Transparent
+   addresses, TEX addresses (ZIP 320 [^zip-0320]), Sapling addresses,
+   Unified Addresses whose only shielded receiver is Sapling (`0x02`), and
+   Unified Addresses with no shielded receiver MUST be refused: from NU8
+   activation no wallet may create a transaction with a Sapling output and
+   an input from outside the Sapling pool (ZIP 219 [^zip-0219]), so a payer
+   holding Orchard or Ironwood funds cannot pay one. The decision is made by
+   decoding the address and reading receiver typecodes, never by its string
+   prefix. The rule is the same on every network.
 2. **Network.** Every address MUST be for the network in WalletHello.
 3. **Amounts.** Every payment MUST carry an amount of at least 1 zatoshi;
    amounts are integer zatoshi and their sum MUST NOT exceed `max_zat` or
@@ -970,14 +975,15 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    txid and amount.
 7. **Orchard receivers need `nu63`.** A request MUST NOT include a payee
    whose address has an Orchard receiver (typecode `0x03`) unless the
-   wallet's WalletHello set `nu63`. This includes a Unified Address with
-   both Orchard and Sapling receivers: the wallet chooses which receiver to
-   pay, so it could pay the Orchard one. Sapling addresses and Unified
-   Addresses whose only shielded receiver is Sapling are unaffected. A
-   wallet that set `nu63` MUST pay an Orchard receiver into the Ironwood
-   pool and MUST NOT pay any external receiver in the Orchard pool after
-   NU6.3 activation (ZIP 326 [^zip-0326]). Decided by receiver typecode, as in rule 1;
-   rules 1 and 2 are applied first.
+   wallet's WalletHello set `nu63`. Every address rule 1 accepts has one, so
+   a wallet that did not set `nu63` is sent no payment request. A wallet
+   that set `nu63` MUST pay an Orchard receiver into the Ironwood pool and
+   MUST NOT pay any external receiver in the Orchard pool after NU6.3
+   activation (ZIP 326 [^zip-0326]). For a Unified Address with both
+   Orchard and Sapling receivers it MUST pay the Orchard receiver and MUST
+   NOT pay the Sapling one (rule 1). Decided by receiver typecode, as in
+   rule 1; rules 1 and 2 are applied first, payee by payee in paramindex
+   order.
 8. **Labels.** A payment MAY carry a ZIP 321 `label`: who is paid, for the
    wallet's approval screen. Decoded, it MUST be 1..=96 bytes of UTF-8 and
    MUST NOT contain a control character (Unicode general category Cc:
@@ -998,9 +1004,9 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    wallet shows it beside the address, never in its place.
 9. **Exact outputs.** A wallet that accepts a request MUST pay exactly its
    payments in one transaction: each address the amount the request gives
-   it, paid to a shielded receiver (Orchard or Sapling) of a Unified Address
-   and never to its transparent receiver, as one output per payment, with no
-   payment merged with another,
+   it, paid to the Orchard receiver of its Unified Address in the Ironwood
+   pool and never to its Sapling or transparent receiver, as one output per
+   payment, with no payment merged with another,
    split, re-routed or changed in amount, and no output added other than
    change to the wallet's own account and the fee. A wallet that cannot
    build that transaction — a fee rule, a missing pool, too many outputs —
@@ -1420,6 +1426,10 @@ The limits of what §1–§7 protect:
   deleted id would add no replay protection beyond the session's, which
   never polls a consumed id, and would require the directory to remember
   every id it ever held (§3).
+- **Orchard receivers only.** From NU8 a wallet may not move value into the
+  Sapling pool from outside it (ZIP 219 [^zip-0219]), so a payer holding
+  Orchard or Ironwood funds cannot pay a Sapling-only payee, and one such
+  payee would make a whole multi-payee request unpayable (rules 1, 4).
 - **Status and amount in one answer.** A TxStatusAnswer carries a
   transaction's state, height and amount received together, read in one pass
   of the wallet's history, so the parts a payee app decides on cannot
@@ -1560,6 +1570,8 @@ In `core/tests/vectors/`:
 [^draft-keerthi-chandan-zeconnect-swaps]: [Draft ZIP: zeconnect Swap Payments](SWAP.md)
 
 [^zeconnect]: [zeconnect reference implementation](https://github.com/zeconnect/zeconnect)
+
+[^zip-0219]: [ZIP 219: Disabling Addition of New Value to the Sapling Chain Value Pool](https://zips.z.cash/zip-0219)
 
 [^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
 

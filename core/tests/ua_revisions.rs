@@ -12,7 +12,7 @@ use zeconnect::payment::check_payee;
 fn recorded_outcomes_hold() {
     let v: serde_json::Value = serde_json::from_str(include_str!("vectors/ua-revisions.json")).unwrap();
     let list = v["addresses"].as_array().unwrap();
-    assert_eq!(list.len(), 81);
+    assert_eq!(list.len(), 90);
     for a in list {
         let addr = a["address"].as_str().unwrap();
         let n = match a["network"].as_u64().unwrap() {
@@ -23,7 +23,6 @@ fn recorded_outcomes_hold() {
         };
         let got = match (check_payee(addr, n, true), check_payee(addr, n, false)) {
             (Ok(_), Err(Error::OrchardNeedsNu63)) => "orchard",
-            (Ok(_), Ok(_)) => "sapling",
             (Err(Error::NotShielded), _) => "NotShielded",
             (Err(Error::WrongNetwork), _) => "WrongNetwork",
             other => panic!("{addr}: {other:?}"),

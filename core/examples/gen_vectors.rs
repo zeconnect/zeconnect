@@ -13,8 +13,7 @@ use zeconnect::messages::{
 };
 use zeconnect::payment::PaymentSpec;
 use zeconnect::session::{Event, REKEY_RESEND_SECS, Session};
-use zcash_address::unified::{self, Encoding, Receiver, Revision, Uitem};
-use zcash_address::{ToAddress, ZcashAddress};
+use zcash_address::unified::{self, Container, Encoding, Receiver, Revision, Uitem};
 use zcash_protocol::consensus::NetworkType;
 
 /// SHA-256(seed || counter) stream that records each draw.
@@ -63,8 +62,10 @@ fn case(i: u32) -> Value {
     let return_links = ["https://my-app.example/zeconnect/return", "https://a.b-c.example/x/y.z_~"];
     let return_link = i.is_multiple_of(2).then(|| return_links[(i as usize / 2) % 2].to_string());
     let app_hello = AppHello { app_name: names[i as usize % 4].into(), max_zat: 1 + pick(2) * 10_000_000, return_link };
-    // `queries` in three cases of four, so every request state is covered
-    let caps = (pick(3) % 4) as u32 | if i % 4 != 3 { CAP_QUERIES } else { 0 };
+    // `queries` in three cases of four, so every request state is covered.
+    // Every wallet declares `nu63`: every payable payee has an Orchard
+    // receiver (§6.2 rules 1, 7).
+    let caps = (pick(3) % 4) as u32 | CAP_NU63 | if i % 4 != 3 { CAP_QUERIES } else { 0 };
     // `swaps` in cases 0, 1, 4, 5, …, so with and without `queries` (SWAP §2)
     let caps = caps | if i % 4 < 2 { CAP_SWAPS } else { 0 };
     let caps = caps | if i % 3 != 1 { CAP_HANDOFF_RETURN } else { 0 };
@@ -109,16 +110,14 @@ fn case(i: u32) -> Value {
     let (mut a, mut ws) = (pa.session, pw.session);
 
     // session: request, result, rekey offered by the app, accept, revoke.
-    // The payee has an Orchard receiver only when the wallet declared nu63
-    // (§6.2 rule 7); otherwise it is a Sapling address.
+    // The payee is a UA with an Orchard receiver (§6.2 rule 1); every other
+    // one, from the second case on, also has a Sapling receiver.
     let payee = |b: u8| {
-        if wallet_hello.caps & CAP_NU63 != 0 {
-            unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard([b; 43]))])
-                .unwrap()
-                .encode(&net_type)
-        } else {
-            ZcashAddress::from_sapling(net_type, [b; 43]).encode()
+        let mut items = vec![Uitem::Data(Receiver::Orchard([b; 43]))];
+        if (i as usize + b as usize) % 2 == 1 {
+            items.insert(0, Uitem::Data(Receiver::Sapling([b; 43])));
         }
+        unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&net_type)
     };
     let mut steps = Vec::new();
     let amount = 1 + pick(4) % app_hello.max_zat.min(1_000_000);
@@ -446,9 +445,11 @@ fn main() {
                 "vectors must cover return_link {link} with bit 5 {bit5}"
             );
         }
-        let nu63 = cases.iter().filter(|c| c["inputs"]["caps"].as_u64().unwrap() & CAP_NU63 as u64 != 0).count();
-        assert!(nu63 > 0 && nu63 < cases.len(), "vectors must cover wallets with and without nu63");
-        // every network, and regtest with an Orchard UA payee and a Sapling payee
+        assert!(
+            cases.iter().all(|c| c["inputs"]["caps"].as_u64().unwrap() & CAP_NU63 as u64 != 0),
+            "every wallet that is sent a payment declares nu63"
+        );
+        // every network, and regtest with an Orchard-only payee and an Orchard+Sapling payee
         for net in [0, 1, 2] {
             assert!(cases.iter().any(|c| c["inputs"]["network"] == net), "vectors must cover network {net}");
         }
@@ -459,8 +460,19 @@ fn main() {
             .filter(|s| s["type"] == 0x10)
             .map(|s| s["uri"].as_str().unwrap())
             .collect();
-        assert!(regtest_uris.iter().any(|u| u.contains("uregtest1")), "a regtest Unified Address payee");
-        assert!(regtest_uris.iter().any(|u| u.contains("zregtestsapling1")), "a regtest Sapling payee");
+        let regtest_payees: Vec<Vec<Receiver>> = regtest_uris
+            .iter()
+            .flat_map(|u| zip321::TransactionRequest::from_uri(u).unwrap().payments().values().cloned().collect::<Vec<_>>())
+            .map(|p| {
+                let (_, _, ua) = unified::Address::decode(&p.recipient_address().encode()).unwrap();
+                ua.items()
+            })
+            .collect();
+        let has = |r: &[Receiver], sapling: bool| {
+            r.iter().any(|x| matches!(x, Receiver::Orchard(_))) && r.iter().any(|x| matches!(x, Receiver::Sapling(_))) == sapling
+        };
+        assert!(regtest_payees.iter().any(|r| has(r, false)), "a regtest Orchard-only payee");
+        assert!(regtest_payees.iter().any(|r| has(r, true)), "a regtest Orchard+Sapling payee");
         let results: Vec<(u64, bool)> = cases
             .iter()
             .flat_map(|c| c["session"].as_array().unwrap().iter())
