@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 TIMEOUT = 480
@@ -386,7 +387,7 @@ def play(d, url, end, edit, want):
 
 
 # The places page: (name on the big screen, view only).
-PLACES = [("The box office", False), ("Block explorer", True)]
+PLACES = [("The box office", False), ("Tax helper", True)]
 
 
 def press(d, place, label):
@@ -415,8 +416,8 @@ def question(d, want, yes, end):
 
 
 def places(d, site, q, end):
-    """One phone, two places: pairing (the explorer view only); the explorer's question on connect and its
-    history; a ticket with its request code; a refund refused then allowed; a disconnect."""
+    """One phone, two places: pairing (the tax helper view only); the tax helper's question on connect, its
+    totals and file; a ticket with its request code; a refund refused then allowed; a disconnect."""
     d.go(site + "places.html" + q)
     big = d.handle()
     phone = {}
@@ -439,16 +440,31 @@ def places(d, site, q, end):
         d.switch(phone[i])
         d.click("#matchBtn")
         if i == 1:
-            question(d, "Show block explorer your past payments?", True, end)
+            question(d, "Show tax helper your payments since 1 January?", True, end)
         d.until(f"{name} connected", "return document.getElementById('waitTitle').textContent.startsWith('Connected to');", end=end)
         d.shot(f"8-places-connected-{i}")
         print(f"e2e: {name} paired ({'view only' if view_only else 'can ask to pay'}), code {code} on both screens")
 
     d.switch(big)
-    lines = said(d, 1, "Sam's payments, last 30 days", end)
-    if lines.count(" ZEC") != 6:
-        raise Failed(f"the explorer does not list six pretend payments: {lines!r}")
-    print("e2e: explorer: one question on connect, six payments listed")
+    # The pretend account (web/demo/wallet PRETEND_HISTORY): days ago, zatoshi in, zatoshi out.
+    pretend = [(2, 25_000_000, 0), (5, 0, 4_000_000), (9, 100_000_000, 0), (14, 0, 12_000_000), (21, 0, 30_000_000), (28, 50_000_000, 0)]
+    lt = time.localtime()
+    year_start = time.mktime((lt.tm_year, 1, 1, 0, 0, 0, 0, 0, -1))
+    this_year = [e for e in pretend if time.time() - e[0] * 86_400 >= year_start]
+    zec = lambda z: f"{z // 100_000_000}.{str(z % 100_000_000).rjust(8, '0')[:2] + str(z % 100_000_000).rjust(8, '0')[2:].rstrip('0')}"
+    d.switch(big)
+    lines = said(d, 1, f"Sam's {lt.tm_year} so far: {len(this_year)} payments", end)
+    for want in (f"Received: {zec(sum(e[1] for e in this_year))} ZEC", f"Paid: {zec(sum(e[2] for e in this_year))} ZEC"):
+        if want not in lines:
+            raise Failed(f"the tax helper lacks {want!r}: {lines!r}")
+    d.js("window.__csvClicks = 0; document.addEventListener('click', e => { if (e.target.id === 'csv1') { window.__csvClicks++; e.preventDefault(); } }, true); return true;")
+    press(d, 1, "Download for your accountant")
+    href = d.until("the accountant's file", "return document.getElementById('csv1')?.href ?? '';", end=end)
+    csv = urllib.parse.unquote(href.split(",", 1)[1]).splitlines()
+    if not href.startswith("data:text/csv") or csv[0] != "date,transaction,block,received_zec,paid_zec" or len(csv) != 1 + len(this_year):
+        raise Failed(f"the accountant's file is not a header and {len(this_year)} rows: {csv[:3]}")
+    said(d, 1, "Nothing was sent anywhere", end)
+    print(f"e2e: tax helper: one question on connect, {len(this_year)} payments added up, a {len(csv)}-line file made in the page")
 
     # The box office: no refund before a booking; a ticket with its request code; a refund refused, then allowed.
     if not disabled(d, 0, "Get a refund"):

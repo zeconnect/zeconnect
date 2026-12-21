@@ -26,10 +26,11 @@ const QUESTIONS = {
   1: (app) => [`Can ${app} send you refunds?`, "It gets a private address that only it knows."],
   2: (app) => [`Let ${app} recognise you?`, "Next time it will know it's you. Other places can't tell it's the same you."],
   4: (app) => [`Show ${app} the payments you made there?`, "Nothing from anywhere else."],
-  16: (app) => [`Show ${app} your past payments?`, "Payments from the last 30 days. It can keep this list."],
+  16: (app) => [`Show ${app} your payments since 1 January?`, "Amounts and dates of every payment this year. It can keep this list."],
   8: (app) => [`Let ${app} ask if you can afford something?`, "It only hears yes or no."],
 };
-const HISTORY_DAYS = 30n;
+/** 1 January of this year, local time, in Unix seconds: where a full history starts. */
+const yearStart = () => BigInt(Math.floor(new Date(new Date().getFullYear(), 0, 1).getTime() / 1000));
 
 /** This phone's pretend seed, kept across tabs: every sign-in comes from it. */
 function seed() {
@@ -197,7 +198,7 @@ async function choose(c, asked) {
     if (yes) picked |= bit;
   }
   // fullHistory's start is chosen once: while it stays granted it does not change (ACCESS §2.2).
-  const since = held & 16 ? c.session.since() : picked & 16 ? now() - HISTORY_DAYS * 86_400n : 0n;
+  const since = held & 16 ? c.session.since() : picked & 16 ? yearStart() : 0n;
   return [held | picked, since];
 }
 

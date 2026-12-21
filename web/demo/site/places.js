@@ -2,12 +2,13 @@
 // demo wallet through its own QR code. A place asks for an access module
 // (docs/ACCESS.md) only when a button needs it, and the phone answers yes or
 // no. The box office books tickets (a payment) and refunds them to the
-// address it is given; the explorer pairs view only (ACCESS §3) and shows
-// your payments as soon as you connect, once the phone agrees.
+// address it is given; the tax helper pairs view only (ACCESS §3), adds up
+// this year's payments as soon as the phone agrees, and makes a file for an
+// accountant in the page itself.
 import initApp, { AppPairing, Payee } from "./pkg/web/zeconnect_web.js";
 import { Mailbox } from "./pkg/web/mailbox.js";
 import initWallet, { demoAddress, qrSvg } from "./pkg/wallet/zeconnect_demo_wallet.js";
-import { route, routeQuery, seconds, now, sleep, retry, waitFor, zec } from "./common.js";
+import { route, routeQuery, seconds, now, sleep, retry, waitFor, hex as hexId, zec } from "./common.js";
 
 const OFFER_SECS = seconds("offerSecs", 300n);
 const TICKET_ZAT = 30_000_000n;
@@ -24,11 +25,11 @@ const PLACES = [
     ],
   },
   {
-    name: "Block explorer",
-    kind: "Shows your payments · can't ask you to pay",
+    name: "Tax helper",
+    kind: "Adds up your year · can't ask you to pay",
     maxZat: 0n,
     onConnect: (p) => need(p, FULL_HISTORY, history),
-    actions: [["Show my payments", () => true, (p) => need(p, FULL_HISTORY, history)]],
+    actions: [["Download for your accountant", (p) => !!p.csv, download]],
   },
 ];
 
@@ -145,8 +146,6 @@ async function serve(p) {
   }
 }
 
-const day = (secs) => new Date(Number(secs) * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-
 function handle(p, ev) {
   switch (ev.kind) {
     case "accessGrant": {
@@ -163,12 +162,19 @@ function handle(p, ev) {
       break;
     case "history":
       if (!ev.read) { say(p, "Your phone could not read its payments."); break; }
+    {
+      const year = new Date(Number(ev.since) * 1000).getFullYear();
+      const received = ev.entries.reduce((t, e) => t + e.inZat, 0n);
+      const paid = ev.entries.reduce((t, e) => t + e.outZat, 0n);
       p.el.out.replaceChildren();
-      for (const e of [...ev.entries].reverse()) {
-        say(p, `${day(e.time)} · ${e.inZat ? `received ${zec(e.inZat)}` : `paid ${zec(e.outZat)}`} ZEC`);
-      }
-      say(p, ev.entries.length ? `${p.who}'s payments, last 30 days (pretend):` : "No payments in the last 30 days.");
+      say(p, `Paid: ${zec(paid)} ZEC`);
+      say(p, `Received: ${zec(received)} ZEC`);
+      say(p, `${p.who}'s ${year} so far: ${ev.entries.length} payments (pretend)`);
+      p.year = year;
+      p.csv = ["date,transaction,block,received_zec,paid_zec",
+        ...[...ev.entries].reverse().map((e) => [new Date(Number(e.time) * 1000).toISOString().slice(0, 10), hexId(e.txid), e.height, zec(e.inZat), zec(e.outZat)].join(","))].join("\n");
       break;
+    }
     case "paymentResult":
       p.booked = ev.status === "notBuilt";
       say(p, p.booked ? "Ticket booked! (Demo: nothing was paid.)" : "You said no. No ticket.");
@@ -192,6 +198,18 @@ function need(p, bit, then) {
 }
 
 const refund = (p) => post(p.session.queryAddress());
+
+/** The year's payments as a file, made in this page: nothing is sent anywhere. */
+function download(p) {
+  const a = document.createElement("a");
+  a.href = `data:text/csv;charset=utf-8,${encodeURIComponent(p.csv)}`;
+  a.download = `zcash-payments-${p.year}.csv`;
+  a.id = `csv${p.i}`;
+  a.hidden = true;
+  document.body.append(a);
+  a.click();
+  say(p, "File made on this screen. Nothing was sent anywhere.");
+}
 const history = (p) => post(p.session.queryHistory(0n));
 
 function book(p) {

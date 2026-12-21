@@ -24,8 +24,9 @@ route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
   access module (`docs/ACCESS.md`) only when a button needs it, and the
   phone asks one yes-or-no question. The box office books a ticket (a
   payment with its request code) and refunds it to an address only it is
-  given. The explorer pairs view only, cannot ask for a payment, and shows
-  the last 30 days of the pretend account as soon as the phone agrees.
+  given. The tax helper pairs view only, cannot ask for a payment, adds up
+  the pretend account's payments since 1 January as soon as the phone
+  agrees, and makes a CSV file for an accountant in the page.
 - `play.html`, **the playground.** An editor that runs the README's Usage
   block (`pkg/usage.js`) against a demo wallet in the same page.
 
