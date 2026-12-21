@@ -21,17 +21,17 @@ const wait = (title, note = "") => {
 };
 const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** The access modules (ACCESS §2.1), as the person reads them. */
-const MODULES = [
-  [1, "Your address for this place", "A private address no other place is given."],
-  [2, "Sign in", "A key made for this site alone."],
-  [4, "Its own transactions", "Only payments to or from this place. None yet."],
-  [16, "Your whole history", "Amounts and times of every transaction since the date below. It can keep them."],
-  [8, "Whether you can afford something", "Yes or no for an amount, at most 4 amounts a day."],
-];
-const SINCE_DAYS = [[7, "the last 7 days"], [30, "the last 30 days"]];
+/** Each access module (ACCESS §2.1) as one yes-or-no question. */
+const QUESTIONS = {
+  1: (app) => [`Can ${app} send you refunds?`, "It gets a private address that only it knows."],
+  2: (app) => [`Let ${app} recognise you?`, "Next time it will know it's you. Other places can't tell it's the same you."],
+  4: (app) => [`Show ${app} the payments you made there?`, "Nothing from anywhere else."],
+  16: (app) => [`Show ${app} your past payments?`, "Payments from the last 30 days. It can keep this list."],
+  8: (app) => [`Let ${app} ask if you can afford something?`, "It only hears yes or no."],
+};
+const HISTORY_DAYS = 30n;
 
-/** This phone's pretend seed, kept across tabs: every sign-in key comes from it. */
+/** This phone's pretend seed, kept across tabs: every sign-in comes from it. */
 function seed() {
   let h = localStorage.getItem("zeconnect-demo-seed");
   if (!h || h.length !== 64) {
@@ -104,29 +104,12 @@ async function connect(name) {
   }
   const session = pairing.takeSession();
   pairing.free();
-  await serve({ session, mailbox, app: app.toLowerCase(), pairedAt: now(), answers: new Map(), log: [], live: true });
+  await serve({ session, mailbox, app: app.toLowerCase(), pairedAt: now(), answers: new Map(), live: true });
 }
 
-/** Back to the connected screen: what this place may see, with a way to stop each, and what it asked. */
-function home(c, note = "Keep this tab open.") {
-  wait(c.live ? `Connected to ${c.app}` : "Disconnected", c.live ? note : `${capital(c.app)} can no longer reach this wallet.`);
-  const granted = c.live ? c.session.granted() : 0;
-  $("sharedWith").textContent = c.app;
-  $("shared").hidden = granted === 0;
-  $("grants").replaceChildren(...MODULES.filter(([bit]) => granted & bit).map(([bit, title]) => {
-    const row = document.createElement("div");
-    row.className = "grant";
-    row.innerHTML = `<span></span><button class="secondary">Stop sharing</button>`;
-    row.firstChild.textContent = title;
-    row.lastChild.onclick = () => send(c, c.session.withdraw(granted & ~bit)).then(() => { say(c, `Stopped sharing: ${title.toLowerCase()}`); home(c); });
-    return row;
-  }));
-  $("activity").hidden = c.log.length === 0;
-  $("activity").replaceChildren(...c.log.slice(-5).map((line) => {
-    const d = document.createElement("div");
-    d.textContent = line;
-    return d;
-  }));
+/** The connected screen: only a way to disconnect. */
+function home(c) {
+  wait(c.live ? `Connected to ${c.app}` : "Disconnected", c.live ? "Keep this tab open." : `${capital(c.app)} can no longer reach this wallet.`);
   $("disconnectBtn").hidden = !c.live;
   $("disconnectBtn").onclick = async () => {
     c.live = false;
@@ -135,7 +118,6 @@ function home(c, note = "Keep this tab open.") {
   };
 }
 
-const say = (c, line) => c.log.push(line);
 const send = (c, out) => retry(() => c.mailbox.put(out.id, out.frame));
 
 /** Answers everything the app sends until the session ends. */
@@ -170,21 +152,17 @@ async function answer(c, ev) {
     case "requestStatusQuery": {
       const approved = c.answers.get(hex(ev.requestId));
       if (approved === undefined) return; // not answered yet: the app asks again later
-      await send(c, c.session.answerRequestStatus(ev.queryId, ev.requestId, approved));
-      say(c, `Told ${c.app} what became of your payment`);
-      return home(c);
+      return send(c, c.session.answerRequestStatus(ev.queryId, ev.requestId, approved));
     }
     case "accessRequest": {
       const [granted, since] = await choose(c, ev.modules);
       await send(c, c.session.grantAccess(ev.requestId, granted, since));
-      say(c, granted ? `Shared ${MODULES.filter(([b]) => granted & b).length} of ${MODULES.filter(([b]) => ev.modules & b).length} things ${c.app} asked for` : `Shared nothing with ${c.app}`);
       return home(c);
     }
     case "addressQuery":
-      await send(c, c.session.answerAddress(ev.queryId));
-      say(c, `Gave ${c.app} its own address`);
-      return home(c);
+      return send(c, c.session.answerAddress(ev.queryId));
     case "signInRequest": {
+      $("signinTitle").textContent = `Sign in to ${c.app}?`;
       $("signinOrigin").textContent = ev.origin;
       show("signin");
       const yes = await new Promise((done) => {
@@ -193,54 +171,34 @@ async function answer(c, ev) {
       });
       wait(yes ? "Signing in…" : "Not signed in");
       for (const out of c.session.answerSignIn(ev.queryId, yes, seed(), now())) await send(c, out);
-      say(c, yes ? `Signed in to ${ev.origin}` : `Did not sign in to ${ev.origin}`);
       return home(c);
     }
     case "historyQuery":
-      await send(c, c.session.answerHistory(ev.queryId, ev.full, c.pairedAt, now()));
-      say(c, ev.full ? `Showed ${c.app} your history since the date you chose` : `Showed ${c.app} its own transactions`);
-      return home(c);
+      return send(c, c.session.answerHistory(ev.queryId, ev.full, c.pairedAt, now()));
     case "canPayQuery": {
-      const r = c.session.answerCanPay(ev.queryId, ev.zat, now());
-      await send(c, r.outgoing);
-      say(c, r.answer === "limited"
-        ? `Did not answer whether you can pay ${zec(ev.zat)} ZEC: 4 amounts a day is the limit`
-        : `Answered ${r.answer} to "can you pay ${zec(ev.zat)} ZEC?"`);
-      return home(c);
+      return send(c, c.session.answerCanPay(ev.queryId, ev.zat, now()).outgoing);
     }
   }
 }
 
-/** The person picks which requested modules to share; nothing is ticked first (ACCESS §2.2). */
-function choose(c, asked) {
+/** One yes-or-no question for each module asked for and not yet held; nothing is granted until the person says yes (ACCESS §2.2). */
+async function choose(c, asked) {
   const held = c.session.granted();
-  $("accessTitle").textContent = `${capital(c.app)} asks to see`;
-  const rows = MODULES.filter(([bit]) => asked & bit && !(held & bit)).map(([bit, title, note]) => {
-    const row = document.createElement("label");
-    row.className = "choice";
-    row.innerHTML = `<input type="checkbox"><div><b></b><span class="soft" style="font-size:14px"></span></div>`;
-    row.querySelector("input").value = bit;
-    row.querySelector("b").textContent = title;
-    row.querySelector(".soft").textContent = note;
-    if (bit === 16) {
-      const pick = document.createElement("select");
-      pick.id = "sinceDays";
-      pick.append(...SINCE_DAYS.map(([days, label]) => Object.assign(document.createElement("option"), { value: days, textContent: `From ${label}` })));
-      row.lastChild.append(pick);
-    }
-    return row;
-  });
-  $("choices").replaceChildren(...rows);
-  show("access");
-  return new Promise((done) => {
-    $("allowBtn").onclick = () => {
-      const picked = [...$("choices").querySelectorAll("input:checked")].reduce((m, i) => m | Number(i.value), 0);
-      const days = BigInt($("sinceDays")?.value ?? 0);
-      // fullHistory's start is chosen once: while it stays granted it does not change (ACCESS §2.2).
-      done([held | picked, held & 16 ? c.session.since() : picked & 16 ? now() - days * 86_400n : 0n]);
-    };
-    $("denyBtn").onclick = () => done([held, held & 16 ? c.session.since() : 0n]);
-  });
+  let picked = 0;
+  for (const bit of [1, 2, 4, 16, 8].filter((b) => asked & b && !(held & b))) {
+    const [question, note] = QUESTIONS[bit](c.app);
+    $("accessTitle").textContent = question;
+    $("accessNote").textContent = note;
+    show("access");
+    const yes = await new Promise((done) => {
+      $("allowBtn").onclick = () => done(true);
+      $("denyBtn").onclick = () => done(false);
+    });
+    if (yes) picked |= bit;
+  }
+  // fullHistory's start is chosen once: while it stays granted it does not change (ACCESS §2.2).
+  const since = held & 16 ? c.session.since() : picked & 16 ? now() - HISTORY_DAYS * 86_400n : 0n;
+  return [held | picked, since];
 }
 
 function ask(c, ev) {

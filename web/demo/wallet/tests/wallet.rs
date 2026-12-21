@@ -1,7 +1,7 @@
 //! The demo wallet as the table calls it, against the core's app side in
 //! the same memory: pairing, a request to three payees and its answer
 //! (approved and declined), status queries, the access modules, view-only
-//! pairing, withdrawal and revoke, the demo payees, the QR code, and
+//! pairing and revoke, the demo payees, the QR code, and
 //! refusals.
 //! Runs in a browser only (wasm-bindgen-test-runner).
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -344,17 +344,6 @@ fn can_pay_says_no_past_the_pretend_balance() {
         to_wallet(&mut w, &out);
         assert_eq!(w.answer_can_pay(&qid, zat, NOW).unwrap().answer, want, "{zat}");
     }
-}
-
-#[test]
-fn a_withdrawal_narrows_the_grant_and_the_app_stops_asking() {
-    let (mut a, mut w, _, _) = paired("Josh");
-    grant(&mut a, &mut w, 0b1001, 0b1001, 0);
-    let Event::AccessGrant(g) = to_app(&mut a, &w.withdraw(0b1000).unwrap()) else { panic!("not a grant") };
-    assert!(g.is_withdrawal() && g.granted.bits() == 0b1000);
-    assert!(a.query_address(&mut OsEntropy).is_err(), "address withdrawn");
-    assert!(a.query_can_pay(1, &mut OsEntropy).is_ok(), "canPay kept");
-    assert!(w.withdraw(0b1001).is_err(), "a withdrawal never adds");
 }
 
 #[test]

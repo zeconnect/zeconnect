@@ -14,17 +14,11 @@
   .qr { width: 180px; height: 180px; background: #fff; border-radius: 20px; padding: 8px; align-self: center; }
   .qr svg { width: 100%; height: 100%; }
   .code { font: 400 26px var(--mono); letter-spacing: 4px; color: var(--bright); }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .chip { font-size: 13px; border-radius: 999px; padding: 4px 12px; background: var(--line); color: var(--bright); }
-  .chip.off { background: transparent; border: 1px dashed var(--line-strong); color: var(--muted); text-decoration: line-through; }
   .actions { display: flex; flex-direction: column; gap: 8px; }
   .actions button { height: 42px; font-size: 15px; }
   .out { font-size: 14px; display: flex; flex-direction: column; gap: 6px; min-height: 40px; }
   .out div { background: var(--window); border-radius: 12px; padding: 8px 12px; overflow-wrap: anywhere; }
   .out .mono { font-size: 12px; }
-  table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  td, th { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
-  th { font-weight: 500; color: var(--bright); }
   .verdict { font-weight: 500; color: var(--bright); }
   @media (max-width: 1000px) { .places { grid-template-columns: 1fr; } }
 </style>
@@ -34,22 +28,11 @@
   <div class="top">
     <div>
       <h1>One wallet, three places</h1>
-      <div class="soft">Connect the same phone to each place. Each one asks for something different, and you choose what it gets.</div>
+      <div class="soft">Scan each place with the same phone. Your phone asks before sharing anything.</div>
     </div>
     <span class="pill">Demo wallet · no real money · nothing goes on chain</span>
   </div>
   <div class="places" id="places"></div>
-  <div class="card">
-    <h2>Can the three places tell it's the same phone?</h2>
-    <table>
-      <thead><tr><th style="width:18%"></th><th id="col0"></th><th id="col1"></th><th id="col2"></th></tr></thead>
-      <tbody>
-        <tr id="rowAddress"><th>Address it was given</th><td></td><td></td><td></td></tr>
-        <tr id="rowKey"><th>Sign-in key it saw</th><td></td><td></td><td></td></tr>
-      </tbody>
-    </table>
-    <div class="verdict" id="verdict" style="margin-top:12px">Connect your phone to two places and ask each for your address or a sign-in.</div>
-  </div>
   <div class="soft" style="font-size:14px"><a href="index.html" id="tableLink" class="soft">← Split a bill instead</a></div>
 </main>
 <script type="module" src="places.js"></script>

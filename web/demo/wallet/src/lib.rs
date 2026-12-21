@@ -323,13 +323,6 @@ impl WalletSession {
         Ok(out.into())
     }
 
-    /// Withdraws modules (ACCESS §2.3): `granted` is the set that remains.
-    pub fn withdraw(&mut self, granted: u32) -> Result<Outgoing, JsError> {
-        let keep = Modules::from_bits(granted);
-        let since = if keep.contains(Modules::FULL_HISTORY) { self.inner.full_history_since() } else { 0 };
-        Ok(self.inner.grant_access(None, Modules::KNOWN, keep, since).map_err(err)?.into())
-    }
-
     /// This session's own address (ACCESS §4): a testnet unified address
     /// with one Orchard receiver, the same for the life of the session.
     pub fn address(&self) -> String {

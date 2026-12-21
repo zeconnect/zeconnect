@@ -360,136 +360,6 @@ def steps(d, site, q, end):
     places(d, site, q, end)
 
 
-# The places page: (name on the big screen, view only, modules to tick on the phone).
-PLACES = [("The box office", False, [1, 8]), ("Nightjar club", True, [1, 2]), ("Block explorer", True, [1, 2, 16])]
-
-
-def press(d, place, label):
-    """Clicks the button `label` of place `place` once it is enabled."""
-    sel = f"#place{place} .actions button"
-    d.until(f"{label!r} enabled", f"return [...document.querySelectorAll({json.dumps(sel)})].some(b => b.textContent === arguments[0] && !b.disabled && !b.hidden);", label, end=time.monotonic() + 60)
-    d.js(f"[...document.querySelectorAll({json.dumps(sel)})].find(b => b.textContent === arguments[0]).click(); return true;", label)
-
-
-def said(d, place, want, end):
-    """Waits for a line containing `want` in the place's results; returns the results."""
-    return d.until(f"{PLACES[place][0]} says {want!r}", f"const t = document.querySelector('#place{place} .out').innerText; return t.includes(arguments[0]) ? t : '';", want, end=end)
-
-
-def places(d, site, q, end):
-    """One phone, three places: pairing (two view only), choosing modules, each module's answer, a payment with
-    its request code and status, a view-only refusal, the comparison, a withdrawal and a disconnect."""
-    d.go(site + "places.html" + q)
-    big = d.handle()
-    phone = {}
-    for i, (name, view_only, ticks) in enumerate(PLACES):
-        d.switch(big)
-        link = d.until(f"{name}'s link", f"return document.querySelector('#place{i} .qr')?.href || '';", end=end)
-        phone[i] = d.new_tab()
-        d.go(link)
-        d.until(f"{name} named on the phone", f"return document.getElementById('nameTitle').textContent === {json.dumps('Connect to ' + name.lower())};", end=end)
-        d.type("#nameInput", "Sam")
-        d.click("#nameBtn")
-        d.until(f"{name}'s code on the phone", visible("#confirm"), end=end)
-        if d.js(visible("#viewOnlyNote")) != view_only:
-            raise Failed(f"{name}: the phone's view-only note is {'missing' if view_only else 'shown'}")
-        code = d.js(text("#code"))
-        d.switch(big)
-        shown = d.until(f"{name}'s code", f"return document.querySelector('#place{i} .code')?.textContent ?? '';", end=end)
-        if shown != code:
-            raise Failed(f"{name} shows {shown}, the phone {code}")
-        d.switch(phone[i])
-        d.click("#matchBtn")
-        d.until(f"{name}'s access screen", visible("#access"), end=end)
-        offered = d.js("return [...document.querySelectorAll('#choices input')].map(i => Number(i.value));")
-        if d.js("return document.querySelectorAll('#choices input:checked').length;"):
-            raise Failed(f"{name}: a module is ticked before the person chose")
-        for bit in ticks:
-            d.js("document.querySelector(`#choices input[value='${arguments[0]}']`).click(); return true;", bit)
-        if 16 in ticks:
-            d.js("document.getElementById('sinceDays').value = '30'; return true;")
-        d.shot(f"8-places-access-{i}")
-        d.click("#allowBtn")
-        d.until(f"{name} connected", "return document.getElementById('waitTitle').textContent.startsWith('Connected to');", end=end)
-        d.switch(big)
-        said(d, i, "The phone shared:", end)
-        print(f"e2e: {name} paired ({'view only' if view_only else 'can ask to pay'}), offered modules {sorted(offered)}, granted {ticks}")
-
-    # The box office: can you afford it, four amounts a day, a ticket with its request code, its status, an address.
-    press(d, 0, "Can you afford the 0.30 ZEC ticket?")
-    said(d, 0, "0.30 ZEC? Yes", end)
-    for amount, want in [("0.05", "Yes"), ("0.45", "Yes"), ("0.20", "Yes")]:
-        press(d, 0, "Ask about another amount")
-        said(d, 0, f"{amount} ZEC? {want}", end)
-    press(d, 0, "Ask about another amount")
-    said(d, 0, "0.12 ZEC? No answer: the phone answers at most 4 amounts a day", end)
-    press(d, 0, "Sell you a ticket")
-    asked = said(d, 0, "Request code", end)
-    d.switch(phone[0])
-    d.until("the ticket on the phone", visible("#approve"), end=end)
-    rc = d.js(text("#requestCode"))
-    if not rc or f"Request code {rc}" not in asked:
-        raise Failed(f"the phone's request code {rc!r} is not the box office's: {asked!r}")
-    d.click("#approveBtn")
-    d.switch(big)
-    said(d, 0, "Ticket approved", end)
-    press(d, 0, "What became of the ticket payment?")
-    said(d, 0, "approved, not sent", end)
-    press(d, 0, "Your address, for refunds")
-    said(d, 0, "Its own address for you:", end)
-    print(f"e2e: box office: canPay yes x4 then limited, ticket code {rc} on both screens, approved, status read, address given")
-
-    # The club: sign in twice (the same key), an address, a charge the binding refuses.
-    for n in (1, 2):
-        press(d, 1, "Sign in")
-        d.switch(phone[1])
-        d.until("the club's sign-in screen", visible("#signin"), end=end)
-        if d.js(text("#signinOrigin")) != "https://nightjar.example":
-            raise Failed("the sign-in screen does not name the club's origin")
-        d.click("#signinBtn")
-        d.switch(big)
-        said(d, 1, "Welcome back" if n == 2 else "Signed in as key", end)
-    press(d, 1, "Your address")
-    said(d, 1, "Its own address for you:", end)
-    press(d, 1, "Try to charge you")
-    said(d, 1, "Refused before sending", end)
-    print("e2e: club: signed in twice with one key, address given, a charge refused (view only)")
-
-    # The explorer: thirty days of pretend history, an address, a sign-in with another key.
-    press(d, 2, "Show your transactions")
-    said(d, 2, "6 pretend transactions since", end)
-    press(d, 2, "Your address")
-    said(d, 2, "Its own address for you:", end)
-    press(d, 2, "Sign in")
-    d.switch(phone[2])
-    d.until("the explorer's sign-in screen", visible("#signin"), end=end)
-    d.click("#signinBtn")
-    d.switch(big)
-    said(d, 2, "Signed in as key", end)
-    verdict = d.until("the verdict", "const t = document.getElementById('verdict').textContent; return t.startsWith('No.') ? t : '';", end=end)
-    cells = d.js("return [...document.querySelectorAll('#rowAddress td, #rowKey td')].map(c => c.textContent);")
-    addrs, keys = cells[:3], [c for c in cells[3:] if c != "—"]
-    if len(set(addrs)) != 3 or len(keys) != 2 or len(set(keys)) != 2:
-        raise Failed(f"the comparison does not show three addresses and two keys, all different: {cells}")
-    d.shot("9-places-compare")
-    print(f"e2e: three addresses and two sign-in keys, all different: {verdict[:40]}…")
-
-    # The phone stops sharing the explorer's address, then disconnects from the club.
-    d.switch(phone[2])
-    d.js("[...document.querySelectorAll('#grants .grant')].find(g => g.textContent.startsWith('Your address')).querySelector('button').click(); return true;")
-    d.switch(big)
-    said(d, 2, "The phone stopped sharing: address", end)
-    if not d.js("return [...document.querySelectorAll('#place2 .actions button')].find(b => b.textContent === 'Your address').disabled;"):
-        raise Failed("the explorer's address button is live after the address was withdrawn")
-    d.switch(phone[1])
-    d.click("#disconnectBtn")
-    d.until("the phone disconnected", "return document.getElementById('waitTitle').textContent === 'Disconnected';", end=end)
-    d.switch(big)
-    said(d, 1, "The phone disconnected", end)
-    d.csp("the places")
-    print("e2e: a withdrawn address and a disconnect reached the big screen")
-
-
 def play(d, url, end, edit, want):
     """Opens the playground, runs its example or the example with one edit, and waits for `want` in its output."""
     d.go(url)
@@ -513,6 +383,116 @@ def play(d, url, end, edit, want):
             raise Failed(f"the playground printed {out!r}, not {want!r}")
         time.sleep(0.3)
     raise Failed(f"timed out: playground output {want!r}")
+
+
+# The places page: (name on the big screen, view only).
+PLACES = [("The box office", False), ("Nightjar club", True), ("Block explorer", True)]
+
+
+def press(d, place, label):
+    """Clicks the button `label` of place `place` once it is enabled."""
+    sel = f"#place{place} .actions button"
+    d.until(f"{label!r} enabled", f"return [...document.querySelectorAll({json.dumps(sel)})].some(b => b.textContent === arguments[0] && !b.disabled && !b.hidden);", label, end=time.monotonic() + 60)
+    d.js(f"[...document.querySelectorAll({json.dumps(sel)})].find(b => b.textContent === arguments[0]).click(); return true;", label)
+
+
+def disabled(d, place, label):
+    return d.js(f"return [...document.querySelectorAll('#place{place} .actions button')].find(b => b.textContent === arguments[0]).disabled;", label)
+
+
+def said(d, place, want, end):
+    """Waits for a line containing `want` in the place's results; returns the results."""
+    return d.until(f"{PLACES[place][0]} says {want!r}", f"const t = document.querySelector('#place{place} .out').innerText; return t.includes(arguments[0]) ? t : '';", want, end=end)
+
+
+def question(d, want, yes, end):
+    """Answers the phone's yes-or-no question, which must read `want`."""
+    d.until(f"the question {want!r}", visible("#access"), end=end)
+    got = d.js(text("#accessTitle"))
+    if got != want:
+        raise Failed(f"the phone asks {got!r}, not {want!r}")
+    d.click("#allowBtn" if yes else "#denyBtn")
+
+
+def places(d, site, q, end):
+    """One phone, three places: pairing (two view only); the explorer's question on connect and its history; a
+    ticket with its request code; a refund refused then allowed; a sign-in asked once and used twice; a disconnect."""
+    d.go(site + "places.html" + q)
+    big = d.handle()
+    phone = {}
+    for i, (name, view_only) in enumerate(PLACES):
+        d.switch(big)
+        link = d.until(f"{name}'s link", f"return document.querySelector('#place{i} .qr')?.href || '';", end=end)
+        phone[i] = d.new_tab()
+        d.go(link)
+        d.until(f"{name} named on the phone", f"return document.getElementById('nameTitle').textContent === {json.dumps('Connect to ' + name.lower())};", end=end)
+        d.type("#nameInput", "Sam")
+        d.click("#nameBtn")
+        d.until(f"{name}'s code on the phone", visible("#confirm"), end=end)
+        if d.js(visible("#viewOnlyNote")) != view_only:
+            raise Failed(f"{name}: the phone's view-only note is {'missing' if view_only else 'shown'}")
+        code = d.js(text("#code"))
+        d.switch(big)
+        shown = d.until(f"{name}'s code", f"return document.querySelector('#place{i} .code')?.textContent ?? '';", end=end)
+        if shown != code:
+            raise Failed(f"{name} shows {shown}, the phone {code}")
+        d.switch(phone[i])
+        d.click("#matchBtn")
+        if i == 2:
+            question(d, "Show block explorer your past payments?", True, end)
+        d.until(f"{name} connected", "return document.getElementById('waitTitle').textContent.startsWith('Connected to');", end=end)
+        d.shot(f"8-places-connected-{i}")
+        print(f"e2e: {name} paired ({'view only' if view_only else 'can ask to pay'}), code {code} on both screens")
+
+    d.switch(big)
+    lines = said(d, 2, "Sam's payments, last 30 days", end)
+    if lines.count(" ZEC") != 6:
+        raise Failed(f"the explorer does not list six pretend payments: {lines!r}")
+    print("e2e: explorer: one question on connect, six payments listed")
+
+    # The box office: no refund before a booking; a ticket with its request code; a refund refused, then allowed.
+    if not disabled(d, 0, "Get a refund"):
+        raise Failed("a refund is offered before any ticket is booked")
+    press(d, 0, "Book a ticket")
+    asked = said(d, 0, "Check your phone", end)
+    d.switch(phone[0])
+    d.until("the ticket on the phone", visible("#approve"), end=end)
+    rc = d.js(text("#requestCode"))
+    if not rc or f"code {rc}" not in asked:
+        raise Failed(f"the phone's request code {rc!r} is not the box office's: {asked!r}")
+    d.click("#approveBtn")
+    d.switch(big)
+    said(d, 0, "Ticket booked", end)
+    for yes in (False, True):
+        press(d, 0, "Get a refund")
+        d.switch(phone[0])
+        question(d, "Can the box office send you refunds?", yes, end)
+        d.switch(big)
+        said(d, 0, "Refund of 0.30 ZEC sent" if yes else "Your phone said no", end)
+    d.until("the refund used up", f"return {json.dumps(True)} === [...document.querySelectorAll('#place0 .actions button')].find(b => b.textContent === 'Get a refund').disabled;", end=end)
+    print(f"e2e: box office: ticket code {rc} on both screens, refund refused then given, no second refund")
+
+    # The club: asked once whether it may recognise you; signed in twice, recognised the second time.
+    for n in (1, 2):
+        press(d, 1, "Sign in")
+        d.switch(phone[1])
+        if n == 1:
+            question(d, "Let nightjar club recognise you?", True, end)
+        d.until("the club's sign-in screen", visible("#signin"), end=end)
+        if d.js(text("#signinOrigin")) != "https://nightjar.example":
+            raise Failed("the sign-in screen does not name the club's origin")
+        d.click("#signinBtn")
+        d.switch(big)
+        said(d, 1, "Welcome back, Sam!" if n == 2 else "Welcome, Sam!", end)
+    print("e2e: club: one question, signed in twice, welcomed back")
+
+    d.switch(phone[1])
+    d.click("#disconnectBtn")
+    d.until("the phone disconnected", "return document.getElementById('waitTitle').textContent === 'Disconnected';", end=end)
+    d.switch(big)
+    said(d, 1, "Your phone disconnected", end)
+    d.csp("the places")
+    print("e2e: a disconnect reached the big screen")
 
 
 if __name__ == "__main__":

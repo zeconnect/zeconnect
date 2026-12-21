@@ -16,15 +16,6 @@
   .center { text-align: center; }
   .grow { flex: 1; }
   .buttons { display: flex; flex-direction: column; gap: 12px; }
-  .choice { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
-  .choice:last-child { border-bottom: none; }
-  .choice input { width: 22px; height: 22px; flex: none; margin-top: 2px; }
-  .choice b { font-weight: 500; color: var(--bright); display: block; }
-  .choice select { margin-top: 8px; font: 400 15px var(--sans); height: 40px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--ground); color: var(--text); padding: 0 8px; }
-  .grant { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-  .grant:last-child { border-bottom: none; }
-  .grant button { height: 36px; font-size: 14px; padding: 0 14px; }
-  .activity { font-size: 14px; display: flex; flex-direction: column; gap: 6px; }
 </style>
 </head>
 <body>
@@ -43,36 +34,31 @@
   <section class="screen" id="wait" hidden>
     <h1 id="waitTitle">Connecting…</h1>
     <div class="soft center" id="waitNote"></div>
-    <div class="card" id="shared" hidden>
-      <div style="font-weight:500;color:var(--bright)">What you share with <span id="sharedWith"></span></div>
-      <div id="grants"></div>
-    </div>
-    <div class="card activity" id="activity" hidden></div>
     <div class="grow"></div>
     <div class="buttons"><button class="secondary" id="disconnectBtn" hidden>Disconnect</button></div>
   </section>
 
   <section class="screen" id="access" hidden>
     <h1 id="accessTitle"></h1>
-    <div class="soft center" style="font-size:14px">Tick only what you want to share. You can stop sharing any of it later.</div>
-    <div class="card" id="choices" style="padding:4px 24px"></div>
+    <div class="soft center" id="accessNote"></div>
     <div class="grow"></div>
     <div class="buttons">
-      <button class="primary" id="allowBtn">Share what I ticked</button>
-      <button class="secondary" id="denyBtn">Share nothing</button>
+      <button class="primary" id="allowBtn">Yes</button>
+      <button class="secondary" id="denyBtn">No</button>
     </div>
+    <div class="muted center" style="font-size:12px">Nothing that can spend your money ever leaves this phone.</div>
   </section>
 
   <section class="screen" id="signin" hidden>
-    <h1>Sign in?</h1>
+    <h1 id="signinTitle">Sign in?</h1>
     <div class="card center"><div class="mono" style="font-size:18px;color:var(--bright)" id="signinOrigin"></div></div>
-    <div class="soft center" style="font-size:14px">This site gets a sign-in key made for it alone. Every other site sees a different key, so they can't tell it's you.</div>
+    <div class="soft center" style="font-size:14px">No password needed. Other places can't tell it's the same you.</div>
     <div class="grow"></div>
     <div class="buttons">
       <button class="primary" id="signinBtn">Sign in</button>
       <button class="secondary" id="signinNoBtn">Not now</button>
     </div>
-    <div class="muted center" style="font-size:12px">Signed with ML-DSA-65, a post-quantum signature</div>
+    <div class="muted center" style="font-size:12px">Nothing that can spend your money ever leaves this phone.</div>
   </section>
 
   <section class="screen" id="confirm" hidden>
@@ -85,7 +71,7 @@
       <button class="primary" id="matchBtn">Yes, same code</button>
       <button class="secondary" id="differBtn">No, it's different</button>
     </div>
-    <div class="muted center" style="font-size:12px">Secured with X25519 + ML-KEM-768</div>
+    <div class="muted center" style="font-size:12px">A private connection, safe even from future quantum computers</div>
   </section>
 
   <section class="screen" id="approve" hidden>
