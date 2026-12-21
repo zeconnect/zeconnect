@@ -315,6 +315,9 @@ def steps(d, site, q, end):
                 raise Failed(f"{name}'s approval screen lacks {want!r}: {payees!r}")
         d.click("#approveBtn" if approve else "#declineBtn")
         d.until(f"{name}'s answer sent", f"return document.getElementById('waitTitle').textContent === {json.dumps('Approved' if approve else 'Declined')};", end=end)
+        note = d.js("return document.getElementById('waitNote').textContent;")
+        if ("Nothing was really paid" if approve else "Nothing was paid.") not in note:
+            raise Failed(f"{name}'s answer screen does not say nothing was paid: {note!r}")
         print(f"e2e: {name} {'approved' if approve else 'declined'} the three payees")
 
     d.switch(tabs["again"])

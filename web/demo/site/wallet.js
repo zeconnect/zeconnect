@@ -95,8 +95,8 @@ async function serve(session, mailbox, app) {
       await retry(() => mailbox.put(out.id, out.frame));
       wait(approved ? "Approved" : "Declined",
         approved
-          ? "A real wallet would now pay all three in one private transaction. Look at the big screen."
-          : "Look at the big screen.");
+          ? "Nothing was really paid. A real wallet would now pay all three in one private transaction."
+          : "Nothing was paid. Your seat on the big screen now says Declined.");
     }
     await sleep(1000);
   }
@@ -108,10 +108,9 @@ function ask(ev) {
   const rows = ev.payments.map((p) => {
     const row = document.createElement("div");
     row.className = "row";
-    row.innerHTML = `<div style="display:flex;flex-direction:column;gap:4px"><span style="font-weight:500"></span><span class="mono muted" style="font-size:12px"></span></div><span></span>`;
-    row.querySelector("span").textContent = p.label ?? "Payee";
-    row.querySelector(".mono").textContent = `${p.address.slice(0, 16)}… · shielded`;
-    row.lastElementChild.textContent = `${zec(p.amountZat)} ZEC`;
+    row.innerHTML = `<span style="font-weight:500"></span><span></span>`;
+    row.firstChild.textContent = p.label ?? "Payee";
+    row.lastChild.textContent = `${zec(p.amountZat)} ZEC`;
     return row;
   });
   const sum = document.createElement("div");
