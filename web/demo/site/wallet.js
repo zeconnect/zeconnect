@@ -2,7 +2,7 @@
 // the offer in the page's fragment, then shows each payment request for the
 // person to approve or decline, each access request (docs/ACCESS.md) for
 // them to choose what to share, and each sign-in. It answers address,
-// history and "can you pay" queries for what was shared. It holds no
+// history queries for what was shared. It holds no
 // spending key or funds; an approval is answered notBuilt, and its balance
 // and history are pretend ones (web/demo/wallet).
 import initWallet, { WalletPairing } from "./pkg/wallet/zeconnect_demo_wallet.js";

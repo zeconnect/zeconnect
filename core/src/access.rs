@@ -1,4 +1,4 @@
-//! Access modules (docs/ACCESS.md): bodies of types 0x40..=0x49, the module
+//! Access modules (docs/ACCESS.md): bodies of types 0x40..=0x47, the module
 //! and sign-in algorithm registries, the sign-in key derivation, statement,
 //! signature and part split.
 //!

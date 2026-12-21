@@ -57,6 +57,6 @@ site serves on every load. What follows holds in addition to CONNECT §8.
 
 - The code has not had an external audit. Do not use it with money you
   cannot afford to lose.
-- Only `main` is supported; there are no releases.
+- Supported: `main` and the latest `zeconnect_wallet-v*` release.
 - Known limits are listed in [docs/CONNECT.md](docs/CONNECT.md) §8. A report
   is still welcome when it shows a path that section does not cover.

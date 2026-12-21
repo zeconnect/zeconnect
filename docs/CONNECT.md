@@ -862,13 +862,15 @@ WalletHello: wallet_name str16 (1..=64)
                                  bit 2 queries (answers §6.4 and §6.5),
                                  bit 3 maxPayments (a max_payments field follows),
                                  bit 4 swaps (takes swap payment requests, §6.6),
-                                 bit 5 handoffReturn (takes the return of §2.2)
+                                 bit 5 handoffReturn (takes the return of §2.2),
+                                 bits 6 and 7 reserved for the access extension (zeconnect docs/ACCESS.md),
                                  other bits MUST be zero
              max_payments u16    present exactly when bit 3 is set: the most payments
                                  W takes in one request (§6.2 rule 10), 2..=65535
 AppHello:    app_name    str16 (1..=64)
              max_zat     u64     upper bound A will ever request in one payment request,
-                                 1..=2 100 000 000 000 000 (21 000 000 × 10^8)
+                                 1..=2 100 000 000 000 000 (21 000 000 × 10^8);
+                                 0 only to a W that set bit 7 (view only, access extension)
              return_link str16   (11..=256) optional: present only in a pairing of §2.2,
                                  a `link_prefix` of §2.1
 ```
@@ -1256,6 +1258,7 @@ not implement it leaves `swaps` unset and MUST refuse type 0x16 (§7).
 | 0x20 | Revoke | either |
 | 0x30 | RekeyOffer | either |
 | 0x31 | RekeyAccept | either |
+| 0x40..=0x4F | reserved for the access extension | only if W set its bit |
 
 WalletHello and AppHello travel only inside handshake messages 1 and 2.
 

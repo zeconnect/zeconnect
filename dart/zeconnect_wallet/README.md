@@ -255,6 +255,10 @@ dependencies:
       ref: zeconnect_wallet-v0.1.1
 ```
 
+This README describes `main`. Release v0.1.1 still carries the `canPay`
+access module (`AccessModule.canPay` and its `canPay` handler), which
+`main` removed; its saved sessions load on `main`.
+
 That is the whole setup: no Rust, no NDK, no changes to the Xcode project
 or the Gradle files. Building the app fetches the zeconnect_ffi release
 library for the package's version from the GitHub release

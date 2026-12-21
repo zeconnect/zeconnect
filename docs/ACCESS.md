@@ -32,8 +32,7 @@ zeconnect pairs an app with a Zcash wallet and lets the app request
 payments and ask what became of them. This ZIP adds optional modules through
 which an app such as a block explorer, a shop or a decentralised application
 asks for more: an address of its own, a sign-in identity, a view of its own
-transactions or of the account's history, and a yes-or-no answer to "can
-this wallet pay this much". It also lets an app pair as view only, unable to
+transactions or of the account's history. It also lets an app pair as view only, unable to
 request any payment.
 
 Every module is asked for, shown and granted separately, and the person may
@@ -358,8 +357,8 @@ Three layers can each be replaced without the others:
 # Open Issues
 
 - `ZipNumber` in §5.2 is this ZIP's number, not yet assigned.
-- Capability bits 6 and 7 and types 0x40..=0x4F are provisional until this
-  is folded into CONNECT §6.1 and §7.
+- CONNECT §6.1 and §7 reserve capability bits 6 and 7 and types
+  0x40..=0x4F for this extension; their meaning is defined here.
 - Whether an origin can be verified, for example by a signed statement the
   wallet fetches from the origin, is open.
 - The reference implementation is `core/src/access.rs`; `diff/access_ref.py`

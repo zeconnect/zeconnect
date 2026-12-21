@@ -10,8 +10,8 @@ with the access modules an app can also be given an address, a sign-in, a
 view of history, or pair as view only. The app
 never holds spending keys or a viewing key.
 
-- Key agreement: X-Wing (X25519 + ML-KEM-768); handshake is the KEM form of
-  Noise `NKpsk0`, bootstrapped by a QR or link offer (`zeconnect1:`).
+- Key agreement: X-Wing (X25519 + ML-KEM-768); handshake follows the PQNoise
+  pattern `pqNK`, with the psk mixed in at initialisation, bootstrapped by a QR or link offer (`zeconnect1:`).
 - Transport: a mailbox directory storing fixed-size 4096-byte frames under
   ids that are never reused. A GET leaves the frame in place; the reader
   sends DELETE once it has saved the frame, so a lost answer or a crash
@@ -38,7 +38,7 @@ addresses, sign-in, history and view-only pairing:
 |---|---|
 | `docs/CONNECT.md` | protocol specification, v1 draft |
 | `docs/SWAP.md` | swap payment extension (types 0x16, 0x17), draft |
-| `docs/ACCESS.md` | access modules (types 0x40..=0x49), draft |
+| `docs/ACCESS.md` | access modules (types 0x40..=0x47), draft |
 | `tools/zip-drafts.py` | writes `docs/CONNECT.md` and `docs/SWAP.md` into a zcash/zips checkout as draft ZIPs (`write ZIPS`), or checks the drafts there are current (`check ZIPS`) |
 | `model/` | ProVerif model of pairing, handshake with its confirmation code and hellos, request/result, a status query/answer, rekey from either side with the tie rule, and revocation (`model/run.sh`) |
 | `core/` | Rust implementation (crate `zeconnect`) |
@@ -57,8 +57,8 @@ Every push runs `ci.sh` on GitHub:
 - a second implementation in Python (`diff/`), checked against the Rust core
   on generated inputs and on the published vectors
 - the ProVerif model of pairing, the handshake, the session and rekey
-- constant time checked on the compiled binary under Valgrind
-- fuzzing of every parser reachable from untrusted bytes (17 targets)
+- constant time checked on the compiled aarch64 binary under Valgrind (the NEON backend; x86_64 AVX2 and portable backends are not checked)
+- fuzzing of every parser reachable from untrusted bytes (18 targets)
 - `cargo deny`, `cargo audit` and `cargo vet`
 
 Mutation testing runs weekly. End to end, a development wallet and an app,
@@ -81,7 +81,7 @@ for d in core ffi mailbox; do (cd $d && cargo deny --config ../deny.toml check &
 
 Fuzz targets: `offer`, `handshake_msg0`, `handshake_msg1`, `handshake_msg2`,
 `session_receive`, `session_from_bytes`, `payment_request`, `payment_result`,
-`request_status`, `tx_status`, `hello`, `ohttp`, `swap`, `ffi_entry` (core), and
+`request_status`, `tx_status`, `hello`, `ohttp`, `swap`, `access`, `ffi_entry` (core), and
 `mailbox_path`, `mailbox_store`, `mailbox_store_file` (mailbox). Seeds are in each `fuzz/seeds/`;
 `core/fuzz` regenerates its own with `cargo +nightly fuzz build seeds` and
 `target/<triple>/release/seeds seeds`. The core's `fuzzing` feature, which
