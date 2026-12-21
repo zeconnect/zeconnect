@@ -1300,6 +1300,13 @@ The limits of what §1–§7 protect:
   together, and a direct fetch of the key configuration shows both to
   the directory once per pairing. The relay forwards none of the page's
   headers to the gateway.
+  Requests from two addresses can still be linked by timing alone: one
+  side's PUT and the other's GET of the same frame follow each other, and
+  a relay that carries little other traffic offers few other requests to
+  hide them among. A client that can reach an anonymity network such as
+  Tor SHOULD send all its Oblivious HTTP requests, the key configuration
+  fetch included, over it; the relay then sees the network's exit, not
+  the client.
   The gateway's key configuration has no forward secrecy (RFC 9458
   §6.6 [^rfc9458]): a gateway key that leaks lets its holder, with the relay's
   records, link addresses to mailbox ids. Frames stay sealed by the
@@ -1388,6 +1395,14 @@ The limits of what §1–§7 protect:
   by their values, and no size tells one message type from another. The
   Oblivious HTTP relay (§3.1) keeps client addresses from the directory;
   what timing still shows is in §8.
+- **Oblivious HTTP as the floor, Tor above it.** Oblivious HTTP needs
+  only HTTPS and one HPKE seal, so a wallet, a mobile app and a web page
+  can all use it; a web page cannot reach Tor. It keeps client addresses
+  from the directory only while the relay and directory operators do not
+  collude (§3), and does not hide timing from the relay (§8). Clients that
+  can run Tor layer it beneath (§8). Requiring Tor instead would shut out
+  every client that cannot run it. Async Payjoin [^bip-0077] also reaches
+  its directory through Oblivious HTTP.
 - **The wallet decides and acts.** A sends requests and reads outcomes. W
   shows its own screen and alone builds, signs and broadcasts, so a
   compromised app can ask for a payment but cannot make one without the
