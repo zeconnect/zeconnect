@@ -1,19 +1,17 @@
-// Three places, one phone: each place is its own app, paired with the same
+// Two places, one phone: each place is its own app, paired with the same
 // demo wallet through its own QR code. A place asks for an access module
 // (docs/ACCESS.md) only when a button needs it, and the phone answers yes or
 // no. The box office books tickets (a payment) and refunds them to the
-// address it is given; the club and the explorer pair view only (ACCESS §3):
-// the club signs you in, and the explorer shows your payments as soon as
-// you connect, once the phone agrees.
+// address it is given; the explorer pairs view only (ACCESS §3) and shows
+// your payments as soon as you connect, once the phone agrees.
 import initApp, { AppPairing, Payee } from "./pkg/web/zeconnect_web.js";
 import { Mailbox } from "./pkg/web/mailbox.js";
 import initWallet, { demoAddress, qrSvg } from "./pkg/wallet/zeconnect_demo_wallet.js";
-import { route, routeQuery, seconds, now, sleep, retry, waitFor, hex, zec } from "./common.js";
+import { route, routeQuery, seconds, now, sleep, retry, waitFor, zec } from "./common.js";
 
 const OFFER_SECS = seconds("offerSecs", 300n);
 const TICKET_ZAT = 30_000_000n;
-const ML_DSA_65 = 2;
-const ADDRESS = 1, SIGN_IN = 2, FULL_HISTORY = 16;
+const ADDRESS = 1, FULL_HISTORY = 16;
 
 const PLACES = [
   {
@@ -24,13 +22,6 @@ const PLACES = [
       ["Book a ticket", () => true, book],
       ["Get a refund", (p) => p.booked, (p) => need(p, ADDRESS, refund)],
     ],
-  },
-  {
-    name: "Nightjar club",
-    kind: "Members sign in · can't ask you to pay",
-    origin: "https://nightjar.example",
-    maxZat: 0n,
-    actions: [["Sign in", () => true, (p) => need(p, SIGN_IN, signIn)]],
   },
   {
     name: "Block explorer",
@@ -47,7 +38,7 @@ await initWallet();
 const mailbox = new Mailbox(route());
 $("tableLink").href = `index.html${routeQuery()}`;
 PLACES.forEach((p, i) => {
-  Object.assign(p, { i, session: null, granted: 0, booked: false, next: null, keySeen: "", who: "" });
+  Object.assign(p, { i, session: null, granted: 0, booked: false, next: null, who: "" });
   p.el = card(p);
   $("places").append(p.el.root);
   run(p);
@@ -170,17 +161,6 @@ function handle(p, ev) {
       p.booked = false;
       say(p, `Refund of ${zec(TICKET_ZAT)} ZEC sent to a private address only this box office knows. (Demo: nothing is sent.)`);
       break;
-    case "signIn":
-      if (ev.status !== "signed") {
-        say(p, "Your phone said not now.");
-        break;
-      }
-      {
-        const key = hex(ev.publicKey.slice(0, 6));
-        say(p, p.keySeen === key ? `Welcome back, ${p.who}!` : `Welcome, ${p.who}! You're signed in, no password needed.`);
-        p.keySeen = key;
-      }
-      break;
     case "history":
       if (!ev.read) { say(p, "Your phone could not read its payments."); break; }
       p.el.out.replaceChildren();
@@ -213,11 +193,6 @@ function need(p, bit, then) {
 
 const refund = (p) => post(p.session.queryAddress());
 const history = (p) => post(p.session.queryHistory(0n));
-
-function signIn(p) {
-  const t = now();
-  return post(p.session.requestSignIn(p.origin, crypto.getRandomValues(new Uint8Array(32)), t, t + 600n, [ML_DSA_65]));
-}
 
 function book(p) {
   const sent = p.session.requestPayment([new Payee(demoAddress(4), TICKET_ZAT, "Ticket")]);

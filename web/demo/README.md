@@ -19,15 +19,13 @@ route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
   behind it, signs in with keys derived from a random seed kept in the
   browser's local storage, and answers history and "can you pay" from a
   fixed pretend account of 1.29 ZEC.
-- `places.html`, **one wallet, three places.** Three apps on one screen,
-  each paired with the same phone through its own QR code. A place asks for
-  an access module (`docs/ACCESS.md`) only when a button needs it, and the
+- `places.html`, **one wallet, two places.** Two apps on one screen, each
+  paired with the same phone through its own QR code. A place asks for an
+  access module (`docs/ACCESS.md`) only when a button needs it, and the
   phone asks one yes-or-no question. The box office books a ticket (a
   payment with its request code) and refunds it to an address only it is
-  given. The club and the explorer pair view only and cannot ask for a
-  payment: the club signs you in (ML-DSA-65, a key per origin) and
-  recognises you the second time; the explorer shows the last 30 days of
-  the pretend account as soon as the phone agrees.
+  given. The explorer pairs view only, cannot ask for a payment, and shows
+  the last 30 days of the pretend account as soon as the phone agrees.
 - `play.html`, **the playground.** An editor that runs the README's Usage
   block (`pkg/usage.js`) against a demo wallet in the same page.
 

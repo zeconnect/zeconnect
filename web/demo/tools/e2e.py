@@ -386,7 +386,7 @@ def play(d, url, end, edit, want):
 
 
 # The places page: (name on the big screen, view only).
-PLACES = [("The box office", False), ("Nightjar club", True), ("Block explorer", True)]
+PLACES = [("The box office", False), ("Block explorer", True)]
 
 
 def press(d, place, label):
@@ -415,8 +415,8 @@ def question(d, want, yes, end):
 
 
 def places(d, site, q, end):
-    """One phone, three places: pairing (two view only); the explorer's question on connect and its history; a
-    ticket with its request code; a refund refused then allowed; a sign-in asked once and used twice; a disconnect."""
+    """One phone, two places: pairing (the explorer view only); the explorer's question on connect and its
+    history; a ticket with its request code; a refund refused then allowed; a disconnect."""
     d.go(site + "places.html" + q)
     big = d.handle()
     phone = {}
@@ -438,14 +438,14 @@ def places(d, site, q, end):
             raise Failed(f"{name} shows {shown}, the phone {code}")
         d.switch(phone[i])
         d.click("#matchBtn")
-        if i == 2:
+        if i == 1:
             question(d, "Show block explorer your past payments?", True, end)
         d.until(f"{name} connected", "return document.getElementById('waitTitle').textContent.startsWith('Connected to');", end=end)
         d.shot(f"8-places-connected-{i}")
         print(f"e2e: {name} paired ({'view only' if view_only else 'can ask to pay'}), code {code} on both screens")
 
     d.switch(big)
-    lines = said(d, 2, "Sam's payments, last 30 days", end)
+    lines = said(d, 1, "Sam's payments, last 30 days", end)
     if lines.count(" ZEC") != 6:
         raise Failed(f"the explorer does not list six pretend payments: {lines!r}")
     print("e2e: explorer: one question on connect, six payments listed")
@@ -471,20 +471,6 @@ def places(d, site, q, end):
         said(d, 0, "Refund of 0.30 ZEC sent" if yes else "Your phone said no", end)
     d.until("the refund used up", f"return {json.dumps(True)} === [...document.querySelectorAll('#place0 .actions button')].find(b => b.textContent === 'Get a refund').disabled;", end=end)
     print(f"e2e: box office: ticket code {rc} on both screens, refund refused then given, no second refund")
-
-    # The club: asked once whether it may recognise you; signed in twice, recognised the second time.
-    for n in (1, 2):
-        press(d, 1, "Sign in")
-        d.switch(phone[1])
-        if n == 1:
-            question(d, "Let nightjar club recognise you?", True, end)
-        d.until("the club's sign-in screen", visible("#signin"), end=end)
-        if d.js(text("#signinOrigin")) != "https://nightjar.example":
-            raise Failed("the sign-in screen does not name the club's origin")
-        d.click("#signinBtn")
-        d.switch(big)
-        said(d, 1, "Welcome back, Sam!" if n == 2 else "Welcome, Sam!", end)
-    print("e2e: club: one question, signed in twice, welcomed back")
 
     d.switch(phone[1])
     d.click("#disconnectBtn")
