@@ -358,10 +358,7 @@ def steps(d, site, q, end):
     play(d, site + "play.html" + q, end, None, "notBuilt approved in a demo wallet, which holds no funds")
     play(d, site + "play.html" + q, end, ("kitchen, 12_000_000n", '"t1Rv4exT7bqhZqi2j7xz8bUHDMxwosrjADU", 12_000_000n'), "NotShielded")
     play(d, site + "play.html" + q, end, ("kitchen, 12_000_000n", "kitchen, 60_000_000n"), 'Amount("total above limit")')
-    places(d, site, q, end)
-    shop(d, site, q, end)
     dinner(d, site, q, end)
-    trip(d, site, q, end)
 
 
 def play(d, url, end, edit, want):
@@ -389,167 +386,10 @@ def play(d, url, end, edit, want):
     raise Failed(f"timed out: playground output {want!r}")
 
 
-# The places page: (name on the big screen, view only).
-PLACES = [("The box office", False), ("Tax helper", True), ("Private explorer", True)]
-
-
-def press(d, place, label):
-    """Clicks the button `label` of place `place` once it is enabled."""
-    sel = f"#place{place} .actions button"
-    d.until(f"{label!r} enabled", f"return [...document.querySelectorAll({json.dumps(sel)})].some(b => b.textContent === arguments[0] && !b.disabled && !b.hidden);", label, end=time.monotonic() + 60)
-    d.js(f"[...document.querySelectorAll({json.dumps(sel)})].find(b => b.textContent === arguments[0]).click(); return true;", label)
-
-
-def disabled(d, place, label):
-    return d.js(f"return [...document.querySelectorAll('#place{place} .actions button')].find(b => b.textContent === arguments[0]).disabled;", label)
-
-
-def said(d, place, want, end):
-    """Waits for a line containing `want` in the place's results; returns the results."""
-    return d.until(f"{PLACES[place][0]} says {want!r}", f"const t = document.querySelector('#place{place} .out').innerText; return t.includes(arguments[0]) ? t : '';", want, end=end)
-
-
-def question(d, want, yes, end):
-    """Answers the phone's yes-or-no question, which must read `want`."""
-    d.until(f"the question {want!r}", visible("#access"), end=end)
-    got = d.js(text("#accessTitle"))
-    if got != want:
-        raise Failed(f"the phone asks {got!r}, not {want!r}")
-    d.click("#allowBtn" if yes else "#denyBtn")
-
-
-def places(d, site, q, end):
-    """One phone, three places: pairing (the tax helper and the explorer view only); their question on connect,
-    the tax helper's totals and file, the explorer's list; a ticket with its request code; a refund refused then
-    allowed; a disconnect."""
-    d.go(site + "places.html" + q)
-    big = d.handle()
-    phone = {}
-    for i, (name, view_only) in enumerate(PLACES):
-        d.switch(big)
-        link = d.until(f"{name}'s link", f"return document.querySelector('#place{i} .qr')?.href || '';", end=end)
-        phone[i] = d.new_tab()
-        d.go(link)
-        d.until(f"{name} named on the phone", f"return document.getElementById('nameTitle').textContent === {json.dumps('Connect to ' + name.lower())};", end=end)
-        d.type("#nameInput", "Sam")
-        d.click("#nameBtn")
-        d.until(f"{name}'s code on the phone", visible("#confirm"), end=end)
-        if d.js(visible("#viewOnlyNote")) != view_only:
-            raise Failed(f"{name}: the phone's view-only note is {'missing' if view_only else 'shown'}")
-        code = d.js(text("#code"))
-        d.switch(big)
-        shown = d.until(f"{name}'s code", f"return document.querySelector('#place{i} .code')?.textContent ?? '';", end=end)
-        if shown != code:
-            raise Failed(f"{name} shows {shown}, the phone {code}")
-        d.switch(phone[i])
-        d.click("#matchBtn")
-        if view_only:
-            question(d, f"Show {name.lower()} your payments since 1 January?", True, end)
-        d.until(f"{name} connected", "return document.getElementById('waitTitle').textContent.startsWith('Connected to');", end=end)
-        d.shot(f"8-places-connected-{i}")
-        print(f"e2e: {name} paired ({'view only' if view_only else 'can ask to pay'}), code {code} on both screens")
-
-    d.switch(big)
-    # The pretend account (web/demo/wallet PRETEND_HISTORY): days ago, zatoshi in, zatoshi out.
-    pretend = [(2, 25_000_000, 0), (5, 0, 4_000_000), (9, 100_000_000, 0), (14, 0, 12_000_000), (21, 0, 30_000_000), (28, 50_000_000, 0)]
-    lt = time.localtime()
-    year_start = time.mktime((lt.tm_year, 1, 1, 0, 0, 0, 0, 0, -1))
-    this_year = [e for e in pretend if time.time() - e[0] * 86_400 >= year_start]
-    zec = lambda z: f"{z // 100_000_000}.{str(z % 100_000_000).rjust(8, '0')[:2] + str(z % 100_000_000).rjust(8, '0')[2:].rstrip('0')}"
-    d.switch(big)
-    lines = said(d, 1, f"Sam's {lt.tm_year} so far: {len(this_year)} payments", end)
-    for want in (f"Received: {zec(sum(e[1] for e in this_year))} ZEC", f"Paid: {zec(sum(e[2] for e in this_year))} ZEC"):
-        if want not in lines:
-            raise Failed(f"the tax helper lacks {want!r}: {lines!r}")
-    d.js("window.__csvClicks = 0; document.addEventListener('click', e => { if (e.target.id === 'csv1') { window.__csvClicks++; e.preventDefault(); } }, true); return true;")
-    press(d, 1, "Download for your accountant")
-    href = d.until("the accountant's file", "return document.getElementById('csv1')?.href ?? '';", end=end)
-    csv = urllib.parse.unquote(href.split(",", 1)[1]).splitlines()
-    if not href.startswith("data:text/csv") or csv[0] != "date,transaction,block,received_zec,paid_zec" or len(csv) != 1 + len(this_year):
-        raise Failed(f"the accountant's file is not a header and {len(this_year)} rows: {csv[:3]}")
-    said(d, 1, "Nothing was sent anywhere", end)
-    listed = said(d, 2, "Sam's transactions (pretend)", end)
-    if listed.count(" ZEC · block ") != len(this_year):
-        raise Failed(f"the private explorer does not list {len(this_year)} transactions: {listed!r}")
-    print(f"e2e: private explorer: one question on connect, {len(this_year)} transactions listed")
-    print(f"e2e: tax helper: one question on connect, {len(this_year)} payments added up, a {len(csv)}-line file made in the page")
-
-    # The box office: no refund before a booking; a ticket with its request code; a refund refused, then allowed.
-    if not disabled(d, 0, "Get a refund"):
-        raise Failed("a refund is offered before any ticket is booked")
-    press(d, 0, "Book a ticket")
-    asked = said(d, 0, "Check your phone", end)
-    d.switch(phone[0])
-    d.until("the ticket on the phone", visible("#approve"), end=end)
-    rc = d.js(text("#requestCode"))
-    if not rc or f"code {rc}" not in asked:
-        raise Failed(f"the phone's request code {rc!r} is not the box office's: {asked!r}")
-    d.click("#approveBtn")
-    d.switch(big)
-    said(d, 0, "Ticket booked", end)
-    for yes in (False, True):
-        press(d, 0, "Get a refund")
-        d.switch(phone[0])
-        question(d, "Can the box office send you refunds?", yes, end)
-        d.switch(big)
-        said(d, 0, "Refund of 0.30 ZEC sent" if yes else "Your phone said no", end)
-    d.until("the refund used up", f"return {json.dumps(True)} === [...document.querySelectorAll('#place0 .actions button')].find(b => b.textContent === 'Get a refund').disabled;", end=end)
-    print(f"e2e: box office: ticket code {rc} on both screens, refund refused then given, no second refund")
-
-    d.switch(phone[1])
-    d.click("#disconnectBtn")
-    d.until("the phone disconnected", "return document.getElementById('waitTitle').textContent === 'Disconnected';", end=end)
-    d.switch(big)
-    said(d, 1, "Your phone disconnected", end)
-    d.csp("the places")
-    print("e2e: a disconnect reached the big screen")
-
-
-
-def shop(d, site, q, end):
-    """The ticket shop paid from the demo wallet: pay button, QR, the same code on both screens, the wallet's
-    approval of one 0.0001 ZEC payee, the shop's answer; then a decline."""
-    for approve in (True, False):
-        d.go(site + "shop.html" + q)
-        shop_tab = d.handle()
-        d.until("the shop's price", "return document.getElementById('price').textContent === '0.0001 ZEC';", end=end)
-        d.shot("10-shop-start")
-        d.click("#payBtn")
-        link = d.until("the shop's QR link", "return document.getElementById('qr').href || '';", end=end)
-        d.shot("11-shop-scan")
-        phone = d.new_tab()
-        d.go(link)
-        d.until("the phone names the shop", "return document.getElementById('nameTitle').textContent === 'Connect to ticket shop';", end=end)
-        d.type("#nameInput", "Sam")
-        d.click("#nameBtn")
-        d.until("the phone's code", visible("#confirm"), end=end)
-        code = d.js(text("#code"))
-        d.shot("12-phone-code")
-        d.switch(shop_tab)
-        shown = d.until("the shop's code", "return document.getElementById('code').textContent.replace(' ', '');", end=end)
-        if shown != code:
-            raise Failed(f"the shop shows {shown}, the phone {code}")
-        d.shot("13-shop-check")
-        d.switch(phone)
-        d.click("#matchBtn")
-        d.until("the payment on the phone", visible("#approve"), end=end)
-        payees = d.js(text("#payees"))
-        if "Concert ticket" not in payees or "0.0001 ZEC" not in payees:
-            raise Failed(f"the phone's approval screen reads {payees!r}")
-        d.shot("14-phone-approve")
-        d.click("#approveBtn" if approve else "#declineBtn")
-        d.switch(shop_tab)
-        want = "Approved" if approve else "Not paid"
-        d.until(f"the shop says {want}", f"return document.getElementById('doneTitle').textContent === {json.dumps(want)};", end=end)
-        d.shot("15-shop-done" if approve else "15-shop-declined")
-        d.csp("the shop")
-        print(f"e2e: shop: code {code} on both screens, the wallet {'approved' if approve else 'declined'}, the shop says {want}")
-
-
 def dinner(d, site, q, end):
     """The table with a real bill (?pay= four payees): four guests seated, each asked for 0.021 + 0.008 + 0.006 +
     0.005 ZEC in one request. Demo testnet payees here, so the demo wallets answer and nothing is sent."""
-    d.go(site + "shop.html" + q)
+    d.go(site + "play.html" + q)
     pay = d.js("return import('./pkg/wallet/zeconnect_demo_wallet.js').then(async m => { await m.default(); return [1, 2, 3, 4].map(m.demoAddress).join(','); });")
     d.go(site + "index.html" + q + "&pay=" + pay)
     table = d.handle()
@@ -598,63 +438,6 @@ def dinner(d, site, q, end):
     d.csp("the dinner table")
     print(f"e2e: dinner: four guests seated, each approved one request of four payees ({bill})")
 
-
-def trip(d, site, q, end):
-    """The travel assistant: the wallet is connected once in the setup card; then the hotel (approved) and the
-    taxi (declined) each reach the phone as a request with no QR anywhere in the chat."""
-    d.go(site + "trip.html" + q)
-    chat = d.handle()
-    d.until("the connect button", visible("#connectBtn"), end=end)
-    if not d.js("return document.getElementById('askBtn').disabled;"):
-        raise Failed("the assistant takes questions before a wallet is connected")
-    d.shot("30-trip-setup")
-    d.click("#connectBtn")
-    link = d.until("the wallet link", "return document.getElementById('qr').href || '';", end=end)
-    d.shot("31-trip-connect")
-    phone = d.new_tab()
-    d.go(link)
-    d.until("the phone names the assistant", "return document.getElementById('nameTitle').textContent === 'Connect to travel assistant';", end=end)
-    d.type("#nameInput", "Sam")
-    d.click("#nameBtn")
-    d.until("the phone's code", visible("#confirm"), end=end)
-    code = d.js(text("#code"))
-    d.switch(chat)
-    shown = d.until("the setup card's code", "return document.getElementById('code').textContent.replace(' ', '');", end=end)
-    if shown != code:
-        raise Failed(f"the setup card shows {shown}, the phone {code}")
-    d.switch(phone)
-    d.click("#matchBtn")
-    d.switch(chat)
-    d.until("connected", "return document.getElementById('setupTitle').textContent === 'Wallet connected ✓';", end=end)
-    d.shot("32-trip-connected")
-    for i, (item, amount, approve) in enumerate((("Guesthouse in Alfama", "0.08 ZEC", True), ("Airport taxi", "0.02 ZEC", False))):
-        d.switch(chat)
-        d.until(f"the question about {item}", "return !document.getElementById('askBtn').disabled;", end=end)
-        d.click("#askBtn")
-        d.switch(phone)
-        d.until(f"the request for {item} on the phone", visible("#approve"), end=end)
-        payees = d.js(text("#payees"))
-        if item not in payees or amount not in payees:
-            raise Failed(f"the phone's approval screen reads {payees!r}")
-        d.switch(chat)
-        if d.js("return document.querySelectorAll('#chat .qr, #chat svg').length;"):
-            raise Failed("a QR code appears in the chat")
-        if not d.js("return document.getElementById('scan').hidden;"):
-            raise Failed("the setup card still shows its QR code after connecting")
-        d.shot(f"3{3 + 2 * i}-trip-asked-{i + 1}")
-        d.switch(phone)
-        d.shot(f"3{4 + 2 * i}-phone-approve-{i + 1}")
-        d.click("#approveBtn" if approve else "#declineBtn")
-        d.switch(chat)
-        want = "demo wallet approved it" if approve else "You declined"
-        said = d.until(f"the answer about {item}", f"return document.querySelectorAll('#chat .answer')[{i}]?.textContent || '';", end=end)
-        if want not in said or "Paid" in said:
-            raise Failed(f"the assistant says {said!r}, not {want!r}")
-        print(f"e2e: trip: {item} {amount} asked with no QR, the wallet {'approved' if approve else 'declined'}: {said}")
-    d.until("the goodbye", "return document.querySelector('#chat .bot:last-child').textContent.startsWith(\"That's everything\");", end=end)
-    d.shot("37-trip-done")
-    d.csp("the travel assistant")
-    print(f"e2e: trip: connected once (code {code}), two requests reached the phone without scanning")
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:

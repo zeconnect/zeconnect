@@ -17,29 +17,8 @@ route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
   synthetic testnet Sapling address (`demoAddress`). For the access modules
   it gives each session a random Orchard-only testnet address with no key
   behind it, signs in with keys derived from a random seed kept in the
-  browser's local storage, and answers history and "can you pay" from a
-  fixed pretend account of 1.29 ZEC.
-- `places.html`, **one wallet, three places.** Three apps on one screen, each
-  paired with the same phone through its own QR code. A place asks for an
-  access module (`docs/ACCESS.md`) only when a button needs it, and the
-  phone asks one yes-or-no question. The box office books a ticket (a
-  payment with its request code) and refunds it to an address only it is
-  given. The tax helper pairs view only, cannot ask for a payment, adds up
-  the pretend account's payments since 1 January as soon as the phone
-  agrees, and makes a CSV file for an accountant in the page. The private
-  explorer, also view only, lists each of those transactions; it looks
-  nothing up, and says that a real one would do so without its server
-  learning which.
-- `trip.html`, **a travel assistant.** A scripted chat finds one room for
-  0.08 ZEC, pairs with the person's wallet, asks it to pay, and books only
-  when the wallet answers that the payment was sent. `?payTo=` and
-  `?wallet=` as for the shop.
-- `shop.html`, **a ticket shop.** One product at 0.0001 ZEC and a "Pay with
-  your Zcash wallet" button: the shop pairs (the README's Usage block), asks
-  for one payment, and shows what the wallet answered. `?payTo=` names the
-  payee and `?wallet=` the wallet's pairing link prefix (CONNECT §2.1), so a
-  real wallet can pay a real address; without them it pays a demo testnet
-  address through `wallet.html`, which sends nothing.
+  browser's local storage, and answers history from a fixed pretend
+  account of 1.29 ZEC.
 - `play.html`, **the playground.** An editor that runs the README's Usage
   block (`pkg/usage.js`) against a demo wallet in the same page.
 
