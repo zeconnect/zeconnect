@@ -1,6 +1,6 @@
     ZIP: Unassigned
     Title: zeconnect Access Modules
-    Owners: keerthi-chandan <chandan.kvkk@gmail.com>
+    Owners: Kamal Keerthi Chandan <chandan.kvkk@gmail.com>
     Status: Draft
     Category: Standards / Wallet
     Created: 2026-12-17

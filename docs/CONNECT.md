@@ -1,6 +1,6 @@
     ZIP: Unassigned
     Title: zeconnect: Private Post-Quantum Sessions between Apps and Zcash Wallets
-    Owners: keerthi-chandan <chandan.kvkk@gmail.com>
+    Owners: Kamal Keerthi Chandan <chandan.kvkk@gmail.com>
     Status: Draft
     Category: Standards / Wallet
     Created: 2026-11-25
@@ -281,7 +281,8 @@ to the registry in a release.
   (`Intent.setComponent`) and start it with `startActivity`. A MUST NOT send
   the offer in an intent without a package or component, in a broadcast,
   in a chooser, on the clipboard, or in the intent's data URI.
-- A declares the action in its manifest's `<queries>` [^android-package-visibility] (`<intent><action
+- A declares the action in its manifest's `<queries>`
+  [^android-package-visibility] (`<intent><action
   android:name="zeconnect.action.PAIR"/></intent>`), which Android 11 and
   later need before `resolveActivity` can see another app's activity. When
   the explicit intent resolves to nothing, A says that the wallet is not
@@ -803,7 +804,8 @@ message key already used in it. Of epoch e a side keeps only its receive
 chain and the keys stored for skipped ids (§5.2), until its next switch,
 so every frame the peer sealed in epoch e before moving still opens in
 whatever order it is fetched; the accepter also keeps the send chain, as
-below, until the first valid frame of epoch e+1 arrives. The offerer deletes epoch e's send chain at the
+below, until the first valid frame of epoch e+1 arrives. The offerer deletes
+epoch e's send chain at the
 switch.
 
 **Re-sent accept.** The accepter also keeps, until that first valid frame
@@ -843,7 +845,8 @@ Revoke as the next message of the previous epoch's send chain, not the
 current one: the offerer may not have the accept and cannot open a frame of
 epoch e+1, while the previous epoch opens for it whether it has switched
 (its kept receive chain) or not (its current one). A Revoke that opens
-under the previous epoch is acted on like any other. A revoked or deleted session MUST NOT be reused; pairing again
+under the previous epoch is acted on like any other. A revoked or deleted
+session MUST NOT be reused; pairing again
 requires a new offer.
 
 ## 6. Bodies
@@ -996,7 +999,8 @@ Rules for the sender, re-checked by the receiver before it shows anything:
 9. **Exact outputs.** A wallet that accepts a request MUST pay exactly its
    payments in one transaction: each address the amount the request gives
    it, paid to a shielded receiver (Orchard or Sapling) of a Unified Address
-   and never to its transparent receiver, as one output per payment, with no payment merged with another,
+   and never to its transparent receiver, as one output per payment, with no
+   payment merged with another,
    split, re-routed or changed in amount, and no output added other than
    change to the wallet's own account and the fee. A wallet that cannot
    build that transaction — a fee rule, a missing pool, too many outputs —
@@ -1267,7 +1271,8 @@ fixes the offer, the handshake and the frame format; message types inside
 a session are added under a WalletHello capability, as `multiRecipient`
 gates a request with several payments and `nu63` gates a class of payee;
 `maxPayments` adds a WalletHello field and limits requests (§6.2 rule 10).
-A sends 0x16 only to a wallet that set `swaps`. A sends 0x12 and 0x14 only to a wallet that set `queries`, so a wallet
+A sends 0x16 only to a wallet that set `swaps`. A sends 0x12 and 0x14 only to a
+wallet that set `queries`, so a wallet
 that predates them never receives a type it cannot parse; a wallet that
 did not set `queries` MUST refuse them. A receiver MUST refuse a WalletHello with
 an unknown capability bit (§6.1), so a wallet that sets `queries` pairs
@@ -1426,6 +1431,16 @@ Each design is described at the revision named in [References].
   not yet specified. zeconnect binds a session to one offer, derives every
   key from a hybrid KEM exchange that no viewing key reaches, rekeys
   (§5.3), and returns results and status (§6.3-§6.5).
+- **Zunker Post** [^zunker-post] implements Wallet-to-Wallet Messaging,
+  with mailbox servers reached over Tor on one circuit per request. Its
+  post-quantum Pairwise Conversations are an open pull request
+  [^zunker-post-pq].
+- **Zunker Cosign** [^zunker-cosign] carries the messages between the
+  cosigners of a ZIP 48 threshold wallet over Zunker Post. It signs each
+  message with a hybrid Ed25519 and ML-DSA-65 identity and encrypts it to
+  each recipient with X-Wing, under a long-term key on the recipient's
+  card; it has no forward secrecy. It connects cosigners who each hold
+  Zcash keys, not an app and a wallet.
 - **An injected browser provider** [^window-zcash], proposed as an issue,
   defines `window.zcash` for browser extensions and desktop bridge agents.
   It specifies no transport to a wallet on another device.
@@ -1602,6 +1617,12 @@ In `core/tests/vectors/`:
 [^bip-0077]: [BIP 77: Async Payjoin, bitcoin/bips at c1adae92e056](https://github.com/bitcoin/bips/blob/c1adae92e056/bip-0077.md)
 
 [^w2w]: [Draft ZIP: Wallet-to-Wallet Messaging, zcash/zips pull request #1435 at 312dace](https://github.com/zcash/zips/pull/1435)
+
+[^zunker-post]: [Zunker Post, zunkerlabs/post at d5907964732e](https://github.com/zunkerlabs/post/tree/d5907964732e)
+
+[^zunker-post-pq]: [Post-quantum Pairwise Conversations, zunkerlabs/post pull request #30](https://github.com/zunkerlabs/post/pull/30)
+
+[^zunker-cosign]: [Zunker Cosign, zunkerlabs/cosign at 165aafa3f5a4](https://github.com/zunkerlabs/cosign/tree/165aafa3f5a4)
 
 [^window-zcash]: [Standardized In-Browser Web3 Provider (window.zcash), zcash/zips issue #1483](https://github.com/zcash/zips/issues/1483)
 

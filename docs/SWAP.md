@@ -1,6 +1,6 @@
     ZIP: Unassigned
     Title: zeconnect Swap Payments
-    Owners: keerthi-chandan <chandan.kvkk@gmail.com>
+    Owners: Kamal Keerthi Chandan <chandan.kvkk@gmail.com>
     Status: Draft
     Category: Standards / Wallet
     Created: 2026-12-13
@@ -34,7 +34,8 @@ that chain and an optional label; it sends
 no Zcash address and takes no quote. The wallet chooses the provider, takes a
 quote, shows it on its own approval screen, pays the ZEC deposit in one
 transaction, and returns the transaction id, the provider, the deposit
-address and the provider's reference, with which the app follows the swap. The extension adds two message types, 0x16 and 0x17, gated on the
+address and the provider's reference, with which the app follows the swap. The
+extension adds two message types, 0x16 and 0x17, gated on the
 WalletHello capability `swaps`; a session with a wallet that does not set it
 carries no swap.
 

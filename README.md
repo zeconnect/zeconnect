@@ -17,8 +17,8 @@ never holds spending keys or a viewing key.
   sends DELETE once it has saved the frame, so a lost answer or a crash
   loses nothing. A frame never deleted is dropped after the retention
   period (default 14 days). Clients reach it only through its Oblivious
-  HTTP gateway (RFC 9458, X-Wing HPKE), by way of a relay run by another
-  party; every request and answer has one size.
+  HTTP gateway (RFC 9458, X-Wing HPKE), by way of a relay that CONNECT §3
+  requires another party to run; every request and answer has one size.
 - Payload: ZIP 321 payment requests, shielded recipients only, one or more
   payees in one transaction, each with an optional label; the wallet answers
   broadcast, declined, not built, or built and not sent (which may still
@@ -105,7 +105,8 @@ frames, still sealed by the session; freed slots are zeros. To change the
 key, remove the key file: the next start makes a new one and empties the
 store file, dropping held frames as at any loss (§3). For local development,
 `zeconnect-ohttp-relay 127.0.0.1:8788 http://127.0.0.1:8787/.well-known/ohttp-gateway`
-plays the relay; deployments use one run by another party.
+plays the relay; CONNECT §3 requires a deployment's relay to be run by
+another party than the directory's.
 
 ## Building for a Flutter app
 
