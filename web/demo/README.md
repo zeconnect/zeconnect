@@ -30,6 +30,10 @@ route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
   explorer, also view only, lists each of those transactions; it looks
   nothing up, and says that a real one would do so without its server
   learning which.
+- `trip.html`, **a travel assistant.** A scripted chat finds one room for
+  0.08 ZEC, pairs with the person's wallet, asks it to pay, and books only
+  when the wallet answers that the payment was sent. `?payTo=` and
+  `?wallet=` as for the shop.
 - `shop.html`, **a ticket shop.** One product at 0.0001 ZEC and a "Pay with
   your Zcash wallet" button: the shop pairs (the README's Usage block), asks
   for one payment, and shows what the wallet answered. `?payTo=` names the

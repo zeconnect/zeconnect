@@ -361,6 +361,7 @@ def steps(d, site, q, end):
     places(d, site, q, end)
     shop(d, site, q, end)
     dinner(d, site, q, end)
+    trip(d, site, q, end)
 
 
 def play(d, url, end, edit, want):
@@ -596,6 +597,53 @@ def dinner(d, site, q, end):
     d.shot("24-dinner-paid")
     d.csp("the dinner table")
     print(f"e2e: dinner: four guests seated, each approved one request of four payees ({bill})")
+
+
+def trip(d, site, q, end):
+    """The travel assistant: asked for a room, it offers one, pairs with the demo wallet, asks for 0.08 ZEC and
+    answers from the wallet's result; approve, then decline."""
+    for approve in (True, False):
+        d.go(site + "trip.html" + q)
+        chat = d.handle()
+        d.until("the assistant's greeting", "return document.querySelector('#chat .bot')?.textContent === 'Hi! Where are you going?';", end=end)
+        d.shot("30-trip-start")
+        d.click("#askBtn")
+        link = d.until("the wallet link", "return document.getElementById('qr')?.href || '';", end=end)
+        room = d.js("return document.getElementById('room').textContent;")
+        if "0.08 ZEC" not in room or "Guesthouse in Alfama" not in room:
+            raise Failed(f"the room reads {room!r}")
+        d.shot("31-trip-connect")
+        phone = d.new_tab()
+        d.go(link)
+        d.until("the phone names the assistant", "return document.getElementById('nameTitle').textContent === 'Connect to travel assistant';", end=end)
+        d.type("#nameInput", "Sam")
+        d.click("#nameBtn")
+        d.until("the phone's code", visible("#confirm"), end=end)
+        code = d.js(text("#code"))
+        d.shot("32-phone-code")
+        d.switch(chat)
+        shown = d.until("the chat's code", "return (document.getElementById('code')?.textContent || '').replace(' ', '');", end=end)
+        if shown != code:
+            raise Failed(f"the chat shows {shown}, the phone {code}")
+        d.shot("33-trip-check")
+        d.switch(phone)
+        d.click("#matchBtn")
+        d.until("the payment on the phone", visible("#approve"), end=end)
+        payees = d.js(text("#payees"))
+        if "Guesthouse in Alfama, Friday" not in payees or "0.08 ZEC" not in payees:
+            raise Failed(f"the phone's approval screen reads {payees!r}")
+        d.shot("34-phone-approve")
+        d.click("#approveBtn" if approve else "#declineBtn")
+        d.switch(chat)
+        if d.js("return document.getElementById('qr') ? 1 : 0;"):
+            raise Failed("the QR code is still in the chat after pairing")
+        want = "demo wallet approved it" if approve else "You declined"
+        said = d.until("the assistant's answer", "return document.getElementById('done')?.textContent || '';", end=end)
+        if want not in said or "booked for Friday" in said:
+            raise Failed(f"the assistant says {said!r}, not {want!r}")
+        d.shot("35-trip-done" if approve else "35-trip-declined")
+        d.csp("the travel assistant")
+        print(f"e2e: trip: code {code} on both screens, the wallet {'approved' if approve else 'declined'}: {said}")
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:

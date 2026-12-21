@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en" class="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Travel assistant — a zeconnect demo</title>
+<link rel="stylesheet" href="demo.css">
+<script type="importmap">{"imports":{"@zeconnect/web":"./pkg/web/zeconnect_web.js","@zeconnect/web/mailbox":"./pkg/web/mailbox.js"}}</script>
+<style>
+  main { max-width: 760px; margin: 0 auto; padding: 48px 24px; display: flex; flex-direction: column; gap: 20px; min-height: 100vh; box-sizing: border-box; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .chat { display: flex; flex-direction: column; gap: 14px; flex: 1; }
+  .msg { max-width: 80%; padding: 14px 18px; border-radius: 20px; line-height: 1.5; }
+  .me { align-self: flex-end; background: #2E3232; color: #F7F7F7; border-bottom-right-radius: 6px; }
+  .bot { align-self: flex-start; background: #FFFFFF; color: #2E3232; border-bottom-left-radius: 6px; }
+  .room { display: flex; justify-content: space-between; gap: 16px; border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+  .qr { display: block; width: 200px; height: 200px; background: #fff; border-radius: 16px; padding: 8px; border: 1px solid var(--line); margin-top: 10px; }
+  .qr svg { width: 100%; height: 100%; }
+  .code { font: 400 28px var(--mono); letter-spacing: 6px; color: #141818; margin-top: 6px; }
+  .txid { font: 12px var(--mono); overflow-wrap: anywhere; color: var(--muted); margin-top: 6px; }
+  .ask { display: flex; gap: 10px; }
+  .ask input { background: #FFFFFF; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><h1>Travel assistant</h1><span class="pill" id="net"></span></div>
+  <div class="chat" id="chat"></div>
+  <form class="ask" id="ask">
+    <input id="askInput" value="Book me a hotel in Lisbon for Friday" aria-label="Ask the assistant">
+    <button class="primary" id="askBtn">Send</button>
+  </form>
+  <div class="muted" style="font-size:13px">A scripted assistant: it always finds the same room. The payment is real only with a real wallet.</div>
+</main>
+<script type="module" src="trip.js"></script>
+</body>
+</html>
