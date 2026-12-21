@@ -387,7 +387,7 @@ def play(d, url, end, edit, want):
 
 
 # The places page: (name on the big screen, view only).
-PLACES = [("The box office", False), ("Tax helper", True)]
+PLACES = [("The box office", False), ("Tax helper", True), ("Private explorer", True)]
 
 
 def press(d, place, label):
@@ -416,8 +416,9 @@ def question(d, want, yes, end):
 
 
 def places(d, site, q, end):
-    """One phone, two places: pairing (the tax helper view only); the tax helper's question on connect, its
-    totals and file; a ticket with its request code; a refund refused then allowed; a disconnect."""
+    """One phone, three places: pairing (the tax helper and the explorer view only); their question on connect,
+    the tax helper's totals and file, the explorer's list; a ticket with its request code; a refund refused then
+    allowed; a disconnect."""
     d.go(site + "places.html" + q)
     big = d.handle()
     phone = {}
@@ -439,8 +440,8 @@ def places(d, site, q, end):
             raise Failed(f"{name} shows {shown}, the phone {code}")
         d.switch(phone[i])
         d.click("#matchBtn")
-        if i == 1:
-            question(d, "Show tax helper your payments since 1 January?", True, end)
+        if view_only:
+            question(d, f"Show {name.lower()} your payments since 1 January?", True, end)
         d.until(f"{name} connected", "return document.getElementById('waitTitle').textContent.startsWith('Connected to');", end=end)
         d.shot(f"8-places-connected-{i}")
         print(f"e2e: {name} paired ({'view only' if view_only else 'can ask to pay'}), code {code} on both screens")
@@ -464,6 +465,10 @@ def places(d, site, q, end):
     if not href.startswith("data:text/csv") or csv[0] != "date,transaction,block,received_zec,paid_zec" or len(csv) != 1 + len(this_year):
         raise Failed(f"the accountant's file is not a header and {len(this_year)} rows: {csv[:3]}")
     said(d, 1, "Nothing was sent anywhere", end)
+    listed = said(d, 2, "Sam's transactions (pretend)", end)
+    if listed.count(" ZEC · block ") != len(this_year):
+        raise Failed(f"the private explorer does not list {len(this_year)} transactions: {listed!r}")
+    print(f"e2e: private explorer: one question on connect, {len(this_year)} transactions listed")
     print(f"e2e: tax helper: one question on connect, {len(this_year)} payments added up, a {len(csv)}-line file made in the page")
 
     # The box office: no refund before a booking; a ticket with its request code; a refund refused, then allowed.

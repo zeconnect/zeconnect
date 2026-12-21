@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>One wallet, two places — a zeconnect demo</title>
+<title>One wallet, three places — a zeconnect demo</title>
 <link rel="stylesheet" href="demo.css">
 <style>
   main { padding: 40px 48px; display: flex; flex-direction: column; gap: 24px; min-height: 100vh; }
   .top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
-  .places { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .places { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
   .place { background: var(--ground); border-radius: 32px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
   .place .kind { font-size: 13px; letter-spacing: 1px; color: var(--muted); text-transform: uppercase; }
   .qr { width: 180px; height: 180px; background: #fff; border-radius: 20px; padding: 8px; align-self: center; }
@@ -27,7 +27,7 @@
 <main>
   <div class="top">
     <div>
-      <h1>One wallet, two places</h1>
+      <h1>One wallet, three places</h1>
       <div class="soft">Scan each place with the same phone. Your phone asks before sharing anything.</div>
     </div>
     <span class="pill">Demo wallet · no real money · nothing goes on chain</span>

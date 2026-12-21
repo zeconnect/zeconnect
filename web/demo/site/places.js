@@ -2,9 +2,10 @@
 // demo wallet through its own QR code. A place asks for an access module
 // (docs/ACCESS.md) only when a button needs it, and the phone answers yes or
 // no. The box office books tickets (a payment) and refunds them to the
-// address it is given; the tax helper pairs view only (ACCESS §3), adds up
-// this year's payments as soon as the phone agrees, and makes a file for an
-// accountant in the page itself.
+// address it is given. The tax helper and the private explorer pair view
+// only (ACCESS §3) and ask for the payments since 1 January as soon as you
+// connect: the tax helper adds them up and makes a file for an accountant in
+// the page; the explorer lists each transaction.
 import initApp, { AppPairing, Payee } from "./pkg/web/zeconnect_web.js";
 import { Mailbox } from "./pkg/web/mailbox.js";
 import initWallet, { demoAddress, qrSvg } from "./pkg/wallet/zeconnect_demo_wallet.js";
@@ -29,7 +30,16 @@ const PLACES = [
     kind: "Adds up your year · can't ask you to pay",
     maxZat: 0n,
     onConnect: (p) => need(p, FULL_HISTORY, history),
+    onHistory: yearTotals,
     actions: [["Download for your accountant", (p) => !!p.csv, download]],
+  },
+  {
+    name: "Private explorer",
+    kind: "Shows your own transactions · can't ask you to pay",
+    maxZat: 0n,
+    onConnect: (p) => need(p, FULL_HISTORY, history),
+    onHistory: listTransactions,
+    actions: [["Show my transactions", () => true, (p) => need(p, FULL_HISTORY, history)]],
   },
 ];
 
@@ -161,20 +171,9 @@ function handle(p, ev) {
       say(p, `Refund of ${zec(TICKET_ZAT)} ZEC sent to a private address only this box office knows. (Demo: nothing is sent.)`);
       break;
     case "history":
-      if (!ev.read) { say(p, "Your phone could not read its payments."); break; }
-    {
-      const year = new Date(Number(ev.since) * 1000).getFullYear();
-      const received = ev.entries.reduce((t, e) => t + e.inZat, 0n);
-      const paid = ev.entries.reduce((t, e) => t + e.outZat, 0n);
-      p.el.out.replaceChildren();
-      say(p, `Paid: ${zec(paid)} ZEC`);
-      say(p, `Received: ${zec(received)} ZEC`);
-      say(p, `${p.who}'s ${year} so far: ${ev.entries.length} payments (pretend)`);
-      p.year = year;
-      p.csv = ["date,transaction,block,received_zec,paid_zec",
-        ...[...ev.entries].reverse().map((e) => [new Date(Number(e.time) * 1000).toISOString().slice(0, 10), hexId(e.txid), e.height, zec(e.inZat), zec(e.outZat)].join(","))].join("\n");
+      if (!ev.read) say(p, "Your phone could not read its payments.");
+      else p.onHistory(p, ev);
       break;
-    }
     case "paymentResult":
       p.booked = ev.status === "notBuilt";
       say(p, p.booked ? "Ticket booked! (Demo: nothing was paid.)" : "You said no. No ticket.");
@@ -186,6 +185,30 @@ function handle(p, ev) {
       break;
   }
   render(p);
+}
+
+/** The tax helper: what came in and went out since 1 January, and a file of it. */
+function yearTotals(p, ev) {
+  const year = new Date(Number(ev.since) * 1000).getFullYear();
+  const received = ev.entries.reduce((t, e) => t + e.inZat, 0n);
+  const paid = ev.entries.reduce((t, e) => t + e.outZat, 0n);
+  p.el.out.replaceChildren();
+  say(p, `Paid: ${zec(paid)} ZEC`);
+  say(p, `Received: ${zec(received)} ZEC`);
+  say(p, `${p.who}'s ${year} so far: ${ev.entries.length} payments (pretend)`);
+  p.year = year;
+  p.csv = ["date,transaction,block,received_zec,paid_zec",
+    ...[...ev.entries].reverse().map((e) => [new Date(Number(e.time) * 1000).toISOString().slice(0, 10), hexId(e.txid), e.height, zec(e.inZat), zec(e.outZat)].join(","))].join("\n");
+}
+
+/** The private explorer: each transaction the phone shared, newest first, with what the chain says of it. */
+function listTransactions(p, ev) {
+  p.el.out.replaceChildren();
+  for (const e of [...ev.entries].reverse()) {
+    const when = new Date(Number(e.time) * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    say(p, `${when} · ${e.inZat ? `received ${zec(e.inZat)}` : `paid ${zec(e.outZat)}`} ZEC · block ${e.height} · ${hexId(e.txid).slice(0, 8)}…`);
+  }
+  say(p, `${p.who}'s transactions (pretend). A real private explorer looks each one up without its server learning which.`);
 }
 
 /** Runs `then` now if the phone already shares `bit`, else asks the phone first. */

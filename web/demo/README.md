@@ -19,14 +19,17 @@ route (`mailbox.splitz.fyi`, relayed through `relay.splitz.fyi`):
   behind it, signs in with keys derived from a random seed kept in the
   browser's local storage, and answers history and "can you pay" from a
   fixed pretend account of 1.29 ZEC.
-- `places.html`, **one wallet, two places.** Two apps on one screen, each
+- `places.html`, **one wallet, three places.** Three apps on one screen, each
   paired with the same phone through its own QR code. A place asks for an
   access module (`docs/ACCESS.md`) only when a button needs it, and the
   phone asks one yes-or-no question. The box office books a ticket (a
   payment with its request code) and refunds it to an address only it is
   given. The tax helper pairs view only, cannot ask for a payment, adds up
   the pretend account's payments since 1 January as soon as the phone
-  agrees, and makes a CSV file for an accountant in the page.
+  agrees, and makes a CSV file for an accountant in the page. The private
+  explorer, also view only, lists each of those transactions; it looks
+  nothing up, and says that a real one would do so without its server
+  learning which.
 - `play.html`, **the playground.** An editor that runs the README's Usage
   block (`pkg/usage.js`) against a demo wallet in the same page.
 
