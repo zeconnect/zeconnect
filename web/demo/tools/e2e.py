@@ -312,7 +312,7 @@ def steps(d, site, q, end):
         d.csp(f"{name}'s wallet")
         d.shot(f"4-wallet-approve-{name}")
         payees = d.js(text("#payees"))
-        for want in ("Kitchen", "0.12 ZEC", "Waiter tip", "0.02 ZEC", "Street band", "0.01 ZEC", "Total", "0.15 ZEC"):
+        for want in ("Pizza", "0.021 ZEC", "Drinks", "0.008 ZEC", "Coffee", "0.006 ZEC", "Tip", "0.005 ZEC", "Total", "0.04 ZEC"):
             if want not in payees:
                 raise Failed(f"{name}'s approval screen lacks {want!r}: {payees!r}")
         d.click("#approveBtn" if approve else "#declineBtn")
@@ -320,7 +320,7 @@ def steps(d, site, q, end):
         note = d.js("return document.getElementById('waitNote').textContent;")
         if ("Nothing was really paid" if approve else "Nothing was paid.") not in note:
             raise Failed(f"{name}'s answer screen does not say nothing was paid: {note!r}")
-        print(f"e2e: {name} {'approved' if approve else 'declined'} the three payees")
+        print(f"e2e: {name} {'approved' if approve else 'declined'} the four payees")
 
     d.switch(tabs["again"])
     d.until("the reused link's message", "return document.getElementById('waitTitle').textContent === 'This seat is taken or its code expired';", end=end)
@@ -360,6 +360,7 @@ def steps(d, site, q, end):
     play(d, site + "play.html" + q, end, ("kitchen, 12_000_000n", "kitchen, 60_000_000n"), 'Amount("total above limit")')
     places(d, site, q, end)
     shop(d, site, q, end)
+    dinner(d, site, q, end)
 
 
 def play(d, url, end, edit, want):
@@ -542,6 +543,59 @@ def shop(d, site, q, end):
         d.shot("15-shop-done" if approve else "15-shop-declined")
         d.csp("the shop")
         print(f"e2e: shop: code {code} on both screens, the wallet {'approved' if approve else 'declined'}, the shop says {want}")
+
+
+def dinner(d, site, q, end):
+    """The table with a real bill (?pay= four payees): four guests seated, each asked for 0.021 + 0.008 + 0.006 +
+    0.005 ZEC in one request. Demo testnet payees here, so the demo wallets answer and nothing is sent."""
+    d.go(site + "shop.html" + q)
+    pay = d.js("return import('./pkg/wallet/zeconnect_demo_wallet.js').then(async m => { await m.default(); return [1, 2, 3, 4].map(m.demoAddress).join(','); });")
+    d.go(site + "index.html" + q + "&pay=" + pay)
+    table = d.handle()
+    bill = d.until("the real bill line", "const t = document.getElementById('billTitle').textContent; return t.includes('0.04') ? t : '';", end=end)
+    if d.js(text("#modePill")) != "Real Zcash · your own wallet pays":
+        raise Failed(f"the pill reads {d.js(text('#modePill'))!r}")
+    previous = ""
+    phones = {}
+    for i, name in enumerate(("Tony", "Josh", "Nik", "Kamal")):
+        d.switch(table)
+        link = d.until(f"a seat link for {name}", f"const h = document.getElementById('qr').href || ''; return h && h !== {json.dumps(previous)} ? h : '';", end=end)
+        previous = link
+        d.shot(f"20-dinner-offer-{i + 1}")
+        phones[name] = d.new_tab()
+        d.go(link)
+        d.until(f"{name}'s name field", visible("#nameInput"), end=end)
+        d.type("#nameInput", name)
+        d.click("#nameBtn")
+        d.until(f"{name}'s code", visible("#confirm"), end=end)
+        if i == 0:
+            d.shot("21-dinner-phone-code")
+        code = d.js(text("#code"))
+        d.click("#matchBtn")
+        d.until(f"{name} seated", "return document.getElementById('waitTitle').textContent.startsWith('Connected to');", end=end)
+        d.switch(table)
+        d.until(f"{name}'s seat with {code}", f"return [...document.querySelectorAll('.seat:not(.empty)')].some(s => s.textContent.includes({json.dumps(name)}) && s.textContent.includes({json.dumps(code)}));", end=end)
+    d.until("the bill button", "return !document.getElementById('billBtn').disabled;", end=end)
+    d.shot("22-dinner-seated")
+    d.click("#billBtn")
+    for i, name in enumerate(phones):
+        d.switch(phones[name])
+        d.until(f"{name}'s approval screen", visible("#approve"), end=end)
+        payees = d.js(text("#payees"))
+        for want in ("Pizza", "0.021 ZEC", "Drinks", "0.008 ZEC", "Coffee", "0.006 ZEC", "Tip", "0.005 ZEC", "Total", "0.04 ZEC"):
+            if want not in payees:
+                raise Failed(f"{name}'s approval screen lacks {want!r}: {payees!r}")
+        if i == 0:
+            d.shot("23-dinner-phone-approve")
+        d.click("#approveBtn")
+    d.switch(table)
+    d.until("every seat answered", "const t = [...document.querySelectorAll('.seat:not(.empty)')].map(s => s.textContent); return t.length === 4 && t.every(x => x.includes('Approved'));", end=end)
+    d.until("the table's closing line", "return document.getElementById('centreTitle').textContent.includes('paid') ? 1 : 0;", end=end)
+    if not d.js("return document.getElementById('game').hidden;"):
+        raise Failed("the game covers a real dinner's seats")
+    d.shot("24-dinner-paid")
+    d.csp("the dinner table")
+    print(f"e2e: dinner: four guests seated, each approved one request of four payees ({bill})")
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:

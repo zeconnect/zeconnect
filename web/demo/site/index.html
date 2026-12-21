@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Split the bill — a zeconnect demo</title>
+<title>Split a dinner — a zeconnect demo</title>
 <link rel="stylesheet" href="demo.css">
 <style>
   main { display: flex; min-height: 100vh; }
@@ -40,8 +40,8 @@
 <main>
   <section class="stage">
     <div class="top">
-      <h1>Split the bill</h1>
-      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><a href="places.html" id="placesLink" class="soft" style="font-size:15px">Tickets and taxes →</a><span class="pill">Demo wallets · no real money · nothing goes on chain</span></div>
+      <h1>Split a dinner</h1>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><a href="places.html" id="placesLink" class="soft" style="font-size:15px">Tickets and taxes →</a><span class="pill" id="modePill">Demo wallets · no real money · nothing goes on chain</span></div>
     </div>
     <ol class="steps" id="steps">
       <li id="step1"><b>1</b>Scan the code with your phone</li>
@@ -59,8 +59,8 @@
     </div>
     <div class="card bill">
       <div>
-        <div style="font-weight:500;color:var(--bright)">The bill · 0.15 ZEC each</div>
-        <div class="soft" style="font-size:15px">Kitchen 0.12 · Waiter tip 0.02 · Street band 0.01, paid in one transaction</div>
+        <div style="font-weight:500;color:var(--bright)" id="billTitle">The bill · 0.04 ZEC each</div>
+        <div class="soft" style="font-size:15px" id="billNote">Pizza 0.021 · Drinks 0.008 · Coffee 0.006 · Tip 0.005, paid in one transaction</div>
       </div>
       <button class="primary" id="billBtn" disabled>Send the bill to every phone</button>
     </div>

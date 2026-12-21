@@ -1,19 +1,25 @@
 // The table: the app side. It pairs one demo wallet per seat, asks each
-// seated guest for one payment to three payees, and shows every message
+// seated guest for one payment to four payees, and shows every message
 // the mailbox stores for it.
+//
+// A real dinner: `?pay=<pizza>,<drinks>,<coffee>,<tip>` names four shielded payees
+// and `?wallet=` the guests' wallet pairing link prefix (CONNECT §2.1), and the
+// guests' own wallets pay; without them demo wallets answer and nothing is sent.
 import initApp, { AppPairing, Payee } from "./pkg/web/zeconnect_web.js";
 import { Mailbox } from "./pkg/web/mailbox.js";
 import initWallet, { demoAddress, qrSvg } from "./pkg/wallet/zeconnect_demo_wallet.js";
-import { route, routeQuery, seconds, now, sleep, retry, waitFor, hex, shortId, same } from "./common.js";
+import { route, routeQuery, seconds, now, sleep, retry, waitFor, hex, shortId, same, zec } from "./common.js";
 
+const q = new URLSearchParams(location.search);
+const PAY = q.get("pay")?.split(",") ?? null; // four shielded payees: a real dinner
+const REAL = PAY?.length === 4;
 const SEATS = 4;
-const MAX_ZAT = 50_000_000n; // 0.5 ZEC: the most one request may ask for
+const MAX_ZAT = 5_000_000n; // 0.05 ZEC: the most one request may ask for
 const OFFER_SECS = seconds("offerSecs", 300n); // how long one seat's QR code stays valid
-const BILL = [
-  ["Kitchen", 1, 12_000_000n],
-  ["Waiter tip", 2, 2_000_000n],
-  ["Street band", 3, 1_000_000n],
-];
+// One guest's share, about $26 at $654 a ZEC: pizza $14, drinks $5, coffee $4, tip $3.
+const BILL = [["Pizza", 2_100_000n], ["Drinks", 800_000n], ["Coffee", 600_000n], ["Tip", 500_000n]]
+  .map(([label, zat], i) => [label, REAL ? PAY[i] : i + 1, zat]);
+const SHARE_ZAT = BILL.reduce((sum, [, , zat]) => sum + zat, 0n);
 
 const $ = (id) => document.getElementById(id);
 const seats = Array.from({ length: SEATS }, (_, i) => ({ n: i + 1, session: null }));
@@ -22,6 +28,11 @@ const settle = []; // ids stored while settling, in order
 
 await initApp();
 await initWallet();
+$("modePill").textContent = REAL ? "Real Zcash · your own wallet pays" : "Demo wallets · no real money · nothing goes on chain";
+$("step4").hidden = REAL;
+$("billTitle").textContent = `The bill · ${zec(SHARE_ZAT)} ZEC each`;
+$("billNote").textContent = `${BILL.map(([label, , zat]) => `${label} ${zec(zat)}`).join(" · ")}, paid in one transaction`;
+$("centreNote").textContent = REAL ? "Opens your Zcash wallet" : "Opens a demo wallet in your phone's browser";
 const mailbox = watch(new Mailbox(route()));
 render();
 step(1);
@@ -88,7 +99,7 @@ async function openSeats() {
 
 function showOffer(offerText) {
   const dir = location.pathname.replace(/[^/]*$/, "");
-  const link = `${location.origin}${dir}wallet.html${routeQuery()}#${offerText}`;
+  const link = q.get("wallet") ? `${q.get("wallet")}#${offerText}` : `${location.origin}${dir}wallet.html${routeQuery()}#${offerText}`;
   $("qr").innerHTML = qrSvg(link, "#1C1C1C", "#FFFFFF");
   $("qr").href = link;
 }
@@ -125,16 +136,22 @@ function render() {
 async function bringBill() {
   const seated = seats.filter((s) => s.session);
   for (const s of seated) {
-    const payees = BILL.map(([label, tag, zat]) => new Payee(demoAddress(tag), zat, label));
+    const payees = BILL.map(([label, to, zat]) => new Payee(REAL ? to : demoAddress(to), zat, label));
     const sent = s.session.requestPayment(payees);
     s.requestId = sent.id;
     s.state = "Bill sent · waiting for their phone";
-    tag(sent.outgoing.id, `${s.name} → pay request`, "Kitchen, tip, band · 0.15 ZEC");
+    tag(sent.outgoing.id, `${s.name} → pay request`, `Pizza, drinks, coffee, tip · ${zec(SHARE_ZAT)} ZEC`);
     await retry(() => mailbox.put(sent.outgoing.id, sent.outgoing.frame));
   }
   step(3);
   render();
   await Promise.all(seated.map(awaitResult));
+  if (REAL) {
+    const paid = seated.filter((s) => s.state.startsWith("Paid")).length;
+    $("centreTitle").textContent = paid === seated.length ? "Everyone paid" : `${paid} of ${seated.length} paid`;
+    $("centreNote").textContent = "Each guest paid pizza, drinks, coffee and tip in one shielded transaction";
+    return;
+  }
   step(4);
   startGame(seated);
 }
@@ -152,9 +169,11 @@ async function awaitResult(s) {
       await retry(() => mailbox.delete(id));
       if (ev.reply) await retry(() => mailbox.put(ev.reply.id, ev.reply.frame));
       if (ev.kind === "paymentResult" && same(ev.requestId, s.requestId)) {
-        const approved = ev.status === "notBuilt";
-        s.state = approved ? "Approved · demo wallet, nothing sent" : ev.status === "declined" ? "Declined" : `Answered ${ev.status}`;
-        tag(id, `${s.name} ← result`, approved ? "approved" : ev.status);
+        const approved = ev.status === "notBuilt" || ev.status === "broadcast";
+        s.state = ev.status === "broadcast" ? `Paid ✓ · transaction ${hex(ev.txid).slice(0, 12)}…`
+          : ev.status === "notBuilt" ? "Approved · demo wallet, nothing sent"
+          : ev.status === "declined" ? "Declined" : `Answered ${ev.status}`;
+        tag(id, `${s.name} ← result`, approved ? (ev.status === "broadcast" ? "paid" : "approved") : ev.status);
         render();
         return;
       }
@@ -195,7 +214,7 @@ function reveal(ids, guess, targetId, name) {
   $("gameTitle").textContent = right
     ? `You found it: ${shortId(guess)}. A lucky guess — 1 in ${ids.length}.`
     : `You guessed ${shortId(guess)}. That was ${tags.get(hex(guess)).what.replace(/ [→←].*/, "")}’s ${tags.get(hex(guess)).what.includes("←") ? "answer" : "request"}.`;
-  $("gameNote").textContent = `${name}’s payment was ${shortId(targetId)}: one message carrying all three payees. A server can only guess: every message is the same size and opens only with keys the two ends agreed through X25519 + ML-KEM-768.`;
+  $("gameNote").textContent = `${name}’s payment was ${shortId(targetId)}: one message carrying all four payees. A server can only guess: every message is the same size and opens only with keys the two ends agreed through X25519 + ML-KEM-768.`;
   $("gameFoot").textContent = `Server saw: ${ids.length} random ids, ${ids.length} × 4096 bytes. Server never saw: names, amounts, addresses, who paid whom.`;
   $("grid").replaceChildren(...ids.map((id) => {
     const t = tags.get(hex(id));
