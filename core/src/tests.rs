@@ -2933,6 +2933,27 @@ fn access_needs_the_wallet_capability_on_both_sides() {
 }
 
 #[test]
+fn an_access_request_id_is_neither_zero_nor_open() {
+    let (mut a, mut w) = access_pair(119);
+    let send = |a: &mut Session, w: &mut Session, id: [u8; 16]| {
+        let f = a.seal(T_ACCESS_REQUEST, &AccessRequest { request_id: id, modules: Modules::ADDRESS }.encode()).unwrap();
+        w.receive(&f.id, &f.frame, &mut rng())
+    };
+    let refused = Some(Error::Malformed("access request id"));
+    // all zero, with nothing open
+    assert_eq!(send(&mut a, &mut w, [0; 16]).err(), refused);
+    // the id of an open request
+    assert!(matches!(send(&mut a, &mut w, [1; 16]), Ok(Event::AccessRequest(_))));
+    assert_eq!(send(&mut a, &mut w, [1; 16]).err(), refused);
+    // all zero beside an open request; a fresh id still opens
+    assert_eq!(send(&mut a, &mut w, [0; 16]).err(), refused);
+    assert!(matches!(send(&mut a, &mut w, [2; 16]), Ok(Event::AccessRequest(_))));
+    // once answered, the id is no longer open
+    w.grant_access(Some([1; 16]), OFFERED, Modules::ADDRESS, 0).unwrap();
+    assert!(matches!(send(&mut a, &mut w, [1; 16]), Ok(Event::AccessRequest(_))));
+}
+
+#[test]
 fn grants_hold_only_what_was_asked_or_held() {
     let (mut a, mut w) = access_pair(112);
     let unknown = Modules::from_bits(1 << 31);
