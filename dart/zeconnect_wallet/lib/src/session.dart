@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 
 import 'connector.dart';
 import 'ffi/zeconnect_ffi.dart' show Network, WalletHello, HandoffReturn;
@@ -156,15 +157,20 @@ class ZeconnectSession extends ChangeNotifier {
   /// [hello] is read at each open; it returns null when the wallet's
   /// network cannot pair. [ledger] answers status queries and is required
   /// when the hello sets `queries`. [libraryLoaded] defaults to whether this
-  /// package's native library is loaded.
+  /// package's native library is loaded. [httpClient] makes the HTTP client
+  /// of each connection to the mailbox, so its requests take the wallet's own
+  /// network route (Tor, when the wallet uses it); the connection closes
+  /// what it returns. Without it each connection uses a direct `http.Client`.
   ZeconnectSession({
     required this.hello,
     required SecretStrings secrets,
     this.ledger,
     this.keys = const SessionKeys(),
     bool Function()? libraryLoaded,
+    http.Client Function()? httpClient,
   })  : _secrets = secrets,
         _libraryLoaded = libraryLoaded ?? (() => zeconnectLoaded),
+        _httpClient = httpClient,
         records = RecordStore(secrets, keys.records);
 
   final WalletHello? Function() hello;
@@ -172,6 +178,7 @@ class ZeconnectSession extends ChangeNotifier {
   final SessionKeys keys;
   final SecretStrings _secrets;
   final bool Function() _libraryLoaded;
+  final http.Client Function()? _httpClient;
   final RecordStore records;
 
   WalletConnector? _connector;
@@ -294,6 +301,7 @@ class ZeconnectSession extends ChangeNotifier {
     }
     final c = WalletConnector(
       wallet: h,
+      httpClient: _httpClient?.call(),
       store: _SecretBlobStore(_secrets, keys.connector),
       requestStatus: h.queries ? _requestStatus : null,
       txStatus: h.queries ? _txStatus : null,

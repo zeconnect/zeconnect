@@ -609,9 +609,12 @@ URL, an Oblivious HTTP relay, and the hash of the directory gateway's key
 configuration (CONNECT §2, §3.1). The wallet fetches the key configuration
 once from `{relay}/.well-known/ohttp-gateway`, uses it only when its hash
 is the offer's, and POSTs every mailbox operation, sealed, to the Oblivious
-HTTP relay. Give the connector an `httpClient` that sends over the
-wallet's own anonymising route if it has one: the key fetch goes to the
-directory from the wallet's address. In development, an app pointing at
+HTTP relay. Send these over the wallet's own anonymising route (Tor) if it
+has one: pass `ZeconnectSession(httpClient: ...)` a function that makes an
+`http.Client` on that route (or `WalletConnector(httpClient: ...)` one
+client), which each connection closes when it ends. The key fetch goes
+to the directory from the wallet's address, and the relay sees every
+request's address and time. In development, an app pointing at
 `http://127.0.0.1:…` works only for a wallet on the same machine or
 simulator; a wallet on a phone or another emulator needs addresses it can
 reach (a LAN address, or `adb reverse tcp:<port> tcp:<port>` for both the

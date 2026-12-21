@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:zeconnect_wallet/src/ffi/zeconnect_ffi.dart';
 import 'package:zeconnect_wallet/testing.dart' show TestApp, TestMailbox;
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
@@ -121,6 +122,48 @@ void main() {
     final ev = await app.nextEvent(tries: 200);
     return (ev! as EventPaymentResult).result;
   }
+
+  test('the mailbox traffic takes the route of the client the wallet makes, one client per connection', () async {
+    final made = <_RouteClient>[];
+    ZeconnectSession routed(Secrets s, {bool refuse = false}) => ZeconnectSession(
+          hello: hello,
+          secrets: s,
+          ledger: Ledger(),
+          httpClient: () {
+            final c = _RouteClient(refuse: refuse);
+            made.add(c);
+            return c;
+          },
+        );
+
+    // the wallet's client carries the whole pairing
+    final s = Secrets();
+    final z = routed(s);
+    await paired(z);
+    expect(made, hasLength(1));
+    expect(made.single.sent, greaterThan(0));
+    expect(made.single.closed, isFalse);
+
+    // closing the connection closes its client; reopening makes a fresh one
+    z.close();
+    expect(made.single.closed, isTrue);
+    await z.ensureOpen();
+    expect(z.connector!.phase, WalletPhase.paired);
+    expect(made, hasLength(2));
+    await z.connector!.poll();
+    expect(made.last.sent, greaterThan(0), reason: 'the reopened connection reads through its own client');
+    z.dispose();
+
+    // a route that carries nothing: the pairing never reaches the mailbox
+    made.clear();
+    final cut = routed(Secrets(), refuse: true);
+    final app = TestApp(server.route, wallClock);
+    expect(await cut.pair(await app.offer()), isA<Deferred<String>>(), reason: 'unreachable, kept for the next poll');
+    expect(made.single.sent, greaterThan(0), reason: 'the request went to the refusing route, not around it');
+    expect(await app.acceptMsg1(), isFalse);
+    cut.dispose();
+    app.close();
+  });
 
   test('a network the hello refuses opens nothing; the library being absent says so', () async {
     final z = session(Secrets(), network: 'regtest');
@@ -812,4 +855,27 @@ void main() {
     z.dispose();
     app.close();
   });
+}
+
+/// A client on the real network that counts what it sends, or refuses
+/// every request as a route that is down would.
+class _RouteClient extends http.BaseClient {
+  _RouteClient({this.refuse = false});
+  final bool refuse;
+  final http.Client _inner = http.Client();
+  int sent = 0;
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    sent++;
+    if (refuse) throw http.ClientException('route down', request.url);
+    return _inner.send(request);
+  }
+
+  @override
+  void close() {
+    closed = true;
+    _inner.close();
+  }
 }
