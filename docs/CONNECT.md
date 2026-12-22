@@ -1364,6 +1364,13 @@ The limits of what §1–§7 protect:
   Tor SHOULD send all its Oblivious HTTP requests, the key configuration
   fetch included, over it; the relay then sees the network's exit, not
   the client.
+  Without one, the timing link stands while the relay has few users, and
+  no polling schedule removes it: a client that polls only while it is
+  open shows when it was opened, and a wallet is opened to answer a
+  request. Polling at a constant rate would hide only the moments within
+  that time. The two addresses are those of an app and the wallet paired
+  with it; no payee address, amount or txid is among what the relay or the
+  directory sees.
   The gateway's key configuration has no forward secrecy (RFC 9458
   §6.6 [^rfc9458]): a gateway key that leaks lets its holder, with the relay's
   records, link addresses to mailbox ids. Frames stay sealed by the
