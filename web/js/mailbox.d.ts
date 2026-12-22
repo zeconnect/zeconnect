@@ -6,8 +6,6 @@ export const FRAME_LEN: 4096;
 export const ENC_RESPONSE_LEN: 4208;
 /** Largest gateway key configuration read. */
 export const MAX_KEYS_LEN: 8192;
-/** The gateway's well-known path on the directory (§3.1). */
-export const GATEWAY_PATH: "/.well-known/ohttp-gateway";
 
 export class MailboxError extends Error {
   constructor(status: number, what: string, retry?: boolean);

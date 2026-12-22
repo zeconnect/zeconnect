@@ -606,23 +606,24 @@ Sapling or transparent receiver (CONNECT §6.2 rules 1, 7, 9). A `label` is
 the app's name for the payee and is not verified: show it beside the
 address, never instead of it.
 
-Each pairing names the app's mailbox route in the offer: the directory
-URL, an Oblivious HTTP relay, and the hash of the directory gateway's key
+Each pairing names the app's mailbox route in the offer: the directory URL,
+an Oblivious HTTP relay, and the hash of the directory gateway's key
 configuration (CONNECT §2, §3.1). The wallet fetches the key configuration
-once from `{relay}/.well-known/ohttp-gateway`, uses it only when its hash
-is the offer's, and POSTs every mailbox operation, sealed, to the Oblivious
-HTTP relay. Send these over the wallet's own anonymising route (Tor) if it
-has one: pass `ZeconnectSession(httpClient: ...)` a function that makes an
-`http.Client` on that route (or `WalletConnector(httpClient: ...)` one
-client), which each connection closes when it ends. The key fetch goes
-to the directory from the wallet's address, and the relay sees every
-request's address and time. The relay in the offer is the app's, so by
-default one relay sees both the app and the wallet; pass
-`ZeconnectSession(ohttpRelay: 'https://...')` a relay you chose to keep them
-apart. It must forward to any directory that opts in, at
-`{ohttpRelay}/{directory}`, and be run by neither the directory's operator nor
-the app's relay operator. The offer's relay is then never used, also when
-yours fails. In development, an app pointing at
+once through the relay, with GET on the URL it POSTs to, uses it only when
+its hash is the offer's, and POSTs every mailbox operation, sealed, to the
+same URL. It never contacts the directory itself. Send these over the
+wallet's own anonymising route (Tor) if it has one: pass
+`ZeconnectSession(httpClient: ...)` a function that makes an `http.Client`
+on that route (or `WalletConnector(httpClient: ...)` one client), which each
+connection closes when it ends. The relay sees every request's address and
+time. The relay in the offer is the app's, so by default one relay sees both
+the app and the wallet; pass `ZeconnectSession(ohttpRelay: 'https://...')` a
+relay you chose to keep them apart. It must forward to any directory that
+opts in, at `{ohttpRelay}/{directory}`, answer a GET there with the
+directory's key configuration (payjoin-mailroom's relay offers only a tunnel
+for that, which this package does not open), and be run by neither the
+directory's operator nor the app's relay operator. The offer's relay is then
+never used, also when yours fails. In development, an app pointing at
 `http://127.0.0.1:…` works only for a wallet on the same machine or
 simulator; a wallet on a phone or another emulator needs addresses it can
 reach (a LAN address, or `adb reverse tcp:<port> tcp:<port>` for both the

@@ -4,7 +4,9 @@
 //! `message/ohttp-req` to GATEWAY_URL (an http or https URL ending in
 //! /.well-known/ohttp-gateway; https is verified against the webpki roots)
 //! with only that content type, without parameters, and the body; any other
-//! content type is answered 415. It returns the gateway's
+//! content type is answered 415. `GET /` is answered with the gateway's key
+//! configuration, so a client need not show the gateway its address to read
+//! it. Either way it returns the gateway's
 //! status, content type and body. It logs nothing. Unlinkability holds only
 //! when the relay is run by a party other than the directory's operator
 //! (docs/CONNECT.md §3.1).
@@ -74,10 +76,11 @@ fn main() {
     let served = zeconnect_mailbox::http::run(listener, LIMITS, ENC_REQUEST_LEN + 1, move |r: Req| {
         let (agent, gateway, upstream, relay_key) = (agent.clone(), gateway.clone(), upstream.clone(), relay_key.clone());
         async move {
-            if r.method != "POST" || r.path != "/" {
+            let get = r.method == "GET";
+            if !(get || r.method == "POST") || r.path != "/" {
                 return answer(404, "text/plain", Vec::new());
             }
-            if r.body.is_empty() {
+            if !get && r.body.is_empty() {
                 return answer(400, "text/plain", Vec::new());
             }
             // Media types compare case-insensitively; parameters are ignored
@@ -87,7 +90,7 @@ fn main() {
                 .as_deref()
                 .and_then(|c| c.split(';').next())
                 .is_some_and(|t| t.trim().eq_ignore_ascii_case("message/ohttp-req"));
-            if !is_req {
+            if !get && !is_req {
                 return answer(415, "text/plain", Vec::new());
             }
             let Ok(slot) = upstream.acquire_owned().await else {
@@ -111,12 +114,13 @@ fn answer(status: u16, content_type: &'static str, body: Vec<u8>) -> HttpAnswer 
     HttpAnswer { status, content_type, body }
 }
 
-/// The types the gateway answers a POST with (zeconnect_mailbox::handle_http);
+/// The types the gateway answers with (zeconnect_mailbox::handle_http);
 /// any other is answered as octet-stream.
 fn known_type(ct: &str) -> &'static str {
     let t = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     match t.as_str() {
         "message/ohttp-res" => "message/ohttp-res",
+        "application/ohttp-keys" => "application/ohttp-keys",
         "application/problem+json" => "application/problem+json",
         "text/plain" => "text/plain",
         _ => "application/octet-stream",
@@ -124,11 +128,16 @@ fn known_type(ct: &str) -> &'static str {
 }
 
 fn forward(agent: &ureq::Agent, gateway: &str, relay_key: Option<&str>, r: Req) -> HttpAnswer {
-    let mut post = agent.post(gateway).header("Content-Type", "message/ohttp-req");
-    if let Some(k) = relay_key {
-        post = post.header(zeconnect_mailbox::RELAY_KEY_FIELD, k);
-    }
-    match post.send(&r.body[..]) {
+    let sent = if r.method == "GET" {
+        agent.get(gateway).header("Accept", "application/ohttp-keys").call()
+    } else {
+        let mut post = agent.post(gateway).header("Content-Type", "message/ohttp-req");
+        if let Some(k) = relay_key {
+            post = post.header(zeconnect_mailbox::RELAY_KEY_FIELD, k);
+        }
+        post.send(&r.body[..])
+    };
+    match sent {
         Ok(resp) if resp.status().is_redirection() => answer(502, "text/plain", Vec::new()),
         Ok(mut resp) => {
             let status = resp.status().as_u16();

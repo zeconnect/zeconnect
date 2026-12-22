@@ -124,17 +124,17 @@ void main() {
   }
 
   test('a wallet with its own relay pairs through it, and the app through the offer\'s', () async {
-    final posts = <String>[];
+    final urls = <String>[];
     final z = ZeconnectSession(
       hello: hello,
       secrets: Secrets(),
       ledger: Ledger(),
-      httpClient: () => _OpenRelayClient(posts),
+      httpClient: () => _OpenRelayClient(urls),
       ohttpRelay: '$_ownRelay/',
     );
     final app = await paired(z);
-    expect(posts, isNotEmpty);
-    expect(posts.toSet(), {'$_ownRelay/${server.route.relay}'});
+    expect(urls, isNotEmpty);
+    expect(urls.toSet(), {'$_ownRelay/${server.route.relay}'});
     z.dispose();
     app.close();
   });
@@ -905,19 +905,19 @@ class _RouteClient extends http.BaseClient {
 const _ownRelay = 'https://ohttp.wallet.example';
 
 /// A relay open to any gateway, at [_ownRelay]: POST /{origin} goes to that
-/// origin's gateway. Every POST's URL is kept in [posts].
+/// origin's gateway, and GET to its key. Every request's URL is kept in
+/// [urls].
 class _OpenRelayClient extends http.BaseClient {
-  _OpenRelayClient(this.posts);
-  final List<String> posts;
+  _OpenRelayClient(this.urls);
+  final List<String> urls;
   final _real = http.Client();
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest r) {
-    if (r.method != 'POST') return _real.send(r);
-    posts.add('${r.url}');
+    urls.add('${r.url}');
     final own = '${r.url}'.startsWith('$_ownRelay/');
     final url = own ? Uri.parse('${'${r.url}'.substring(_ownRelay.length + 1)}/.well-known/ohttp-gateway') : r.url;
-    return _real.send(http.Request('POST', url)
+    return _real.send(http.Request(r.method, url)
       ..headers.addAll(r.headers)
       ..bodyBytes = (r as http.Request).bodyBytes);
   }

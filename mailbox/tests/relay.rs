@@ -72,8 +72,16 @@ fn through_the_relay_and_a_persisted_key() {
     assert_eq!(r.headers().get("content-type").unwrap(), "application/problem+json");
     // an empty body is the relay's own refusal, never forwarded
     assert_eq!(agent.post(&relay).send(&b""[..]).unwrap().status().as_u16(), 400);
+    // GET / is the gateway's key configuration, byte for byte
+    let mut r = agent.get(&relay).call().unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.headers().get("content-type").unwrap(), "application/ohttp-keys");
+    assert_eq!(r.body_mut().read_to_vec().unwrap(), keys);
     // the relay refuses other paths and methods
-    assert_eq!(agent.get(&relay).call().unwrap().status().as_u16(), 404);
+    for path in ["x", "?allowed_purposes", ".well-known/ohttp-gateway"] {
+        assert_eq!(agent.get(&format!("{relay}{path}")).call().unwrap().status().as_u16(), 404, "{path}");
+    }
+    assert_eq!(agent.put(&relay).send(&b"a"[..]).unwrap().status().as_u16(), 404);
     assert_eq!(agent.post(&format!("{relay}x")).send(&b"a"[..]).unwrap().status().as_u16(), 404);
     // seed file: 32 bytes, mode 0600; a restart serves the same key
     use std::os::unix::fs::PermissionsExt;
@@ -297,7 +305,7 @@ fn the_relay_answers_with_the_gateway_type_or_octet_stream() {
         ("application/problem+json", "application/problem+json"),
         ("text/plain", "text/plain"),
         ("text/plain;charset=utf-8", "text/plain"),
-        ("application/ohttp-keys", "application/octet-stream"),
+        ("application/ohttp-keys", "application/ohttp-keys"),
         ("text/html", "application/octet-stream"),
         ("message/ohttp-resx", "application/octet-stream"),
     ] {
@@ -717,6 +725,11 @@ fn a_page_can_reach_the_relay_and_the_key_configuration() {
     let keys = r.body_mut().read_to_vec().unwrap();
     let hash = keys_hash(&keys);
 
+    // and the same through the relay
+    let mut r = agent.get(&relay).header("Origin", ORIGIN).call().unwrap();
+    assert_eq!((r.status().as_u16(), acao(&r).as_deref()), (200, Some("*")));
+    assert_eq!(r.body_mut().read_to_vec().unwrap(), keys);
+
     // an honest request through the relay: answered, and readable by a page
     let id = [0x55u8; 16];
     let (req, key) = encapsulate(&keys, &hash, Op::Put, &id, &[7u8; 4096]).unwrap();
@@ -734,7 +747,7 @@ fn a_page_can_reach_the_relay_and_the_key_configuration() {
     let r = agent.post(&relay).header("Origin", ORIGIN).header("Content-Type", "text/plain").send(&b"x"[..]).unwrap();
     assert_eq!(r.status().as_u16(), 415);
     assert_eq!(acao(&r).as_deref(), Some("*"));
-    let r = agent.get(&relay).header("Origin", ORIGIN).call().unwrap();
+    let r = agent.get(&format!("{relay}x")).header("Origin", ORIGIN).call().unwrap();
     assert_eq!(r.status().as_u16(), 404);
     assert_eq!(acao(&r).as_deref(), Some("*"));
     let r = agent.post(&relay).header("Origin", ORIGIN).send(&b""[..]).unwrap();

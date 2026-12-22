@@ -123,24 +123,27 @@ void main() {
     // A relay open to any gateway: POST /{origin} goes to that origin's
     // gateway path. Everything else a client sends reaches the real servers.
     const own = 'https://ohttp.wallet.example';
-    late List<String> posts;
+    late List<String> posts, gets;
+    var keyOnly = false; // a relay that is down still answers the key
     http.Client forwarding({bool down = false}) {
       final real = http.Client();
       return MockClient((r) async {
         if (r.method == 'POST') posts.add('${r.url}');
+        if (r.method == 'GET') gets.add('${r.url}');
         if (!'${r.url}'.startsWith('$own/')) {
           return http.Response.fromStream(await real.send(http.Request(r.method, r.url)
             ..headers.addAll(r.headers)
             ..bodyBytes = r.bodyBytes));
         }
-        if (down) return http.Response('', 502);
+        if (down && !(keyOnly && r.method == 'GET')) return http.Response('', 502);
         final gateway = '${r.url}'.substring(own.length + 1);
+        if (r.method == 'GET') return real.get(Uri.parse('$gateway$gatewayPath'));
         return real.post(Uri.parse('$gateway$gatewayPath'),
             headers: {'content-type': r.headers['content-type']!}, body: r.bodyBytes);
       });
     }
 
-    setUp(() => posts = []);
+    setUp(() => (posts, gets) = ([], []));
 
     test('carries every operation and the offer\'s relay none', () async {
       for (final (n, base) in [own, '$own/'].indexed) {
@@ -153,19 +156,35 @@ void main() {
         m.close();
       }
       expect(posts, List.filled(6, '$own/${server.route.relay}'));
+      expect(gets, List.filled(2, '$own/${server.route.relay}'), reason: 'the key too, once per client');
     });
 
     test('that fails is not replaced by the offer\'s relay', () async {
       final m = Mailbox(server.route, client: forwarding(down: true), ohttpRelay: own);
+      await expectLater(m.get(Uint8List(16)..[0] = 0x72), lost('GET keys'));
+      expect([gets, posts], [['$own/${server.route.relay}'], isEmpty]);
+      gets.clear();
+      keyOnly = true;
       await expectLater(m.get(Uint8List(16)..[0] = 0x72), lost('GET'));
-      expect(posts, ['$own/${server.route.relay}']);
+      expect([gets, posts], [['$own/${server.route.relay}'], ['$own/${server.route.relay}']]);
       m.close();
     });
 
     test('is absent: the offer\'s relay is used', () async {
       final m = Mailbox(server.route, client: forwarding());
       expect(await m.get(Uint8List(16)..[0] = 0x73), isNull);
-      expect(posts, [server.route.ohttpRelay]);
+      expect([gets, posts], [[server.route.ohttpRelay], [server.route.ohttpRelay]]);
+      m.close();
+    });
+
+    test('that answers another key is refused, and the directory is not asked', () async {
+      final urls = <String>[];
+      final m = Mailbox(server.route, client: MockClient((r) async {
+        urls.add('${r.url}');
+        return http.Response.bytes(Uint8List(1227), 200);
+      }));
+      await expectLater(m.get(Uint8List(16)), lost('keys do not match the offer'));
+      expect(urls, [server.route.ohttpRelay]);
       m.close();
     });
 

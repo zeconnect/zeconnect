@@ -12,8 +12,6 @@ export const FRAME_LEN = 4096;
 export const ENC_RESPONSE_LEN = 4208;
 /** Largest gateway key configuration read (core/src/ohttp.rs MAX_KEYS_LEN). */
 export const MAX_KEYS_LEN = 8192;
-/** The gateway's well-known path on the directory (§3.1, RFC 9540 §5). */
-export const GATEWAY_PATH = "/.well-known/ohttp-gateway";
 
 const TIMEOUT_MS = 15000;
 
@@ -97,8 +95,8 @@ export class Mailbox {
     if (this.keys) return this.keys;
     let keys;
     try {
-      const base = this.route.relay.replace(/\/$/, "");
-      keys = await fetchCapped(base + GATEWAY_PATH, { headers: { Accept: "application/ohttp-keys" } }, MAX_KEYS_LEN);
+      // Through the relay, never from the directory (§3.1).
+      keys = await fetchCapped(this.target, { headers: { Accept: "application/ohttp-keys" } }, MAX_KEYS_LEN);
     } catch {
       throw new MailboxError(0, `${what} keys`, true);
     }

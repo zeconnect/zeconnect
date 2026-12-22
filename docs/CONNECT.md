@@ -113,8 +113,8 @@ a payment but cannot make one without the person's approval on the wallet.
   frame, and it can tell a handshake message-1 frame from other frames,
   because X25519 points and ML-KEM ciphertexts are not encoded to look
   random. Clients reach it only through Oblivious HTTP, so it learns no
-  client address, except that a client that fetches the gateway's key
-  configuration directly shows its address once per pairing.
+  client address; the gateway's key configuration too is fetched through
+  the relay (§3.1).
 - **Relay.** It sees each client's address, the time of each request and that
   the request is for this directory, but no mailbox id and no frame; every
   request and answer has one size. A client in a web browser also names
@@ -554,17 +554,18 @@ Appendix A.12 `skRm` gives `pkRm` under X-Wing key generation); its
 request (`message/ohttp-req`) and answers 200 with `message/ohttp-res`.
 
 **Keys.** A client fetches the key configuration once and keeps it for the
-pairing. It uses it only when `H("zeconnect/v1/ohttp-keys" || body)`
-equals the offer's `keys_hash`, which binds every client of one offer to
-one configuration (RFC 9540 §7.1). A's own copy of `keys_hash` comes from
-its configuration, never from a relay's answer: a relay that chose it could
-name its own key and read every mailbox id. A body with any encoding error is
+pairing. It uses it only when `H("zeconnect/v1/ohttp-keys" || body)` equals
+the offer's `keys_hash`, which binds every client of one offer to one
+configuration (RFC 9540 §7.1). A's own copy of `keys_hash` comes from its
+configuration, never from a relay's answer: a relay that chose it could name
+its own key and read every mailbox id. A body with any encoding error is
 refused whole (RFC 9458 §3.2); otherwise the client uses the first
-configuration with KEM 0x647a that offers (0x0001, 0x0003). A client
-SHOULD fetch it by a route that does not show the directory its address: a
-tunnel its relay offers, or an anonymity network (§8). The hash decides
-whether the body is used, so that route is not trusted with it. A fetch
-made directly shows the directory the client's address next to its first
+configuration with KEM 0x647a that offers (0x0001, 0x0003). A client fetches
+it with GET on the URL it POSTs requests to, and a relay MUST answer that
+GET with the gateway's key configuration. The hash decides whether the body
+is used, so the relay is not trusted with it. A client MUST NOT fetch it
+from the directory, also when the relay fails or answers another body: a
+direct fetch shows the directory the client's address next to its first
 request, which by timing links that address to mailbox ids without any
 relay's records (§8).
 
@@ -1332,8 +1333,7 @@ The limits of what §1–§7 protect:
   that it is for this directory; every request and answer has one size.
   A browser sends an `Origin` header naming the page's site with every
   cross-origin request: the relay sees the client address and the site
-  together, and a direct fetch of the key configuration shows both to
-  the directory once per pairing. The relay forwards none of the page's
+  together. The relay forwards none of the page's
   headers to the gateway.
   Requests from two addresses can still be linked by timing alone: one
   side's PUT and the other's GET of the same frame follow each other. A
@@ -1347,7 +1347,7 @@ The limits of what §1–§7 protect:
   | one relay carrying one side, or the directory | nothing |
   | one relay carrying one side, and the directory | that side's address and its mailbox ids |
   | both relays, or one relay carrying both sides | the two addresses |
-  | the directory, when both sides fetch the keys directly | both addresses and their mailbox ids |
+  | the directory, had both sides fetched the keys from it directly | both addresses and their mailbox ids |
 
   A client that can reach an anonymity network such as
   Tor SHOULD send all its Oblivious HTTP requests, the key configuration
@@ -1357,9 +1357,11 @@ The limits of what §1–§7 protect:
   §6.6 [^rfc9458]): a gateway key that leaks lets its holder, with the relay's
   records, link addresses to mailbox ids. Frames stay sealed by the
   session.
-- A client that fetches the key configuration directly shows its address
-  to the directory once per pairing, shortly before its first oblivious
-  requests; the fetch names no id, and the timing links the address to one.
+- The key configuration is fetched through the relay (§3.1). A direct fetch
+  would show the directory the client's address shortly before its first
+  oblivious request, and the timing would link that address to a mailbox id.
+  The relay learns nothing new: it sees one more request from an address
+  whose requests it already carries.
 - The offer channel (camera, OS intent, Universal Link) is trusted for
   pairing. The confirmation code exposes an offer seen by someone else
   first, and an offer replaced by someone who also pairs with A in W's

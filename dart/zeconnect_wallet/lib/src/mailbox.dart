@@ -45,7 +45,7 @@ String checkOwnRelay(String relay) {
 }
 
 /// Mailbox operations for one route. The gateway's key configuration is
-/// fetched once from `{relay}/.well-known/ohttp-gateway` and used only when
+/// fetched once, with GET on the URL operations go to, and used only when
 /// its hash is the route's `keysHash`; each operation is then POSTed to the
 /// client's own relay ([ohttpRelay]) at `{ohttpRelay}/{relay}`, or without
 /// one to the route's `ohttpRelay`, as `message/ohttp-req`. The route's relay
@@ -62,9 +62,6 @@ class Mailbox {
 
   static const _timeout = Duration(seconds: 15);
 
-  String get _base =>
-      route.relay.endsWith('/') ? route.relay.substring(0, route.relay.length - 1) : route.relay;
-
   Future<Uint8List> _gatewayKeys(String what) async {
     final cached = _keys;
     if (cached != null) return cached;
@@ -72,7 +69,7 @@ class Mailbox {
     try {
       r = await sendCapped(
               _client,
-              http.Request('GET', Uri.parse('$_base$gatewayPath'))
+              http.Request('GET', _target)
                 ..headers['Accept'] = 'application/ohttp-keys',
               maxKeysLen)
           .timeout(_timeout);
