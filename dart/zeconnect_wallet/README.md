@@ -253,20 +253,20 @@ dependencies:
     git:
       url: https://github.com/zeconnect/zeconnect.git
       path: dart/zeconnect_wallet
-      ref: zeconnect_wallet-v0.1.1
+      ref: zeconnect_wallet-v0.2.0
 ```
 
-This README describes `main`, which differs from release v0.1.1:
+Coming from v0.1.1:
 
-- v0.1.1 takes a payment to a Sapling address; `main` accepts only a Unified
-  Address with an Orchard receiver, as payee and as session address. A
-  request v0.1.1 saved with another payee is answered, not offered (§7).
-- v0.1.1 has the `canPay` access module (`AccessModule.canPay` and its
-  `canPay` handler); `main` does not.
-- v0.1.1 fetches the gateway's key configuration from the directory; `main`
-  fetches it through the relay, and has the `ohttpRelay` option.
-
-Sessions v0.1.1 saved load on `main`.
+- A payee, and a session address, is a Unified Address with an Orchard
+  receiver; v0.1.1 also took a Sapling address. A request v0.1.1 saved with
+  another payee is answered, not offered (section 7).
+- The `canPay` access module is gone (`AccessModule.canPay` and its `canPay`
+  handler).
+- The gateway's key configuration is fetched through the relay, not from the
+  directory, and no redirect is followed. `ohttpRelay` names a relay of your
+  own, and `ZeconnectSession` takes your HTTP client.
+- Sessions v0.1.1 saved load; v0.1.1 cannot load what this version saves.
 
 That is the whole setup: no Rust, no NDK, no changes to the Xcode project
 or the Gradle files. Building the app fetches the zeconnect_ffi release
