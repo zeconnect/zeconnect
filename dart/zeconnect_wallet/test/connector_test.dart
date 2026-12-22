@@ -921,6 +921,222 @@ void main() {
     expect(w.confirmationCode, app.code);
   });
 
+  group('a failed DELETE of a handshake frame costs nothing', () {
+    WalletHello hello() => const WalletHello(
+        walletName: 'Kit Wallet', network: Network.test, multiRecipient: true, nu63: true,
+        queries: false, maxPayments: 0, swaps: false, handoffReturn: true);
+    Future<(WalletConnector, ThrowingClient, MemoryWalletStore)> opened() async {
+      final (c, st) = (ThrowingClient(), MemoryWalletStore());
+      final w = WalletConnector(
+          wallet: hello(), store: st, httpClient: c, clock: () => now, pollEvery: const Duration(hours: 1));
+      await w.open();
+      return (w, c, st);
+    }
+
+    for (final (name, error) in [
+      ('a String', 'http transport: connection reset' as Object),
+      ('an exception', const FormatException('tls')),
+      ('an Error', StateError('client defect')),
+    ]) {
+      test('message 2, $name: confirming at once, the frame deleted later', () async {
+        final (w, c, st) = await opened();
+        final app = AppDriver(server.route, () => now);
+        final text = await app.offer();
+        await w.pairFromOfferText(text);
+        expect(await app.acceptMsg1(), isTrue);
+        final msg2 = WalletPairing.fromOfferText(text, now, hello()).offer().msg2Id;
+        c
+          ..throwAt = c.posts + 2 // GET message 2, then its DELETE
+          ..error = error;
+        final o = await w.poll();
+        expect(w.phase, WalletPhase.confirming);
+        expect(w.confirmationCode, app.code);
+        if (error is Error) {
+          expect((o as Refused).cause, same(error), reason: 'a defect stays visible');
+        } else {
+          expect(o, isA<Done<void>>());
+        }
+        expect(w.pendingDeletes, 1);
+        expect(await app.mailbox.get(msg2), isNotNull);
+        expect(st.writes, 0, reason: 'nothing is stored before confirm');
+        expect(await w.poll(), isA<Done<void>>());
+        expect(w.pendingDeletes, 0);
+        expect(await app.mailbox.get(msg2), isNull);
+        expect(st.writes, 0);
+        expect(await w.confirm(), isA<Done<void>>());
+        await app.request([const PaymentSpec(address: orchardUa2, amountZat: 5, label: null)]);
+        expect((await nextRequest(w)).payments.single.amountZat, 5);
+        w.dispose();
+      });
+    }
+
+    test('message 2, still failing at confirm: saved with the session and retried after a restart', () async {
+      final sw = SwitchableClient();
+      final st = MemoryWalletStore();
+      final w = connector(st, client: sw);
+      await w.open();
+      final app = AppDriver(server.route, () => now);
+      final text = await app.offer();
+      await w.pairFromOfferText(text);
+      await app.acceptMsg1();
+      sw.deletesFail = true;
+      await w.poll();
+      expect(w.phase, WalletPhase.confirming);
+      expect(await w.poll(), isA<Deferred<void>>());
+      expect(st.writes, 0);
+      expect(await w.confirm(), isA<Done<void>>());
+      w.dispose();
+      final w2 = connector(st);
+      await w2.open();
+      expect(w2.pendingDeletes, 1);
+      expect(await w2.poll(), isA<Done<void>>());
+      expect(w2.pendingDeletes, 0);
+      final msg2 = WalletPairing.fromOfferText(text, now, hello()).offer().msg2Id;
+      expect(await app.mailbox.get(msg2), isNull);
+      w2.dispose();
+    });
+
+    test('rejected before it is deleted: nothing of the pairing is stored', () async {
+      final sw = SwitchableClient();
+      final st = MemoryWalletStore();
+      final w = connector(st, client: sw);
+      await w.open();
+      final app = AppDriver(server.route, () => now);
+      await w.pairFromOfferText(await app.offer());
+      await app.acceptMsg1();
+      sw.deletesFail = true;
+      await w.poll();
+      expect(w.pendingDeletes, 1);
+      expect(await w.reject(), isA<Done<void>>());
+      expect((w.pendingDeletes, st.bytes), (0, null));
+      expect(await app.nextEvent(), isA<EventRevoked>());
+      w.dispose();
+    });
+
+    test('message 0 while the app has its turn: no operation until the wallet is in front', () async {
+      final (w, c, _) = await opened();
+      final app = TestApp(server.route, () => now,
+          hello: const AppHello(appName: 'Test App', maxZat: 1000, returnLink: 'https://app.example/ret'));
+      c.throwAt = 2; // GET message 0, then its DELETE
+      expect(await w.pairFromOfferText(await app.offer(), handedOver: true, canReturn: true), isA<Done<String>>());
+      expect((w.wake != null, w.pendingDeletes), (true, 1));
+      final sent = c.posts;
+      expect(await w.poll(), isA<Done<void>>());
+      expect((c.posts, w.pendingDeletes), (sent, 1));
+      expect(await app.acceptMsg1(), isTrue);
+      expect(await w.onForeground(), isA<Done<void>>());
+      expect((w.phase, w.pendingDeletes), (WalletPhase.confirming, 0));
+      w.dispose();
+      app.close();
+    });
+  });
+
+  group('a restored request the rules now refuse', () {
+    /// A stored session with one waiting request per payee list, its payees
+    /// as saved replaced by [saved]: what an earlier release left behind.
+    Future<(AppDriver, MemoryWalletStore, List<Uint8List>)> stored(List<List<String>> saved) async {
+      final (w, app, st) = await paired(queries: true);
+      final ids = <Uint8List>[];
+      for (var i = 0; i < saved.length; i++) {
+        ids.add(await app.request([
+          for (var k = 0; k < saved[i].length; k++)
+            PaymentSpec(address: k == 0 ? orchardUa2 : orchardUa3, amountZat: 10 + i, label: null)
+        ]));
+      }
+      for (var i = 0; i < 40 && w.requests.length < saved.length; i++) {
+        await w.poll();
+      }
+      w.dispose();
+      final j = jsonDecode(utf8.decode(st.bytes!)) as Map<String, dynamic>;
+      for (final (i, r) in (j['requests'] as List).indexed) {
+        for (final (k, p) in (r['payments'] as List).indexed) {
+          p['address'] = saved[i][k];
+        }
+      }
+      return (app, MemoryWalletStore()..bytes = utf8.encode(jsonEncode(j)), ids);
+    }
+
+    WalletConnector restored(MemoryWalletStore st, {RefusedRequestHandler? refused, RequestStatusHandler? status}) =>
+        WalletConnector(
+          wallet: const WalletHello(
+              walletName: 'Kit Wallet', network: Network.test, multiRecipient: true, nu63: true,
+              queries: true, maxPayments: 0, swaps: false, handoffReturn: false),
+          store: st,
+          clock: () => now,
+          pollEvery: const Duration(hours: 1),
+          refusedRequest: refused,
+          requestStatus: status ?? (_) async => const RequestReport(RequestState.unknown),
+          txStatus: (ids) async => [for (final _ in ids) TxReport.unread],
+        );
+
+    test('is not offered and is answered; one that still passes waits for the person', () async {
+      final (app, st, ids) = await stored([
+        [sapling4],
+        [orchardUa2],
+        [orchardUa2, sapling4], // one payee of two
+        [mainOrchardSaplingUa4], // another network
+        [orchardSaplingUa4],
+        [orchardUa3],
+      ]);
+      // opened, saved by another answer and closed without a poll: still
+      // held, still not offered
+      final idle = restored(st);
+      await idle.open();
+      expect(idle.requests.map((r) => r.requestIdHex), [hexOf(ids[1]), hexOf(ids[4]), hexOf(ids[5])]);
+      expect(await idle.answer(ids[5], const Declined()), isA<Done<void>>());
+      final other = (await app.nextEvent() as EventPaymentResult).result;
+      expect((hexOf(other.requestId), other.status), (hexOf(ids[5]), ResultStatus.declined));
+      idle.dispose();
+
+      final asked = <String>[];
+      final w = restored(st, refused: (id) async {
+        asked.add(hexOf(id));
+        return const NotBuilt(refusedPayeeReason);
+      });
+      await w.open();
+      expect(w.requests.map((r) => r.requestIdHex), [hexOf(ids[1]), hexOf(ids[4])]);
+      expect(await w.poll(), isA<Done<void>>());
+      expect(asked, [hexOf(ids[0]), hexOf(ids[2]), hexOf(ids[3])]);
+      for (final i in [0, 2, 3]) {
+        final r = (await app.nextEvent() as EventPaymentResult).result;
+        expect((hexOf(r.requestId), r.status, r.reason), (hexOf(ids[i]), ResultStatus.notBuilt, refusedPayeeReason));
+      }
+      expect(await app.nextEvent(tries: 2), isNull);
+      expect(await w.answer(ids[1], const Declined()), isA<Done<void>>());
+      expect((await app.nextEvent() as EventPaymentResult).result.status, ResultStatus.declined);
+      w.dispose();
+      final after = restored(st, refused: (_) async => fail('answered once'));
+      await after.open();
+      await after.poll();
+      expect(after.requests.single.requestIdHex, hexOf(ids[4]));
+      after.dispose();
+    });
+
+    test('is in doubt unless the wallet says it signed nothing', () async {
+      final txid = bytes(32, 7);
+      for (final (refused, status, want) in <(RefusedRequestHandler?, RequestReport?, ResultStatus)>[
+        ((_) async => throw StateError('no record read'), null, ResultStatus.builtUnsent),
+        ((_) async => Broadcast(Uint8List(32)), null, ResultStatus.builtUnsent), // refused by the core
+        ((_) async => Broadcast(txid), null, ResultStatus.broadcast),
+        (null, const RequestReport(RequestState.unknown), ResultStatus.builtUnsent),
+        (null, null, ResultStatus.builtUnsent), // the status handler throws
+        (null, const RequestReport(RequestState.notBuilt), ResultStatus.notBuilt),
+        (null, const RequestReport(RequestState.declined), ResultStatus.declined),
+        (null, RequestReport(RequestState.mined, txid: txid, height: 9), ResultStatus.broadcast),
+        (null, RequestReport(RequestState.expired, txid: txid), ResultStatus.builtUnsent),
+      ]) {
+        final (app, st, _) = await stored([
+          [sapling4]
+        ]);
+        final w = restored(st, refused: refused, status: (_) async => status ?? (throw StateError('unreadable')));
+        await w.open();
+        await w.poll();
+        expect((await app.nextEvent() as EventPaymentResult).result.status, want);
+        w.dispose();
+      }
+    });
+  });
+
   test('a stored blob this version cannot read is refused and never overwritten',
       () async {
     final (_, _, good) = await paired();

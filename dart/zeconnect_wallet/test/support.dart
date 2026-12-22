@@ -173,6 +173,66 @@ class _SwitchedMailbox extends Mailbox {
   }
 }
 
+/// A loopback server in front of [upstream]: every request reaches the real
+/// server there and is listed in [seen] as `METHOD path`. With [redirect],
+/// the real answer comes back under that status and `Location`.
+class Front {
+  Front._(this._server, this.upstream);
+  final HttpServer _server;
+  final Uri upstream;
+  final seen = <String>[];
+  (int, String) Function(HttpRequest request)? redirect;
+
+  String get origin => 'http://127.0.0.1:${_server.port}';
+
+  static Future<Front> start(String upstream) async {
+    final f = Front._(await HttpServer.bind('127.0.0.1', 0), Uri.parse(upstream));
+    f._server.listen(f._answer);
+    return f;
+  }
+
+  Future<void> _answer(HttpRequest q) async {
+    seen.add('${q.method} ${q.uri}');
+    final body = await q.fold(BytesBuilder(), (b, c) => b..add(c));
+    final client = http.Client();
+    final r = await http.Response.fromStream(await client.send(http.Request(q.method, upstream)
+      ..headers['content-type'] = q.headers.value('content-type') ?? 'text/plain'
+      ..bodyBytes = body.takeBytes()));
+    client.close();
+    if (redirect?.call(q) case (final status, final location)?) {
+      q.response
+        ..statusCode = status
+        ..headers.set('location', location);
+    } else {
+      q.response.statusCode = r.statusCode;
+    }
+    q.response
+      ..headers.set('content-type', r.headers['content-type']!)
+      ..add(r.bodyBytes);
+    await q.response.close();
+  }
+
+  Future<void> close() => _server.close(force: true);
+}
+
+/// The real network, except that the POST numbered [throwAt] (from 1) throws
+/// [error] in place of being sent.
+class ThrowingClient extends http.BaseClient {
+  final _inner = http.Client();
+  int posts = 0;
+  int? throwAt;
+  Object error = http.ClientException('reset');
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.method == 'POST' && ++posts == throwAt) throw error;
+    return _inner.send(request);
+  }
+
+  @override
+  void close() => _inner.close();
+}
+
 const testApp = AppHello(appName: 'Test App', maxZat: 2100000000000000, returnLink: null);
 
 /// The app side, from the package's [TestApp], with the rewrites only

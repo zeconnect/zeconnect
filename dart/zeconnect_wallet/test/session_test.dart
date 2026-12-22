@@ -5,6 +5,7 @@
 //   (cd ../../mailbox && cargo build --bin zeconnect-mailbox --bin zeconnect-ohttp-relay)
 //   flutter test test/session_test.dart
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -862,6 +863,142 @@ void main() {
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  for (final restart in [false, true]) {
+    test('a disconnect made offline is sent after a ${restart ? 'restart' : 'lock'}, then polling ends', () async {
+      final s = Secrets();
+      final clients = <_RouteClient>[];
+      ZeconnectSession make() => ZeconnectSession(
+          hello: hello,
+          secrets: s,
+          ledger: Ledger(),
+          httpClient: () {
+            clients.add(_RouteClient());
+            return clients.last;
+          });
+      var z = make();
+      final app = await paired(z);
+      clients.last.refuse = true;
+      expect(await z.disconnect(), isA<Deferred<void>>());
+      expect(z.connector!.outboxLength, 1);
+      if (restart) {
+        z.dispose();
+        z = make();
+      } else {
+        z.pause();
+        clients.last.refuse = false;
+      }
+      await z.openForRequests();
+      expect(await app.nextEvent(tries: 200), isA<EventRevoked>());
+      for (var i = 0; i < 100 && z.connector!.outboxLength > 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(z.connector!.outboxLength, 0);
+      // every poll notifies: with nothing paired and nothing to send, none runs
+      var polls = 0;
+      z.connector!.addListener(() => polls++);
+      await Future<void>.delayed(const Duration(milliseconds: 4500));
+      expect(polls, 0);
+      // honest: the next pairing works, and its requests arrive by polling
+      final app2 = await paired(z);
+      final r = await request(app2, 7);
+      for (var i = 0; i < 300 && z.connector!.requests.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(z.connector!.requests.single.requestIdHex, hexOf(r));
+      z.dispose();
+      app.close();
+      app2.close();
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  }
+
+  test('openForRequests with nothing paired and nothing to send does not poll', () async {
+    final z = session(Secrets());
+    await z.openForRequests();
+    var polls = 0;
+    z.connector!.addListener(() => polls++);
+    await Future<void>.delayed(const Duration(milliseconds: 2500));
+    expect(polls, 0);
+    // the pairing screen's open polls, also after openForRequests
+    await z.ensureOpen();
+    await Future<void>.delayed(const Duration(milliseconds: 2500));
+    expect(polls, greaterThan(0));
+    z.dispose();
+  });
+
+  test('every client taken is closed, whichever read fails or whatever overtakes the open', () async {
+    const keys = SessionKeys();
+    for (final failing in [keys.connector, keys.account, keys.records]) {
+      final made = <_RouteClient>[];
+      final s = Secrets()..failRead = (k) => k == failing;
+      final z = ZeconnectSession(
+          hello: hello, secrets: s, ledger: Ledger(), httpClient: () => (made..add(_RouteClient())).last);
+      for (var i = 0; i < 3; i++) {
+        try {
+          await z.ensureOpen();
+        } on StateError {
+          expect(failing, isNot(keys.connector), reason: 'reported as unavailable instead');
+        }
+      }
+      expect(made.where((c) => !c.closed).length, z.connector == null ? 0 : 1, reason: failing);
+      // the store reads again: the next open succeeds
+      s.failRead = null;
+      await z.ensureOpen();
+      expect(z.connector, isNotNull);
+      expect(made.where((c) => !c.closed), hasLength(1), reason: failing);
+      z.dispose();
+      expect(made.every((c) => c.closed), isTrue, reason: failing);
+    }
+    for (final (name, overtake) in [
+      ('close', (ZeconnectSession z) => z.close()),
+      ('dispose', (ZeconnectSession z) => z.dispose()),
+    ]) {
+      for (final reads in [0, 1]) {
+        final made = <_RouteClient>[];
+        final s = Secrets()..lag = const Duration(milliseconds: 20);
+        final z = ZeconnectSession(
+            hello: hello, secrets: s, ledger: Ledger(), httpClient: () => (made..add(_RouteClient())).last);
+        final open = z.ensureOpen();
+        await Future<void>.delayed(Duration(milliseconds: 10 + 20 * reads));
+        overtake(z);
+        await open;
+        expect(made.map((c) => c.closed), [true], reason: '$name during read $reads');
+      }
+    }
+  });
+
+  test('a restored request the rules now refuse: not built when nothing is recorded, else what is', () async {
+    final s = Secrets();
+    var z = session(s);
+    final app = await paired(z);
+    final unsigned = await request(app, 1000);
+    final signing = await request(app, 1001);
+    final fine = await request(app, 1002);
+    await until(z, () => z.connector!.requests.length == 3);
+    await z.records.put(signing, const RequestRecord(RecordState.signing));
+    z.dispose();
+    const key = SessionKeys();
+    final j = jsonDecode(utf8.decode(base64Decode(s.m[key.connector]!))) as Map<String, dynamic>;
+    for (final r in (j['requests'] as List).take(2)) {
+      ((r as Map)['payments'] as List).single['address'] = sapling4;
+    }
+    s.m[key.connector] = base64Encode(utf8.encode(jsonEncode(j)));
+
+    z = session(s);
+    await z.openForRequests();
+    expect(z.connector!.requests.map((r) => r.requestIdHex), [hexOf(fine)]);
+    expect((z.nextUnsurfaced! as IncomingRequest).requestIdHex, hexOf(fine));
+    final a = await result(app);
+    expect((hexOf(a.requestId), a.status, a.reason), (hexOf(unsigned), ResultStatus.notBuilt, refusedPayeeReason));
+    final b = await result(app);
+    expect((hexOf(b.requestId), b.status), (hexOf(signing), ResultStatus.builtUnsent));
+    // a status query reads the answer that was sent
+    await app.queryRequest(unsigned);
+    final q = await app.nextEvent(tries: 200) as EventRequestStatus;
+    expect(q.answer.state, RequestState.notBuilt);
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('disconnect forgets the account and every record', () async {
     final s = Secrets();
     final z = session(s);
@@ -883,7 +1020,7 @@ void main() {
 /// every request as a route that is down would.
 class _RouteClient extends http.BaseClient {
   _RouteClient({this.refuse = false});
-  final bool refuse;
+  bool refuse;
   final http.Client _inner = http.Client();
   int sent = 0;
   bool closed = false;
@@ -906,20 +1043,22 @@ const _ownRelay = 'https://ohttp.wallet.example';
 
 /// A relay open to any gateway, at [_ownRelay]: POST /{origin} goes to that
 /// origin's gateway, and GET to its key. Every request's URL is kept in
-/// [urls].
+/// [urls]. The answer names no URL of its own: the directory's is the
+/// relay's business, and an answer from another URL is a redirect.
 class _OpenRelayClient extends http.BaseClient {
   _OpenRelayClient(this.urls);
   final List<String> urls;
   final _real = http.Client();
 
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest r) {
+  Future<http.StreamedResponse> send(http.BaseRequest r) async {
     urls.add('${r.url}');
     final own = '${r.url}'.startsWith('$_ownRelay/');
     final url = own ? Uri.parse('${'${r.url}'.substring(_ownRelay.length + 1)}/.well-known/ohttp-gateway') : r.url;
-    return _real.send(http.Request(r.method, url)
+    final a = await _real.send(http.Request(r.method, url)
       ..headers.addAll(r.headers)
       ..bodyBytes = (r as http.Request).bodyBytes);
+    return http.StreamedResponse(a.stream, a.statusCode, headers: a.headers);
   }
 
   @override

@@ -1,8 +1,9 @@
 // The mailbox directory over Oblivious HTTP, for a web page (CONNECT §3,
-// §3.1). The gateway's key configuration is fetched once from
-// `{relay}/.well-known/ohttp-gateway` and used only when its hash is the
-// route's keysHash; each operation is sealed by the binding and POSTed to
-// the route's ohttpRelay as message/ohttp-req. No request carries
+// §3.1). Every request goes to one URL, the page's own relay or the route's
+// ohttpRelay, and never to the directory. The gateway's key configuration is
+// fetched there once with GET and used only when its hash is the route's
+// keysHash; each operation is sealed by the binding and POSTed there as
+// message/ohttp-req. Redirects are not followed. No request carries
 // credentials, a referrer or a cached answer.
 import { OhttpRequest, ohttpKeysHash } from "./zeconnect_web.js";
 
@@ -28,15 +29,28 @@ export class MailboxError extends Error {
   }
 }
 
-/** Reads at most `cap` bytes of `url`'s answer; a longer body reads as empty. */
+/**
+ * `url`'s status, media type and at most `cap` bytes of body; a longer body
+ * reads as empty. Throws when no answer arrives, and for a redirect: a 3xx,
+ * or an answer from another URL.
+ */
 async function fetchCapped(url, init, cap) {
   const r = await fetch(url, {
     ...init,
     credentials: "omit",
     cache: "no-store",
     referrerPolicy: "no-referrer",
+    redirect: "error",
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
+  // An answer a service worker makes itself has no URL.
+  if (r.redirected || (r.status >= 300 && r.status < 400) || (r.url && r.url !== new URL(url).href)) {
+    r.body?.cancel().catch(() => {});
+    throw new TypeError("redirected");
+  }
+  const type = (r.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+  const answer = (body) => ({ status: r.status, type, body });
+  if (!r.body) return answer(new Uint8Array(0));
   const chunks = [];
   let n = 0;
   for (const reader = r.body.getReader(); ; ) {
@@ -45,7 +59,7 @@ async function fetchCapped(url, init, cap) {
     n += value.length;
     if (n > cap) {
       await reader.cancel();
-      return new Uint8Array(0);
+      return answer(new Uint8Array(0));
     }
     chunks.push(value);
   }
@@ -55,7 +69,7 @@ async function fetchCapped(url, init, cap) {
     out.set(c, at);
     at += c.length;
   }
-  return out;
+  return answer(out);
 }
 
 function equal(a, b) {
@@ -101,27 +115,30 @@ export class Mailbox {
   }
 
   async fetchKeys(what) {
-    let keys;
+    let a;
     try {
       // Through the relay, never from the directory (§3.1).
-      keys = await fetchCapped(this.target, { headers: { Accept: "application/ohttp-keys" } }, MAX_KEYS_LEN);
+      a = await fetchCapped(this.target, { headers: { Accept: "application/ohttp-keys" } }, MAX_KEYS_LEN);
     } catch {
       throw new MailboxError(0, `${what} keys`, true);
     }
-    // Only the configuration the offer pins is used, whatever the status.
-    if (!equal(ohttpKeysHash(keys), this.route.keysHash)) {
+    // Only the configuration the offer pins is used (§3.1). Another status,
+    // or a body of another type, is an error page: no configuration arrived.
+    if (a.status !== 200) throw new MailboxError(0, `${what} keys`, true);
+    if (!equal(ohttpKeysHash(a.body), this.route.keysHash)) {
+      if (a.type !== "application/ohttp-keys") throw new MailboxError(0, `${what} keys`, true);
       throw new MailboxError(0, `${what} keys do not match the offer`);
     }
-    return (this.keys = keys);
+    return (this.keys = a.body);
   }
 
   async call(op, id, frame, what) {
     if (id.length !== 16) throw new RangeError("mailbox id must be 16 bytes");
     const keys = await this.gatewayKeys(what);
     const req = new OhttpRequest(keys, this.route.keysHash, op, id, frame);
-    let body;
+    let a;
     try {
-      body = await fetchCapped(
+      a = await fetchCapped(
         this.target,
         { method: "POST", headers: { "Content-Type": "message/ohttp-req" }, body: req.body },
         ENC_RESPONSE_LEN,
@@ -132,7 +149,7 @@ export class Mailbox {
     // Whatever the relay's status, only an answer that opens under this
     // request's key is a mailbox answer (§3.1); anything else is lost.
     try {
-      return req.open(body);
+      return req.open(a.body);
     } catch {
       throw new MailboxError(0, what, true);
     } finally {

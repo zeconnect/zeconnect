@@ -188,6 +188,72 @@ void main() {
     app.close();
   });
 
+  test('a kept session address the core refuses is asked for again', () async {
+    for (final kept in [sapling4, mainOrchardSaplingUa4]) {
+      final (w, app, store) = await paired();
+      await grant(w, app, AccessModule.address, AccessModule.address);
+      await put(app, app.session!.queryAddress().outgoing);
+      expect((await answerOf(w, app) as EventAddress).answer.address, orchardUa2);
+      w.dispose();
+      final j = jsonDecode(utf8.decode(store.bytes!)) as Map<String, dynamic>;
+      expect(j['sessionAddress'], orchardUa2);
+      store.bytes = utf8.encode(jsonEncode({...j, 'sessionAddress': kept}));
+
+      final answers = [null, orchardUa3, orchardUa2];
+      asked.clear();
+      final again = connector(store, sessionAddress: () async {
+        asked.add('address');
+        return answers.removeAt(0) ?? (throw StateError('not now'));
+      });
+      expect(await again.open(), isA<Done<void>>());
+      // the wallet cannot give one yet: unanswered, and asked at the next query
+      await put(app, app.session!.queryAddress().outgoing);
+      await pollUntil(again, () => asked.length == 1);
+      for (var i = 0; i < 2; i++) {
+        await put(app, app.session!.queryAddress().outgoing);
+        expect((await answerOf(again, app) as EventAddress).answer.address, orchardUa3);
+      }
+      expect(asked, hasLength(2), reason: 'the new one is kept');
+      expect(WalletState.decode(store.bytes!).sessionAddress, orchardUa3);
+      again.dispose();
+      app.close();
+    }
+  });
+
+  test('modules this wallet no longer offers: a waiting request for them is answered, the rest of the grant works',
+      () async {
+    final (w, app, store) = await paired();
+    await grant(w, app, AccessModule.address | AccessModule.fullHistory, AccessModule.address | AccessModule.fullHistory,
+        since: now - 5);
+    // waiting when the wallet is replaced: one for signIn alone, one for appHistory too
+    await put(app, app.session!.requestAccess(AccessModule.signIn).outgoing);
+    await put(app, app.session!.requestAccess(AccessModule.signIn | AccessModule.appHistory).outgoing);
+    await put(app, app.session!.requestAccess(AccessModule.appHistory).outgoing);
+    await pollUntil(w, () => w.accessRequests.length == 3);
+    final [IncomingAccessRequest(requestId: alone), IncomingAccessRequest(requestId: both), IncomingAccessRequest(requestId: third)] = w.accessRequests;
+    w.dispose();
+
+    // saved by another answer and closed without a poll: still held
+    final idle = connector(store, modules: AccessModule.address | AccessModule.appHistory);
+    expect(await idle.open(), isA<Done<void>>());
+    expect(await idle.grantAccess(third, 0), isA<Done<void>>());
+    final declined = (await app.nextEvent() as EventAccessGrant).grant;
+    expect((hexOf(declined.requestId), declined.granted), (hexOf(third), AccessModule.address));
+    idle.dispose();
+
+    final fewer = connector(store, modules: AccessModule.address | AccessModule.appHistory);
+    expect(await fewer.open(), isA<Done<void>>());
+    expect(fewer.accessRequests.map((r) => r.requestIdHex), [hexOf(both)], reason: 'nothing to show for signIn');
+    final first = (await answerOf(fewer, app) as EventAccessGrant).grant;
+    expect((hexOf(first.requestId), first.granted, first.since), (hexOf(alone), AccessModule.address, 0));
+    expect(await fewer.grantAccess(both, AccessModule.appHistory), isA<Done<void>>());
+    expect((await answerOf(fewer, app) as EventAccessGrant).grant.granted, AccessModule.address | AccessModule.appHistory);
+    expect(await fewer.withdrawAccess(AccessModule.address), isA<Done<void>>());
+    expect((await answerOf(fewer, app) as EventAccessGrant).grant.granted, AccessModule.appHistory);
+    fewer.dispose();
+    app.close();
+  });
+
   test('a transparent or failing session address leaves the query unanswered and is asked again', () async {
     var answer = 'tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU';
     final (w, app, _) = await paired(sessionAddress: () async {

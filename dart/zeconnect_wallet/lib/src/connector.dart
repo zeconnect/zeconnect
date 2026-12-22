@@ -161,14 +161,26 @@ final class TxReport {
 /// record. Throwing answers [RequestReport.inDoubt].
 typedef RequestStatusHandler = Future<RequestReport> Function(Uint8List requestId);
 
+/// Answers a request restored from the store that the core's rules now
+/// refuse, and which is therefore never offered in [WalletConnector.requests]:
+/// what the wallet's record says it answered or signed, or [NotBuilt] when
+/// the wallet knows it signed nothing for [requestId]. Throwing, or an answer
+/// the core refuses, is sent as [BuiltUnsent] with no txid (§6.3, in doubt).
+typedef RefusedRequestHandler = Future<Answer> Function(Uint8List requestId);
+
 /// Answers, for each of [txids] (explorer byte order) and in that order,
 /// where it stands in the wallet's history. Throwing, or returning a list
 /// of another length, answers [TxReport.unread] for every txid.
 typedef TxStatusHandler = Future<List<TxReport>> Function(List<Uint8List> txids);
 
+/// The reason sent with a restored request that is answered not built because
+/// the core's rules refuse one of its payees.
+const refusedPayeeReason = 'The wallet can no longer pay an address in this request.';
+
 /// Module bits of ACCESS §2.1.
 abstract final class AccessModule {
-  /// The session's own shielded address (ACCESS §4).
+  /// The session's own address, a Unified Address with an Orchard receiver
+  /// (ACCESS §4).
   static const address = 1 << 0;
 
   /// Signing in to an origin with a key of its own (ACCESS §5).
@@ -214,8 +226,9 @@ final class HistoryPage {
 /// The session's own address (ACCESS §4): a Unified Address with an Orchard
 /// receiver and no transparent one, for the session's network,
 /// given to no other session. Asked once per session; the answer is kept
-/// and given to every later AddressQuery of the session. Throwing leaves
-/// the query unanswered and is asked again at the next query.
+/// and given to every later AddressQuery of the session, and asked for again
+/// only when the core refuses the one kept. Throwing leaves the query
+/// unanswered and is asked again at the next query.
 typedef SessionAddressHandler = Future<String> Function();
 
 /// Answers a page of history (ACCESS §6, §7). Throwing, or a page the core
@@ -249,6 +262,7 @@ class WalletConnector extends ChangeNotifier {
     this.approveTimeout = const Duration(seconds: 120),
     this.requestStatus,
     this.txStatus,
+    this.refusedRequest,
     this.accessModules = 0,
     this.sessionAddress,
     this.history,
@@ -288,6 +302,11 @@ class WalletConnector extends ChangeNotifier {
   /// Answers TxStatusQuery (§6.5); required when [wallet] declares
   /// `queries`.
   final TxStatusHandler? txStatus;
+
+  /// Answers a restored request the core's rules now refuse. Without it the
+  /// answer is [requestStatus]'s, where a request it reports unknown is in
+  /// doubt; without either it is in doubt.
+  final RefusedRequestHandler? refusedRequest;
 
   /// The modules of ACCESS §2.1 this wallet offers ([AccessModule] bits);
   /// nonzero only with a hello that declares `access`. Each needs its
@@ -396,12 +415,24 @@ class WalletConnector extends ChangeNotifier {
   /// have its message key and mailbox id used again by the restored state.
   final Set<StoredFrame> _durable = Set.identity();
   final List<IncomingRequest> _requests = [];
+
+  /// Restored requests with a payee the core's rules refuse: never offered,
+  /// answered by the next [poll] ([refusedRequest]).
+  final List<IncomingRequest> _refused = [];
   final List<IncomingSwapRequest> _swapRequests = [];
   final List<IncomingAccessRequest> _accessRequests = [];
+
+  /// Restored AccessRequests naming no module this wallet offers and the
+  /// session lacks: nothing to show, answered by the next [poll].
+  final List<IncomingAccessRequest> _emptyAccessRequests = [];
   final List<IncomingSignIn> _signIns = [];
   String? _sessionAddress;
   int? _pairedAt;
   final List<MailboxRef> _deletes = [];
+
+  /// Those of [_deletes] that belong to the pairing under way. They are
+  /// retried from memory and saved only once [confirm] stores the pairing.
+  final Set<MailboxRef> _handshakeDeletes = Set.identity();
   MailboxException? _deleteFailure;
   Uint8List? _saved;
 
@@ -514,6 +545,10 @@ class WalletConnector extends ChangeNotifier {
   // ------------------------------------------------------------ persistence
 
   Future<void> _save() async {
+    final deletes = [
+      for (final d in _deletes)
+        if (!_handshakeDeletes.contains(d)) d,
+    ];
     final st = WalletState(
       relay: _session == null ? null : _relay,
       routes: [
@@ -521,17 +556,17 @@ class WalletConnector extends ChangeNotifier {
           if (_session != null && _relay != null) _relay!,
           for (final f in _inbox) f.relay,
           for (final f in _outbox) f.relay,
-          for (final d in _deletes) d.relay,
+          for (final d in deletes) d.relay,
         })
           if (_routes[r] != null) _routes[r]!,
       ],
       session: _session?.toBytes().bytes,
       inbox: _inbox,
       outbox: _outbox,
-      requests: _requests,
+      requests: [..._refused, ..._requests],
       swapRequests: _swapRequests,
-      deletes: _deletes,
-      accessRequests: _accessRequests,
+      deletes: deletes,
+      accessRequests: [..._emptyAccessRequests, ..._accessRequests],
       signIns: _signIns,
       sessionAddress: _session == null ? null : _sessionAddress,
       pairedAt: _session == null ? null : _pairedAt,
@@ -551,7 +586,9 @@ class WalletConnector extends ChangeNotifier {
     _durable.addAll(_outbox);
   }
 
-  /// Restores the persisted state. Call once, before any other action. When
+  /// Restores the persisted state. A saved request is offered again only when
+  /// it meets the core's rules now; any other is answered by the next [poll].
+  /// Call once, before any other action. When
   /// it is refused (the store failed, or holds a blob this version cannot
   /// read) every other action stays refused and the store is left as it is.
   Future<Outcome<void>> open() => _act(opening: true, () async {
@@ -589,9 +626,14 @@ class WalletConnector extends ChangeNotifier {
           _session = s;
           _relay = st.relay;
           _inbox.addAll(st.inbox);
-          _requests.addAll(st.requests);
+          final info = s.info();
+          for (final r in st.requests) {
+            (_payable(r, info.wallet) ? _requests : _refused).add(r);
+          }
           _swapRequests.addAll(st.swapRequests);
-          _accessRequests.addAll(st.accessRequests);
+          for (final r in st.accessRequests) {
+            (_asksForSomething(r.modules, info.granted) ? _accessRequests : _emptyAccessRequests).add(r);
+          }
           _signIns.addAll(st.signIns);
           _sessionAddress = st.sessionAddress;
           _pairedAt = st.pairedAt;
@@ -599,6 +641,68 @@ class WalletConnector extends ChangeNotifier {
         }
         return const Done(null);
       });
+
+  /// Whether the core accepts every payee of [r] for the wallet declared at
+  /// pairing (§6.2 rules 1, 2 and 7).
+  static bool _payable(IncomingRequest r, WalletHello declared) {
+    try {
+      for (final p in r.payments) {
+        checkPayee(p.address, declared.network, declared.nu63);
+      }
+      return true;
+    } on ConnectErrorException {
+      return false;
+    }
+  }
+
+  /// Whether an AccessRequest for [modules] has anything for the person to
+  /// decide, given what the session was [granted] (ACCESS §2.2).
+  bool _asksForSomething(int modules, int granted) => modules & accessModules & ~granted != 0;
+
+  /// Queues the answers of restored requests that are not offered to the
+  /// person: [_refused] and [_emptyAccessRequests].
+  Future<void> _answerRestored() async {
+    final s = _session;
+    if (s == null) return;
+    while (_refused.isNotEmpty) {
+      final id = _refused.first.requestId;
+      final answer = await _refusedAnswer(id);
+      if (_disposed) return;
+      Outgoing? out;
+      try {
+        out = s.sendResult(_paymentResult(id, answer));
+      } on ConnectErrorExceptionUnknownRequest catch (e) {
+        lastError = e; // the session holds no such request: nothing to answer
+      } on ConnectErrorException catch (e) {
+        lastError = e;
+        out = s.sendResult(_paymentResult(id, const BuiltUnsent()));
+      }
+      _refused.removeAt(0);
+      if (out != null) _outbox.add(StoredFrame(_relay!, out.id, out.frame));
+      await _save();
+    }
+    while (_emptyAccessRequests.isNotEmpty) {
+      final r = _emptyAccessRequests.removeAt(0);
+      _answerUnchanged(s, _relay!, r.requestId);
+      await _save();
+    }
+  }
+
+  Future<Answer> _refusedAnswer(Uint8List requestId) async {
+    try {
+      if (refusedRequest case final h?) return await h(requestId);
+      final r = await requestStatus?.call(requestId);
+      return switch (r?.state) {
+        RequestState.declined => const Declined(),
+        RequestState.notBuilt => const NotBuilt(refusedPayeeReason),
+        RequestState.broadcast || RequestState.mined => Broadcast(r!.txid ?? Uint8List(32)),
+        _ => BuiltUnsent(txid: r?.txid),
+      };
+    } on Object catch (e) {
+      lastError = e;
+      return const BuiltUnsent();
+    }
+  }
 
   // ------------------------------------------------------------- pairing
 
@@ -699,7 +803,11 @@ class WalletConnector extends ChangeNotifier {
     await _dropUnapproved();
   }
 
+  /// Drops the pairing under way. Its handshake frames still to be deleted
+  /// expire at the directory's retention bound (§3).
   void _endPairing() {
+    _deletes.removeWhere(_handshakeDeletes.contains);
+    _handshakeDeletes.clear();
     _pairing?.close();
     _unconfirmed?.close();
     _pairing = null;
@@ -718,15 +826,30 @@ class WalletConnector extends ChangeNotifier {
     phase = WalletPhase.idle;
   }
 
-  /// Deletes a handshake frame once the pairing has consumed it. The pairing
-  /// lives in memory only, so a failed DELETE is not retried; the frame
-  /// expires at the directory's retention bound (§3).
+  /// Deletes a handshake frame the pairing refused, once: a DELETE sent again
+  /// later could remove a good frame stored at the same id since.
   Future<void> _dropHandshakeFrame(Mailbox mb, Uint8List id) async {
     try {
       await mb.delete(id);
     } on MailboxException catch (e) {
       lastError = e;
     }
+  }
+
+  /// Deletes a handshake frame the pairing consumed. A DELETE that fails is
+  /// retried by [poll] while the pairing lasts, and with the session after it.
+  Future<void> _deleteConsumed(Mailbox mb, Uint8List id) async {
+    final ref = MailboxRef(mb.route.relay, id);
+    _deletes.add(ref);
+    _handshakeDeletes.add(ref);
+    try {
+      await mb.delete(id);
+    } on MailboxException catch (e) {
+      lastError = e;
+      return;
+    }
+    _deletes.remove(ref);
+    _handshakeDeletes.remove(ref);
   }
 
   /// GET message 0, PUT message 1, then look for message 2. Message 1 is
@@ -750,7 +873,7 @@ class WalletConnector extends ChangeNotifier {
         await _dropHandshakeFrame(mb, sc.msg0Id);
         rethrow;
       }
-      await _dropHandshakeFrame(mb, sc.msg0Id);
+      await _deleteConsumed(mb, sc.msg0Id);
     }
     if (!_msg1Sent) {
       await mb.put(_msg1!.id, _msg1!.frame);
@@ -779,18 +902,22 @@ class WalletConnector extends ChangeNotifier {
       lastError = e;
       return;
     }
-    await _dropHandshakeFrame(mb, sc.msg2Id);
     _unconfirmed = p.session();
-    // A pairing of §2.2 stays open: its return is taken from it only once
-    // the person approves, in [confirm].
-    if (!paired.handoff) {
-      p.close();
-      _pairing = null;
+    try {
+      await _deleteConsumed(mb, sc.msg2Id);
+    } finally {
+      // Whatever the DELETE throws, the handshake is complete.
+      // A pairing of §2.2 stays open: its return is taken from it only once
+      // the person approves, in [confirm].
+      if (!paired.handoff) {
+        p.close();
+        _pairing = null;
+      }
+      app = paired.app;
+      confirmationCode = paired.confirmationCode;
+      handoff = paired.handoff;
+      phase = WalletPhase.confirming;
     }
-    app = paired.app;
-    confirmationCode = paired.confirmationCode;
-    handoff = paired.handoff;
-    phase = WalletPhase.confirming;
   }
 
   /// The wake to open now, cleared once taken (§2.2). After opening it the
@@ -827,9 +954,12 @@ class WalletConnector extends ChangeNotifier {
         _relay = _scanned!.route.relay;
         _pairedAt = _clock();
         _sessionAddress = null;
+        final unsaved = _handshakeDeletes.toList();
+        _handshakeDeletes.clear();
         try {
           await _save();
         } on Object {
+          _handshakeDeletes.addAll(unsaved);
           _session = null;
           _relay = null;
           _pairedAt = null;
@@ -895,21 +1025,24 @@ class WalletConnector extends ChangeNotifier {
         final key = hexOf(requestId);
         final i = _requests.indexWhere((r) => r.requestIdHex == key);
         if (i < 0) throw const ConnectErrorExceptionUnknownRequest();
-        final zero = Uint8List(32);
-        final result = switch (answer) {
-          Broadcast(:final txid) => PaymentResult(
-              requestId: requestId, status: ResultStatus.broadcast, txid: txid, reason: ''),
-          Declined(:final reason) => PaymentResult(
-              requestId: requestId, status: ResultStatus.declined, txid: zero, reason: reason),
-          NotBuilt(:final reason) => PaymentResult(
-              requestId: requestId, status: ResultStatus.notBuilt, txid: zero, reason: reason),
-          BuiltUnsent(:final txid, :final reason) => PaymentResult(
-              requestId: requestId, status: ResultStatus.builtUnsent, txid: txid ?? zero, reason: reason),
-        };
-        final out = s.sendResult(result);
+        final out = s.sendResult(_paymentResult(requestId, answer));
         _requests.removeAt(i);
         return _send(StoredFrame(_relay!, out.id, out.frame));
       });
+
+  static PaymentResult _paymentResult(Uint8List requestId, Answer answer) {
+    final zero = Uint8List(32);
+    return switch (answer) {
+      Broadcast(:final txid) =>
+        PaymentResult(requestId: requestId, status: ResultStatus.broadcast, txid: txid, reason: ''),
+      Declined(:final reason) =>
+        PaymentResult(requestId: requestId, status: ResultStatus.declined, txid: zero, reason: reason),
+      NotBuilt(:final reason) =>
+        PaymentResult(requestId: requestId, status: ResultStatus.notBuilt, txid: zero, reason: reason),
+      BuiltUnsent(:final txid, :final reason) =>
+        PaymentResult(requestId: requestId, status: ResultStatus.builtUnsent, txid: txid ?? zero, reason: reason),
+    };
+  }
 
   /// Answers swap payment request [requestId] once (SWAP §2). [deposit] is
   /// required with [Broadcast] and [BuiltUnsent], where a deposit was
@@ -1040,8 +1173,10 @@ class WalletConnector extends ChangeNotifier {
     _relay = null;
     _inbox.clear();
     _requests.clear();
+    _refused.clear();
     _swapRequests.clear();
     _accessRequests.clear();
+    _emptyAccessRequests.clear();
     _signIns.clear();
     _sessionAddress = null;
     _pairedAt = null;
@@ -1054,6 +1189,7 @@ class WalletConnector extends ChangeNotifier {
   /// here. A failure stops it and does not stop the caller: what is left is
   /// retried by the next [poll], which reports it as [Deferred].
   Future<void> _flushDeletes() async {
+    _deleteFailure = null;
     while (_deletes.isNotEmpty) {
       final d = _deletes.first;
       try {
@@ -1064,21 +1200,26 @@ class WalletConnector extends ChangeNotifier {
         break;
       }
       _deletes.removeAt(0);
+      _handshakeDeletes.remove(d);
     }
     await _save();
   }
 
-  /// One round: send the outbox, delete what was fetched, continue a
+  /// One round: answer restored requests the rules now refuse, send the
+  /// outbox, delete what was fetched, continue a
   /// handshake or fetch session frames, and start a rekey when one is due
   /// (§5.3).
   Future<Outcome<void>> poll() => _act(polling: true, () async {
         MailboxException? failed;
+        await _answerRestored();
         try {
           await _flush();
         } on MailboxException catch (e) {
           failed = e;
         }
-        await _flushDeletes();
+        // While the app has its turn (§2.2) DELETEs wait too.
+        final deletes = !_parked;
+        if (deletes) await _flushDeletes();
         final reaches = phase == WalletPhase.handshaking || phase == WalletPhase.paired;
         switch (phase) {
           case WalletPhase.handshaking:
@@ -1093,7 +1234,7 @@ class WalletConnector extends ChangeNotifier {
           case WalletPhase.idle:
             break;
         }
-        if (_deletes.isNotEmpty) failed ??= _deleteFailure;
+        if (deletes && _deletes.isNotEmpty) failed ??= _deleteFailure;
         if (failed != null) throw failed;
         // The mailbox answered a round that fetched from it: an earlier
         // failure to reach it is over.
@@ -1212,16 +1353,11 @@ class WalletConnector extends ChangeNotifier {
         // The core opened it, forgetting its oldest open request past 4
         // (ACCESS §2.2), whether or not the person is asked.
         if (_accessRequests.length >= 4) _accessRequests.removeAt(0);
-        if (modules & accessModules & ~s.info().granted == 0) {
+        if (!_asksForSomething(modules, s.info().granted)) {
           // Nothing to show: modules 0 (how the app learns what is
           // supported), or nothing this wallet offers that the session
           // lacks. Answered at once with the grant unchanged (ACCESS §2.2).
-          try {
-            final out = _grant(s, requestId, s.info().granted, s.info().fullHistorySince);
-            _outbox.add(StoredFrame(f.relay, out.id, out.frame));
-          } on ConnectErrorException catch (e) {
-            lastError = e;
-          }
+          _answerUnchanged(s, f.relay, requestId);
         } else {
           _accessRequests.add(IncomingAccessRequest(requestId, modules));
         }
@@ -1302,16 +1438,46 @@ class WalletConnector extends ChangeNotifier {
     }
   }
 
-  Outgoing _grant(Session s, Uint8List? requestId, int granted, int since) => s.grantAccess(
-      AccessDecision(requestId: requestId, supported: accessModules, granted: granted, since: since));
+  /// Seals a grant of [granted]. A module the session holds and this wallet
+  /// no longer offers is left out: `granted` holds only bits of `supported`
+  /// (ACCESS §2.2), and the core refuses any other grant.
+  Outgoing _grant(Session s, Uint8List? requestId, int granted, int since) {
+    final held = granted & accessModules;
+    return s.grantAccess(AccessDecision(
+        requestId: requestId,
+        supported: accessModules,
+        granted: held,
+        since: held & AccessModule.fullHistory != 0 ? since : 0));
+  }
 
-  /// Asks [sessionAddress] once per session and answers with what it gave.
-  /// A handler that throws, or an address the core refuses, leaves the query
+  /// Queues the answer to an AccessRequest with nothing for the person to
+  /// decide: the grant as it stands.
+  void _answerUnchanged(Session s, String relay, Uint8List requestId) {
+    try {
+      final info = s.info();
+      final out = _grant(s, requestId, info.granted, info.fullHistorySince);
+      _outbox.add(StoredFrame(relay, out.id, out.frame));
+    } on ConnectErrorException catch (e) {
+      lastError = e;
+    }
+  }
+
+  /// Asks [sessionAddress] once per session and answers with what it gave;
+  /// it is asked again when the core refuses the address kept. A handler
+  /// that throws, or an address the core refuses, leaves the query
   /// unanswered: AddressAnswer has no unread state.
   Future<Outgoing?> _answerAddress(Session s, Uint8List queryId) async {
+    Outgoing seal(String address) => s.answerAddress(AddressAnswer(queryId: queryId, address: address));
     try {
-      final address = _sessionAddress ?? await sessionAddress!();
-      final out = s.answerAddress(AddressAnswer(queryId: queryId, address: address));
+      if (_sessionAddress case final kept?) {
+        try {
+          return seal(kept);
+        } on ConnectErrorException catch (e) {
+          lastError = e;
+        }
+      }
+      final address = await sessionAddress!();
+      final out = seal(address);
       _sessionAddress = address;
       return out;
     } on Object catch (e) {

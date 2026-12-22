@@ -8,20 +8,26 @@
 //! `web/tools/build.sh` built with `--features dev-relay`, served at `/pkg/`,
 //! and IMPORT_MAP the import map naming its entry points. The page, the mailbox and the relay each
 //! listen on their own loopback port, so every mailbox call the page makes
-//! is a cross-origin fetch. The page loses calls to the relay: each is,
+//! is a cross-origin fetch. The page is given the address of a [`Front`] for
+//! each server: a listener that lists every request it gets and passes it to
+//! the real server, so a request to the wrong one is answered as it would be
+//! in use, and is seen. The page loses calls to the relay: each is,
 //! with chance one in four, never sent, and with chance one in four loses
 //! its answer after reaching the mailbox (a fixed-seed draw). Exits 0 when
 //! the page paired, got the wallet's result and the answer to its status
 //! query, the wallet saw the request the page made, the access block
 //! paired view-only, asked for the address and history and logged the
-//! wallet's answers, and both kinds of lost call happened; otherwise 1,
-//! naming the step.
+//! wallet's answers, both kinds of lost call happened, a page with a relay
+//! of its own used only that one, a redirect and an error page in place of
+//! the key configuration were lost answers, and no request of the page
+//! reached the directory; otherwise 1, naming the step.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use zcash_address::unified::{self, Encoding, Receiver as Rcv, Revision, Uitem};
@@ -39,6 +45,10 @@ const TIMEOUT: Duration = Duration::from_secs(90);
 const AMOUNT_ZAT: u64 = 10_000;
 const TXID: [u8; 32] = [0x42; 32];
 const HEIGHT: u32 = 3_000_000;
+
+/// Statuses a relay redirects with in turn. A browser follows none but the
+/// last five, and hands a page the first as an answer.
+const REDIRECTS: [u16; 6] = [300, 301, 302, 303, 307, 308];
 
 const HARNESS: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8">
@@ -86,6 +96,31 @@ try {
   } catch (e) {
     await report("mismatch", `retry ${e.retry}`);
   }
+  // One GET, and what a second one gives on the same client.
+  const twice = async (ohttpRelay, options) => {
+    const m = new Mailbox({ relay: q.get("relay"), ohttpRelay, keysHash: bytes(q.get("keysHash")) }, options);
+    const id = crypto.getRandomValues(new Uint8Array(16));
+    const once = () => m.get(id).then(String, (e) => `${e.constructor.name} ${e.status} ${e.retry}`);
+    return `${await once()}, ${await once()}`;
+  };
+  // The page's own relay, with and without a trailing "/": every operation,
+  // and no use of the route's relay when it is down.
+  const own = [];
+  for (const base of [q.get("own"), q.get("own") + "/"]) {
+    const m = new Mailbox({ relay: q.get("relay"), ohttpRelay: q.get("unused"), keysHash: bytes(q.get("keysHash")) }, { ohttpRelay: base });
+    const id = crypto.getRandomValues(new Uint8Array(16));
+    const frame = new Uint8Array(4096).fill(7);
+    await m.put(id, frame);
+    own.push(hex(await m.get(id)) === hex(frame));
+    await m.delete(id);
+    own.push(await m.get(id));
+  }
+  own.push(await twice(q.get("unused"), { ohttpRelay: q.get("faulty") + "/down" }));
+  for (const bad of ["", "ohttp.example", "http://ohttp.example", "https://o.example/?a"]) {
+    try { new Mailbox(mailbox.route, { ohttpRelay: bad }); own.push(`${bad} taken`); } catch (e) { own.push(e.name); }
+  }
+  await report("own", own.join("; "));
+  for (const path of q.get("cases").split(" ")) await report("case", `${path}: ${await twice(q.get("faulty") + path)}`);
   // The access block runs at import, with this page's `mailbox` and `page`;
   // what it logs is reported, bytes as hex.
   const logs = [];
@@ -166,13 +201,20 @@ fn serve_page(listener: TcpListener, pkg: PathBuf, page: String, blocks: Blocks,
     }
 }
 
-fn answer(mut s: TcpStream, pkg: &Path, page: &str, blocks: &Blocks, reports: &Sender<(String, String)>) -> std::io::Result<()> {
+struct Request {
+    method: String,
+    path: String,
+    content_type: String,
+    body: Vec<u8>,
+}
+
+fn read_request(s: &TcpStream) -> std::io::Result<Request> {
     let mut r = BufReader::new(s.try_clone()?);
     let mut line = String::new();
     r.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
-    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("").to_owned());
-    let mut len = 0usize;
+    let (method, path) = (parts.next().unwrap_or("").to_owned(), parts.next().unwrap_or("").to_owned());
+    let (mut len, mut content_type) = (0usize, String::new());
     loop {
         let mut h = String::new();
         if r.read_line(&mut h)? == 0 || h == "\r\n" {
@@ -181,11 +223,114 @@ fn answer(mut s: TcpStream, pkg: &Path, page: &str, blocks: &Blocks, reports: &S
         if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
             len = v.trim().parse().unwrap_or(0);
         }
+        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-type:") {
+            content_type = v.trim().to_owned();
+        }
     }
     let mut body = vec![0u8; len.min(1 << 20)];
     r.read_exact(&mut body)?;
+    Ok(Request { method, path, content_type, body })
+}
+
+/// What a [`Front`] does with a request.
+enum Reply {
+    /// Passes it to the server at this URL and returns its answer.
+    Pass(String),
+    /// Passes it on, and returns the answer under this status with a
+    /// `Location`.
+    Redirect(String, u16, String),
+    /// Answers this status, content type and body itself.
+    Say(u16, &'static str, &'static str),
+}
+
+/// A listener the page can reach, in front of a real server.
+struct Front {
+    origin: String,
+    /// Every request as `METHOD path`, CORS preflights included.
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Front {
+    /// `reply` is given the method, the path and how many earlier requests
+    /// had both.
+    fn start(agent: &ureq::Agent, reply: impl Fn(&str, &str, usize) -> Reply + Send + Sync + 'static) -> Result<Front> {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let origin = format!("http://{}", listener.local_addr().map_err(|e| e.to_string())?);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (agent, log, reply) = (agent.clone(), seen.clone(), Arc::new(reply));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (agent, log, reply) = (agent.clone(), log.clone(), reply.clone());
+                std::thread::spawn(move || {
+                    let _ = front_answer(stream, &agent, &log, &*reply);
+                });
+            }
+        });
+        Ok(Front { origin, seen })
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+
+fn front_answer(
+    mut s: TcpStream,
+    agent: &ureq::Agent,
+    log: &Mutex<Vec<String>>,
+    reply: &impl Fn(&str, &str, usize) -> Reply,
+) -> std::io::Result<()> {
+    let r = read_request(&s)?;
+    if r.method.is_empty() {
+        return Ok(()); // a connection opened and not used
+    }
+    let line = format!("{} {}", r.method, r.path);
+    let earlier = {
+        let mut log = log.lock().map_err(|_| std::io::Error::other("log"))?;
+        let n = log.iter().filter(|l| **l == line).count();
+        log.push(line);
+        n
+    };
+    // CORS as mailbox/src/http.rs answers it.
+    if r.method == "OPTIONS" {
+        return s.write_all(
+            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST\r\n\
+              Access-Control-Allow-Headers: content-type\r\nConnection: close\r\n\r\n",
+        );
+    }
+    let pass = |url: &str| -> std::result::Result<(u16, String, Vec<u8>), ureq::Error> {
+        let mut a = if r.method == "GET" {
+            agent.get(url).call()?
+        } else {
+            agent.post(url).header("Content-Type", &r.content_type).send(&r.body[..])?
+        };
+        let ctype = a.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("text/plain").to_owned();
+        Ok((a.status().as_u16(), ctype, a.body_mut().read_to_vec()?))
+    };
+    let failed = |_| (502, "text/plain".to_owned(), Vec::new());
+    let (status, ctype, out, location) = match reply(&r.method, &r.path, earlier) {
+        Reply::Pass(url) => {
+            let (st, ct, b) = pass(&url).unwrap_or_else(failed);
+            (st, ct, b, String::new())
+        }
+        Reply::Redirect(url, status, to) => {
+            let (_, ct, b) = pass(&url).unwrap_or_else(failed);
+            (status, ct, b, format!("Location: {to}\r\n"))
+        }
+        Reply::Say(st, ct, b) => (st, ct.to_owned(), b.as_bytes().to_vec(), String::new()),
+    };
+    write!(
+        s,
+        "HTTP/1.1 {status} Answer\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: {ctype}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        out.len()
+    )?;
+    s.write_all(&out)
+}
+
+fn answer(mut s: TcpStream, pkg: &Path, page: &str, blocks: &Blocks, reports: &Sender<(String, String)>) -> std::io::Result<()> {
+    let Request { method, path, body, .. } = read_request(&s)?;
     let path = path.split('?').next().unwrap_or("");
-    let (status, ctype, out): (&str, &str, Vec<u8>) = match (method, path) {
+    let (status, ctype, out): (&str, &str, Vec<u8>) = match (method.as_str(), path) {
         ("GET", "/") => ("200 OK", "text/html", page.as_bytes().to_vec()),
         ("GET", "/pkg/usage.js") => ("200 OK", "text/javascript", blocks.usage.as_bytes().to_vec()),
         ("GET", "/pkg/access.js") => ("200 OK", "text/javascript", blocks.access.as_bytes().to_vec()),
@@ -342,6 +487,7 @@ fn run() -> Result<()> {
         return Err("the gateway serves another configuration than the one printed".into());
     }
 
+    let net_agent = agent.clone();
     let page_listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let page_port = page_listener.local_addr().map_err(|e| e.to_string())?.port();
     let (tx, reports) = channel();
@@ -351,8 +497,45 @@ fn run() -> Result<()> {
     let address = unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Rcv::Orchard([7; 43]))])
         .map_err(|e| e.to_string())?
         .encode(&NetworkType::Test);
+    // What the page reaches: the directory, the offer's relay, a relay of the
+    // page's own open to any directory (§3.1), a route's relay that an own
+    // relay replaces, and a relay that misbehaves by path.
+    let up = format!("http://127.0.0.1:{mp}");
+    let directory = Front::start(&net_agent, move |_, path, _| Reply::Pass(format!("{up}{path}")))?;
+    let to = relay.clone();
+    let offered = Front::start(&net_agent, move |_, _, _| Reply::Pass(to.clone()))?;
+    let (to, want) = (gateway.clone(), format!("/{}", directory.origin));
+    let own = Front::start(&net_agent, move |_, path, _| {
+        if path == want { Reply::Pass(to.clone()) } else { Reply::Say(404, "text/plain", "") }
+    })?;
+    let to = relay.clone();
+    let unused = Front::start(&net_agent, move |_, _, _| Reply::Pass(to.clone()))?;
+    let (to, elsewhere) = (relay.clone(), format!("{}{GATEWAY_PATH}", directory.origin));
+    let faulty = Front::start(&net_agent, move |method, path, earlier| {
+        let pass = || Reply::Pass(to.clone());
+        let mut parts = path.trim_start_matches('/').split('/');
+        match (parts.next().unwrap_or(""), method) {
+            ("down", _) => Reply::Say(502, "text/plain", ""),
+            ("GET" | "POST", m) if path[1..].starts_with(m) => {
+                let status = parts.next().and_then(|s| s.parse().ok()).unwrap_or(307);
+                Reply::Redirect(to.clone(), status, elsewhere.clone())
+            }
+            ("empty", "GET") if earlier == 0 => Reply::Say(502, "text/plain", ""),
+            ("html", "GET") if earlier == 0 => Reply::Say(200, "text/html", "<html>"),
+            ("other", "GET") => Reply::Say(200, "application/ohttp-keys", "another configuration"),
+            _ => pass(),
+        }
+    })?;
+    let redirects = ["GET", "POST"].iter().flat_map(|m| REDIRECTS.map(|s| format!("/{m}/{s}")));
+    let cases: Vec<String> = redirects.chain(["/empty", "/html", "/other", "/plain"].map(String::from)).collect();
     let url = format!(
-        "http://127.0.0.1:{page_port}/?relay=http://127.0.0.1:{mp}&ohttp={relay}&keysHash={printed}&address={address}&zat={AMOUNT_ZAT}"
+        "http://127.0.0.1:{page_port}/?relay={}&ohttp={}/&own={}&unused={}/&faulty={}&cases={}&keysHash={printed}&address={address}&zat={AMOUNT_ZAT}",
+        directory.origin,
+        offered.origin,
+        own.origin,
+        unused.origin,
+        faulty.origin,
+        cases.join("+")
     );
     let profile = std::env::temp_dir().join(format!("zeconnect-web-e2e-{}", std::process::id()));
     let _chrome = Kill(
@@ -409,6 +592,26 @@ fn run() -> Result<()> {
     }
     println!("page: other key configuration refused, not retried");
 
+    let got = expect(&reports, "own", end)?;
+    let lost = "MailboxError 0 true";
+    let want = format!("true; ; true; ; {}; TypeError; TypeError; TypeError; TypeError", [lost, lost].join(", "));
+    if got != want {
+        return Err(format!("with a relay of its own the page got {got:?}, want {want:?}"));
+    }
+    for case in &cases {
+        let got = expect(&reports, "case", end)?;
+        let want = match case.as_str() {
+            "/other" => "MailboxError 0 false, MailboxError 0 false".to_owned(),
+            "/empty" | "/html" => format!("{lost}, null"),
+            "/plain" => "null, null".to_owned(),
+            _ => format!("{lost}, {lost}"),
+        };
+        if got != format!("{case}: {want}") {
+            return Err(format!("a relay answering {case} gave the page {got:?}, want {want:?}"));
+        }
+    }
+    println!("page: {} relay answers taken as they should be", cases.len());
+
     // The access block: a view-only pairing, the grant it asks for, the
     // address and a page of history.
     let mut v = pair_wallet(&net, &reports, CAP_ACCESS | CAP_VIEW_ONLY, end)?;
@@ -459,6 +662,17 @@ fn run() -> Result<()> {
         return Err(format!("the page injected no fault of one kind (unsent {unsent}, lost {lost})"));
     }
     println!("page: retried {unsent} unsent and {lost} lost calls");
+    for (front, what) in [(&directory, "the directory"), (&unused, "the route's relay in place of its own")] {
+        if let [first, ..] = &front.seen()[..] {
+            return Err(format!("the page sent {} requests to {what}, the first {first}", front.seen().len()));
+        }
+    }
+    let through_own = format!(" /{}", directory.origin);
+    let seen = own.seen();
+    if seen.is_empty() || !seen.iter().all(|l| l.ends_with(&through_own)) {
+        return Err(format!("the page's own relay saw {seen:?}"));
+    }
+    println!("page: {} requests to the offer's relay, {} to its own, none to the directory", offered.seen().len(), seen.len());
     let _ = std::fs::remove_dir_all(&profile);
     Ok(())
 }

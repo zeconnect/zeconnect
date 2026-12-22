@@ -22,8 +22,8 @@ class MailboxException implements Exception {
   MailboxException(this.status, this.what);
 
   /// HTTP status of the mailbox answer, or 0 when no mailbox answer arrived
-  /// (no connection, an answer that was not an encapsulated response, or
-  /// one that did not open: §3.1 treats these as a lost answer).
+  /// (no connection, a redirect, an answer that was not an encapsulated
+  /// response, or one that did not open: §3.1 treats these as a lost answer).
   final int status;
   final String what;
 
@@ -69,24 +69,31 @@ class Mailbox {
       _keys ?? await (_fetchingKeys ??= _fetchKeys(what).whenComplete(() => _fetchingKeys = null));
 
   Future<Uint8List> _fetchKeys(String what) async {
-    final http.Response r;
-    try {
-      r = await sendCapped(
-              _client,
-              http.Request('GET', _target)
-                ..headers['Accept'] = 'application/ohttp-keys',
-              maxKeysLen)
-          .timeout(_timeout);
-    } on Exception {
-      throw MailboxException(0, '$what keys');
-    }
-    // Only the configuration the offer pins is used, whatever the status.
+    final r = await _exchange(
+        http.Request('GET', _target)..headers['Accept'] = 'application/ohttp-keys', maxKeysLen, '$what keys');
+    if (r.statusCode != 200) throw MailboxException(0, '$what keys');
+    // Only the configuration the offer pins is used (§3.1). A body of
+    // another type is an error page, not another configuration.
     final keys = r.bodyBytes;
     if (!_equal(ohttpKeysHash(OhttpBytes(bytes: keys)).bytes, route.keysHash)) {
-      // Not the configuration the offer names: never used (§3.1).
-      throw MailboxException(0, '$what keys do not match the offer');
+      final type = (r.headers['content-type'] ?? '').split(';').first.trim().toLowerCase();
+      throw MailboxException(0, type == 'application/ohttp-keys' ? '$what keys do not match the offer' : '$what keys');
     }
     return _keys = keys;
+  }
+
+  /// Sends [request] through the wallet's client. Whatever the client throws
+  /// is a lost answer, of any type (an exception, or a plain value such as a
+  /// String from a native bridge), except an [Error]: that is a defect in the
+  /// program and is passed on as it is.
+  Future<http.Response> _exchange(http.Request request, int cap, String what) async {
+    try {
+      return await sendCapped(_client, request, cap).timeout(_timeout);
+    } on Error {
+      rethrow;
+    } on Object {
+      throw MailboxException(0, what);
+    }
   }
 
   Future<MailboxAnswer> _call(MailboxOp op, Uint8List id, Uint8List frame, String what) async {
@@ -95,18 +102,12 @@ class Mailbox {
     }
     final keys = await _gatewayKeys(what);
     final req = OhttpRequest.create(MailboxCall(keys: keys, keysHash: route.keysHash, op: op, id: id, frame: frame));
-    final http.Response r;
-    try {
-      r = await sendCapped(
-              _client,
-              http.Request('POST', _target)
-                ..headers['Content-Type'] = 'message/ohttp-req'
-                ..bodyBytes = req.body().bytes,
-              encapsulatedAnswerLen)
-          .timeout(_timeout);
-    } on Exception {
-      throw MailboxException(0, what);
-    }
+    final r = await _exchange(
+        http.Request('POST', _target)
+          ..headers['Content-Type'] = 'message/ohttp-req'
+          ..bodyBytes = req.body().bytes,
+        encapsulatedAnswerLen,
+        what);
     // Whatever the relay's status, only an answer that opens under this
     // request's key is a mailbox answer (§3.1); anything else is lost.
     try {
@@ -171,11 +172,25 @@ bool _equal(Uint8List a, Uint8List b) {
 const maxKeysLen = 8192;
 const encapsulatedAnswerLen = 4208;
 
+/// Whether [a] and [b] name one resource: an empty path is `/`.
+bool _sameUrl(Uri a, Uri b) {
+  String path(Uri u) => u.path.isEmpty ? '/' : u.path;
+  return a.scheme == b.scheme && a.host == b.host && a.port == b.port && path(a) == path(b) && a.query == b.query;
+}
+
 /// Sends [request] and reads at most [cap] bytes of the answer. A longer
 /// body is cut off and read as empty, which neither a pinned key hash nor
-/// an encapsulated answer matches.
+/// an encapsulated answer matches. Redirects are not followed: a 3xx, or an
+/// answer whose final URL is not the request's (a [client] that followed one
+/// by itself), throws [http.ClientException] and its body is not read.
 Future<http.Response> sendCapped(http.Client client, http.BaseRequest request, int cap) async {
+  request.followRedirects = false;
   final s = await client.send(request);
+  final elsewhere = s is http.BaseResponseWithUrl && !_sameUrl((s as http.BaseResponseWithUrl).url, request.url);
+  if (elsewhere || (s.statusCode >= 300 && s.statusCode < 400)) {
+    s.stream.listen(null, onError: (_) {}).cancel().ignore();
+    throw http.ClientException('redirected', request.url);
+  }
   final b = BytesBuilder(copy: false);
   var over = false;
   await for (final chunk in s.stream) {

@@ -201,6 +201,10 @@ class ZeconnectSession extends ChangeNotifier {
   WalletConnector? get connector => _connector;
 
   bool _polling = false;
+
+  /// Polling was started by [openForRequests]: it ends once nothing is
+  /// paired and the outbox is empty.
+  bool _untilIdle = false;
   bool _paused = false;
 
   /// Counts [pause] and [close] calls, so an open that finishes after one
@@ -233,18 +237,21 @@ class ZeconnectSession extends ChangeNotifier {
   Future<void> ensureOpen() async {
     final holds = _holds;
     await _ensureOpen();
-    if (holds == _holds) _startPolling();
+    if (holds == _holds) _startPolling(untilIdle: false);
   }
 
-  /// Opens the stored pairing, if any, and polls only when one is stored:
-  /// with nothing paired, the cost is the open's store reads.
+  /// Opens the stored pairing, if any, and polls while one is stored or a
+  /// frame waits to be sent, such as the Revoke of a [disconnect] made
+  /// offline. With neither, the cost is the open's store reads.
   Future<void> openForRequests() async {
     final holds = _holds;
     await _ensureOpen();
     final c = _connector;
-    if (holds != _holds || c == null || c.phase == WalletPhase.idle) return;
-    _startPolling();
+    if (holds != _holds || c == null || !_busy(c)) return;
+    _startPolling(untilIdle: true);
   }
+
+  static bool _busy(WalletConnector c) => c.phase != WalletPhase.idle || c.outboxLength > 0;
 
   /// Stops polling (the wallet locked). The connector stays open; the next
   /// [openForRequests] or [ensureOpen] resumes it.
@@ -263,7 +270,7 @@ class ZeconnectSession extends ChangeNotifier {
     _polling = false;
     _recovered = false;
     _opening = null;
-    _connector?.removeListener(notifyListeners);
+    _connector?.removeListener(_onConnector);
     _connector?.dispose();
     _connector = null;
     account = null;
@@ -272,12 +279,26 @@ class ZeconnectSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _startPolling() {
+  void _startPolling({required bool untilIdle}) {
     final c = _connector;
-    if (c == null || _polling) return;
+    if (c == null) return;
+    if (_polling) {
+      if (!untilIdle) _untilIdle = false;
+      return;
+    }
     _polling = true;
+    _untilIdle = untilIdle;
     _paused = false;
     c.start();
+  }
+
+  void _onConnector() {
+    final c = _connector;
+    if (c != null && _polling && _untilIdle && !_busy(c)) {
+      _polling = false;
+      c.stop();
+    }
+    notifyListeners();
   }
 
   Future<void> _ensureOpen() {
@@ -285,15 +306,27 @@ class ZeconnectSession extends ChangeNotifier {
     if (opening != null) return opening;
     late final Future<void> f;
     f = _open().whenComplete(() {
-      // A refused open is retried by the next call; an open overtaken by
-      // [close] leaves the newer one in place.
-      if (_connector == null && identical(_opening, f)) _opening = null;
+      // An open that was refused, or whose recovery failed, is retried by
+      // the next call; an open overtaken by [close] leaves the newer one in
+      // place.
+      if (!_recovered && identical(_opening, f)) _opening = null;
       if (!_disposed) notifyListeners();
     });
     return _opening = f;
   }
 
   Future<void> _open() async {
+    final closes = _closes;
+    if (_connector == null) await _openConnector();
+    if (closes != _closes || _connector == null) return;
+    await recoverAnswered();
+    if (closes == _closes) _recovered = true;
+  }
+
+  /// Sets [_connector], or [unavailable], or neither when overtaken by
+  /// [close] or [dispose]. The client taken from [_httpClient] is closed
+  /// unless the connector set here holds it.
+  Future<void> _openConnector() async {
     if (!_libraryLoaded()) {
       unavailable = const SessionUnavailable(SessionUnavailableKind.noLibrary);
       return;
@@ -306,39 +339,44 @@ class ZeconnectSession extends ChangeNotifier {
     if (h.queries && ledger == null) {
       throw StateError('a hello that sets queries needs a WalletLedger');
     }
-    final c = WalletConnector(
-      wallet: h,
-      httpClient: _httpClient?.call(),
-      ohttpRelay: _ohttpRelay,
-      store: _SecretBlobStore(_secrets, keys.connector),
-      requestStatus: h.queries ? _requestStatus : null,
-      txStatus: h.queries ? _txStatus : null,
-    );
-    final closes = _closes;
-    final opened = await c.open();
-    if (closes != _closes) {
-      c.dispose();
-      return;
-    }
-    if (opened is Refused) {
-      unavailable = SessionUnavailable(
-        SessionUnavailableKind.savedConnectionUnreadable,
-        opened.cause,
+    final client = _httpClient?.call();
+    final WalletConnector c;
+    try {
+      c = WalletConnector(
+        wallet: h,
+        httpClient: client,
+        ohttpRelay: _ohttpRelay,
+        store: _SecretBlobStore(_secrets, keys.connector),
+        requestStatus: h.queries ? _requestStatus : null,
+        txStatus: h.queries ? _txStatus : null,
+        refusedRequest: _refusedRequest,
       );
-      c.dispose();
-      return;
+    } on Object {
+      client?.close();
+      rethrow;
     }
-    final acct = await _secrets.read(keys.account);
-    if (closes != _closes) {
-      c.dispose();
-      return;
+    final closes = _closes;
+    var kept = false;
+    try {
+      final opened = await c.open();
+      if (closes != _closes) return;
+      if (opened is Refused) {
+        unavailable = SessionUnavailable(
+          SessionUnavailableKind.savedConnectionUnreadable,
+          opened.cause,
+        );
+        return;
+      }
+      final acct = await _secrets.read(keys.account);
+      if (closes != _closes) return;
+      account = acct;
+      unavailable = null;
+      _connector = c;
+      kept = true;
+      c.addListener(_onConnector);
+    } finally {
+      if (!kept) c.dispose();
     }
-    account = acct;
-    unavailable = null;
-    _connector = c;
-    c.addListener(notifyListeners);
-    await recoverAnswered();
-    if (closes == _closes) _recovered = true;
   }
 
   /// Answers every queued request the wallet already decided on: a crash
@@ -622,6 +660,22 @@ class ZeconnectSession extends ChangeNotifier {
   Future<RequestReport> _requestStatus(Uint8List requestId) async =>
       requestReport(_unrecorded[hexOf(requestId)] ?? (await records.load())[requestId], _history);
 
+  /// The answer to a restored request the core's rules now refuse: what is
+  /// recorded for it, or notBuilt when nothing is, since [_payOnce] records a
+  /// request before it signs. That answer is recorded too, so a status query
+  /// reads the same.
+  Future<Answer> _refusedRequest(Uint8List requestId) async {
+    final held = _unrecorded[hexOf(requestId)] ?? (await records.load())[requestId];
+    if (held != null) return answerFromRecord(held);
+    const a = NotBuilt(refusedPayeeReason);
+    try {
+      await records.put(requestId, recordFor(a));
+    } on Object {
+      _unrecorded[hexOf(requestId)] = recordFor(a);
+    }
+    return a;
+  }
+
   Future<List<TxReport>> _txStatus(List<Uint8List> txids) async {
     final acct = account;
     final scanned = acct != null && ledger!.fullyScanned(acct);
@@ -631,7 +685,9 @@ class ZeconnectSession extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _connector?.removeListener(notifyListeners);
+    _holds++;
+    _closes++; // an open under way is dropped, and its client closed
+    _connector?.removeListener(_onConnector);
     _connector?.dispose();
     super.dispose();
   }

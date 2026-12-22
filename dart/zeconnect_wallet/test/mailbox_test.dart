@@ -133,6 +133,97 @@ void main() {
     await expectLater(down.get(Uint8List(16)), lost('keys'));
   });
 
+  group('a redirect is a lost answer', () {
+    late Front relay, directory;
+    setUp(() async {
+      directory = await Front.start('${server.route.relay}$gatewayPath');
+      relay = await Front.start(server.route.ohttpRelay);
+    });
+    tearDown(() => Future.wait([relay.close(), directory.close()]));
+    Mailbox over(http.Client client) => Mailbox(
+        MailboxRoute(relay: server.route.relay, ohttpRelay: relay.origin, keysHash: server.route.keysHash),
+        client: client);
+
+    for (final (name, client) in [('a plain client', http.Client.new), ('a client that follows by itself', _Follows.new)]) {
+      test('$name: neither the key GET nor a POST reaches the directory\'s answer', () async {
+        for (final status in [300, 301, 302, 303, 307, 308]) {
+          final m = over(client());
+          relay.redirect = (_) => (status, '${directory.origin}$gatewayPath');
+          await expectLater(m.get(Uint8List(16)), lost('GET keys'), reason: '$status GET');
+          // the key is held, then the relay redirects the operation itself
+          relay.redirect = null;
+          expect(await m.get(Uint8List(16)), isNull);
+          relay.redirect = (_) => (status, '${directory.origin}$gatewayPath');
+          await expectLater(m.get(Uint8List(16)), lost('GET'), reason: '$status POST');
+          // the answer was only lost: the same call works once the relay answers
+          relay.redirect = null;
+          expect(await m.get(Uint8List(16)), isNull);
+          m.close();
+        }
+        if (name == 'a plain client') expect(directory.seen, isEmpty);
+      });
+    }
+
+    test('another path of the same relay is no answer either', () async {
+      final m = over(_Follows());
+      relay.redirect = (q) => q.uri.path == '/' ? (307, '/elsewhere') : (307, '${server.route.ohttpRelay}?x=1');
+      await expectLater(m.get(Uint8List(16)), lost('GET keys'));
+      m.close();
+    });
+  });
+
+  group('whatever the wallet\'s client throws is a lost answer', () {
+    final thrown = <Object>[
+      'http transport: connection reset',
+      http.ClientException('reset'),
+      const FormatException('tls'),
+      42,
+    ];
+    test('of any type, from send and from the body, for the key and for an operation', () async {
+      final keys = await http.get(Uri.parse(server.route.ohttpRelay));
+      for (final e in thrown) {
+        for (final fromBody in [false, true]) {
+          Future<http.StreamedResponse> fail() async =>
+              fromBody ? http.StreamedResponse(Stream.error(e), 200) : throw e;
+          final key = Mailbox(server.route, client: MockClient.streaming((_, _) => fail()));
+          await expectLater(key.get(Uint8List(16)), lost('GET keys'), reason: '$e');
+          final op = Mailbox(server.route, client: MockClient.streaming((r, _) => r.method == 'GET'
+              ? Future.value(http.StreamedResponse(Stream.value(keys.bodyBytes), 200, headers: keys.headers))
+              : fail()));
+          await expectLater(op.delete(Uint8List(16)), lost('DELETE'), reason: '$e');
+        }
+      }
+    });
+
+    test('but an Error is a defect and is passed on', () async {
+      final m = Mailbox(server.route, client: MockClient((_) async => throw StateError('used after dispose')));
+      await expectLater(m.get(Uint8List(16)), throwsStateError);
+    });
+  });
+
+  test('only a key configuration can be the wrong one; any other answer is lost', () async {
+    final keys = await http.get(Uri.parse(server.route.ohttpRelay));
+    expect(keys.headers['content-type'], 'application/ohttp-keys');
+    const typed = {'content-type': 'application/ohttp-keys'};
+    late http.Response answer;
+    final m = Mailbox(server.route, client: MockClient((r) async => r.method == 'GET' ? answer : http.Response('', 502)));
+    Matcher why(String what) => throwsA(isA<MailboxException>().having((e) => e.what, 'what', what));
+    for (final (a, what) in [
+      (http.Response('', 502), 'GET keys'),
+      (http.Response('', 502, headers: typed), 'GET keys'),
+      (http.Response.bytes(keys.bodyBytes, 503, headers: typed), 'GET keys'),
+      (http.Response('<html>', 200, headers: {'content-type': 'text/html'}), 'GET keys'),
+      (http.Response('', 200), 'GET keys'),
+      (http.Response.bytes(Uint8List(1227), 200, headers: typed), 'GET keys do not match the offer'),
+      (http.Response.bytes(Uint8List(1227), 200, headers: {'content-type': 'Application/OHTTP-keys; v=1'}), 'GET keys do not match the offer'),
+      // the hash decides whether a 200 is used, not its type
+      (http.Response.bytes(keys.bodyBytes, 200), 'GET'),
+    ]) {
+      answer = a;
+      await expectLater(m.get(Uint8List(16)), why(what), reason: '${a.statusCode} ${a.headers}');
+    }
+  });
+
   test('ids and frames of the wrong size are refused before sending', () async {
     final m = Mailbox(server.route);
     expect(() => m.get(Uint8List(15)), throwsArgumentError);
@@ -202,7 +293,7 @@ void main() {
       final urls = <String>[];
       final m = Mailbox(server.route, client: MockClient((r) async {
         urls.add('${r.url}');
-        return http.Response.bytes(Uint8List(1227), 200);
+        return http.Response.bytes(Uint8List(1227), 200, headers: {'content-type': 'application/ohttp-keys'});
       }));
       await expectLater(m.get(Uint8List(16)), lost('keys do not match the offer'));
       expect(urls, [server.route.ohttpRelay]);
@@ -216,4 +307,30 @@ void main() {
       expect(checkOwnRelay('https://o.example:8443/base/'), 'https://o.example:8443/base');
     });
   });
+}
+
+/// A client that follows every redirect itself, method and body kept, as a
+/// platform's HTTP stack does for a 307.
+class _Follows extends http.BaseClient {
+  final _inner = http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final r = request as http.Request;
+    var url = r.url;
+    for (var i = 0; i < 5; i++) {
+      final a = await _inner.send(http.Request(r.method, url)
+        ..followRedirects = false
+        ..headers.addAll(r.headers)
+        ..bodyBytes = r.bodyBytes);
+      final to = a.headers['location'];
+      if (to == null) return a;
+      await a.stream.drain<void>();
+      url = url.resolve(to);
+    }
+    throw http.ClientException('too many redirects', url);
+  }
+
+  @override
+  void close() => _inner.close();
 }
