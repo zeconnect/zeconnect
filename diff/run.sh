@@ -272,6 +272,69 @@ step_control "unread with zatoshi received" "s = find(0x15, lambda s: any(e['sta
 step_control "tx state 5 on the wire" "set_byte(find(0x15), 18 + 32, 5)" UnknownTxState
 step_control "91 txids in one query" "s = find(0x14, lambda s: len(s['txids']) == 90); s['txids'].append('ee' * 32)" TooManyTxids
 step_control "tx answer in another order" "s = find(0x15, lambda s: len(s['entries']) > 1); s['entries'][0], s['entries'][1] = s['entries'][1], s['entries'][0]; b = s['body']; n = 2 * 45; s['body'] = b[:36] + b[36 + n:36 + 2 * n] + b[36:36 + n] + b[36 + 2 * n:]" AnswerMismatch
+# controls: what the vectors say of one request holds together, and its payees can be paid
+step_control "a second txid for one request" "s = find(0x13, lambda s: s['state'] in (0, 4, 5)); s['txid'] = 'ee' * 32; s['body'] = s['body'][:66] + 'ee' * 32 + s['body'][130:]" SecondTxid
+step_control "a mined request answered as declined" "s = find(0x13, lambda s: s['state'] == 4); s['state'] = 1" ContradictsTxid
+step_control "an accepted swap in a namespace with no form" "s = find(0x16, lambda s: s['asset'].startswith('aaaaaaaa:')); next(x for x in case()['session'] if x['type'] == 0x17 and x['request_id'] == s['request_id'])['status'] = 0" AcceptedNamespace
+step_control "a payee whose Orchard receiver is no Pallas point" "import re; s = find(0x10, lambda s: case()['inputs']['network'] == 0); s['uri'] = re.sub('u1[a-z0-9]+', 'zu1k48e7edzgj2vdurrnjqw8dpv3yht98zq6hvpzhrwsn492e3k0jm94ctx3gvn9sk4znu6qvy7rsk9ddq96493vmacfejvcm3xsgtzdufh', s['uri'], count=1)" OrchardReceiver
+"$venv/bin/python" -I - "$root/diff" <<'PY'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import connect_ref as r
+T, Z = "ab" * 32, "00" * 32
+res = lambda st, t: {"type": 0x11, "request_id": "q", "status": st, "txid": t}
+ans = lambda st, t: {"type": 0x13, "request_id": "q", "state": st, "txid": t}
+swap = lambda a, st: [{"type": 0x16, "request_id": "s", "asset": a}, {"type": 0x17, "request_id": "s", "status": st, "txid": T if st == 0 else Z}]
+def refused(steps, reason):
+    try:
+        r.check_requests(steps)
+    except AssertionError as e:
+        assert str(e).startswith(reason), "refused for another reason: %s" % e
+        return
+    raise SystemExit("control FAILED: %s accepted" % reason)
+for st in (1, 2, 6):
+    refused([res(0, T), ans(st, Z)], "ContradictsTxid")
+    refused([ans(3, T), res(st, Z)], "ContradictsTxid")
+refused([res(0, T), ans(4, "cd" * 32)], "SecondTxid")
+for st in (0, 3):
+    refused(swap("aaaaaaaa:R/bbbbbbbb:x", st), "AcceptedNamespace")
+r.check_requests([res(0, T), ans(0, T), ans(4, T), ans(5, T)])
+r.check_requests([res(3, Z), ans(3, T), ans(4, T)])
+r.check_requests([res(1, Z), ans(1, Z)])
+r.check_requests(swap("aaaaaaaa:R/bbbbbbbb:x", 2) + swap("eip155:1/erc20:0x1", 0))
+print("control: contradicting states, a second txid and an accepted swap with no form refused")
+PY
+# controls: §6.2 rules 1 and 2, ACCESS §4 — ZIP 316 encodings beside an honest one
+"$venv/bin/python" -I - "$root/diff" "$root/core/tests/vectors/ua-revisions.json" <<'PY'
+import json, struct, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import connect_ref as r
+def refused(f, reason):
+    try:
+        f()
+    except AssertionError as e:
+        assert str(e).startswith(reason), "refused for another reason: %s" % e
+        return
+    raise SystemExit("control FAILED: %s accepted" % reason)
+for v, forms in ((3, [b"\x03"]), (0xFD, [b"\xfd\xfd\x00"]), (0x10000, [b"\xfe\x00\x00\x01\x00"]), (0x02000000, [b"\xfe\x00\x00\x00\x02"])):
+    for f in forms:
+        assert r.compact_size(f, 0) == (v, len(f))
+for f in (b"\xfd\x03\x00", b"\xfd\xfc\x00", b"\xfe\x03\x00\x00\x00", b"\xfe\xff\xff\x00\x00", b"\xff\x03" + bytes(7), b"\xff\xff\xff\xff\xff" + bytes(4)):
+    refused(lambda: r.compact_size(f, 0), "compactSize not canonical")
+refused(lambda: r.compact_size(b"\xfe\x01\x00\x00\x02", 0), "compactSize over")
+refused(lambda: r.compact_size(b"\xfd\x03", 0), "compactSize truncated")
+ua = {(x["name"], x["network"]): x["address"] for x in json.load(open(sys.argv[2]))["addresses"]}
+for net in (0, 1, 2):
+    a = ua[("r0 orchard", net)]
+    r.payee_rules(a, net); r.payee_rules(a.upper(), net); r.session_address_rules(a, net)
+    assert r.request_rules("zcash:%s?amount=1" % a.upper(), net, 3, 0, 10**9)[0][0] == a
+    refused(lambda: r.payee_rules(a[:-1] + a[-1].upper() if a[-1].isalpha() else a[0].upper() + a[1:], net), "NotShielded")
+    for bad in (a.upper(), " " + a, a + "\n", "\u00a0" + a, a + "\t"):
+        refused(lambda: r.session_address_rules(bad, net), "NotShielded")
+print("control: non-canonical compactSize, mixed case and whitespace refused; uppercase is the same payee")
+PY
 # controls: §6.1 max_payments, §6.2.1 request code, §5.3 re-sent offer
 has_limit='lambda s: case()["inputs"]["max_payments"] == 3 and len(s["labels"]) == 3'
 step_control "3 payments to a wallet that takes 2" "find(0x10, $has_limit); case()['inputs']['max_payments'] = 2" TooManyPayments
@@ -377,6 +440,7 @@ access_control "a body one bit off" 'b = next(b for b in d["bodies"] if b["type"
 access_control "a refused mutation recorded as accepted" 'm = next(m for m in d["mutations"] if m["verdict"].startswith("Access")); m["verdict"] = "ok"' "disagreements"
 access_control "an accepted mutation recorded as refused" 'm = next(m for m in d["mutations"] if m["verdict"] == "ok"); m["verdict"] = "Malformed"' "disagreements"
 access_control "a transparent address recorded as ok" 'a = next(a for a in d["addresses"] if a["verdict"] == "NotShielded"); a["verdict"] = "ok"' "in the core"
+access_control "a wrong-network address recorded as not shielded" 'a = next(a for a in d["addresses"] if a["verdict"] == "WrongNetwork"); a["verdict"] = "NotShielded"' "in the core"
 access_control "a ZIP 32 vector one bit off" 'd["vectors"][1]["sk"] = flip(d["vectors"][1]["sk"])' "ZIP 32 registered vector differs" "$z32"
 # Session state machine (§5): random runs of both sides, with frames out of
 # order, repeated, altered, misdirected and lost, against diff/session_ref.py
@@ -399,7 +463,7 @@ case "$out" in
   *) echo "control FAILED: session run refused for another reason: $out"; exit 1 ;;
 esac
 # ZIP 321 (§6.2): mutated request URIs, decided by diff/connect_ref.py's own
-# grammar and by the core's check_request, must get the same verdict
+# grammar and by the core's check_request, must get the same verdict and error
 "$venv/bin/python" -I "$root/diff/uri_fuzz.py" make "$root/core/tests/vectors/connect-v1.json" "$tmp/uris.jsonl" $((n * 200))
 (cd "$root/core" && cargo run -q --example check_uris) < "$tmp/uris.jsonl" > "$tmp/uris-rust.txt"
 "$venv/bin/python" -I "$root/diff/uri_fuzz.py" check "$tmp/uris.jsonl" "$tmp/uris-rust.txt"
@@ -416,5 +480,19 @@ if out=$("$venv/bin/python" -I "$root/diff/uri_fuzz.py" check "$tmp/uris.jsonl" 
 fi
 case "$out" in
   *"disagreements 1"*) echo "control: changed URI verdict refused" ;;
+  *) echo "control FAILED: URI check failed for another reason: $out"; exit 1 ;;
+esac
+# control: a refusal recorded with another error
+python3 - "$tmp/uris-rust.txt" "$tmp/uris-bad.txt" <<'PY'
+import sys
+v = open(sys.argv[1]).read().split("\n")
+v[v.index("NotShielded")] = "WrongNetwork"
+open(sys.argv[2], "w").write("\n".join(v))
+PY
+if out=$("$venv/bin/python" -I "$root/diff/uri_fuzz.py" check "$tmp/uris.jsonl" "$tmp/uris-bad.txt" 2>&1); then
+  echo "control FAILED: a changed URI error was accepted"; exit 1
+fi
+case "$out" in
+  *"disagreements 1"*) echo "control: changed URI error refused" ;;
   *) echo "control FAILED: URI check failed for another reason: $out"; exit 1 ;;
 esac

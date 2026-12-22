@@ -12,8 +12,8 @@ cargo-fuzz = true
 libfuzzer-sys = "=0.4.10"
 zeconnect = { path = "..", features = ["fuzzing"] }
 zeconnect_ffi = { path = "../../ffi" }
-zcash_address = "=0.14.0"
-zcash_protocol = "=0.11.0"
+zcash_address = "=0.15.1"
+zcash_protocol = "=0.12.1"
 
 [lib]
 path = "src/lib.rs"

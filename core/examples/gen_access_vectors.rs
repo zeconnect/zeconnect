@@ -4,13 +4,16 @@
 //! - `bodies`: one body of each type 0x40..=0x47 per case, with its fields;
 //! - `mutations`: each body with one byte changed, cut or added, and the
 //!   core's verdict on it (`ok` or the error);
-//! - `addresses`: generated Unified Addresses and the core's §4 verdict;
+//! - `addresses`: generated Unified Addresses, addresses of the other kinds,
+//!   and the forms of an address that are not its encoding, with the core's
+//!   §4 verdict on each network;
 //! - `sign_in`: seed, account, request and randomness, with the derived ξ,
 //!   public key, signature and the parts sent (§5).
 //!
 //! cargo run --example gen_access_vectors -- <count> > access.json
 use serde_json::{Value, json};
 use zcash_address::unified::{self, Encoding, Receiver, Revision, Uitem};
+use zcash_address::{ToAddress, ZcashAddress};
 use zcash_protocol::consensus::NetworkType;
 use zeconnect::access::*;
 use zeconnect::crypto::sha256;
@@ -272,29 +275,50 @@ fn targeted(ty: u64, body: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
-/// Unified Addresses of drawn receiver sets, each decided on both networks
-/// by the core's ACCESS §4 rule.
+/// Unified Addresses of drawn receiver sets, in both revisions and in the
+/// forms that are not their encoding, and an address of every other kind,
+/// each decided on every network by the core's ACCESS §4 rule.
 fn addresses(i: u32) -> Vec<Value> {
     let mut d = Draw::new("addresses", i);
-    let mut out = Vec::new();
+    let nets = [NetworkType::Main, NetworkType::Test, NetworkType::Regtest];
+    let mut list = Vec::new();
     for _ in 0..8 {
         let mut items = Vec::new();
-        if d.below(2) == 0 {
+        if d.below(4) != 0 {
             items.push(Uitem::Data(Receiver::Orchard(d.bytes())));
         }
         if d.below(2) == 0 {
             items.push(Uitem::Data(Receiver::Sapling(d.bytes())));
         }
-        match d.below(4) {
+        match d.below(6) {
             0 => items.push(Uitem::Data(Receiver::P2pkh(d.bytes()))),
             1 => items.push(Uitem::Data(Receiver::P2sh(d.bytes()))),
             2 => items.push(Uitem::Data(Receiver::Unknown { typecode: 0x05 + d.below(0x40) as u32, data: d.vec(32) })),
+            3 => items.push(Uitem::Data(Receiver::Unknown { typecode: 0x04, data: d.vec(33) })),
             _ => {}
         }
-        let nt = if d.below(2) == 0 { NetworkType::Main } else { NetworkType::Test };
-        let Ok(ua) = unified::Address::try_from_items(Revision::R0, items) else { continue };
+        let revision = if d.below(2) == 0 { Revision::R0 } else { Revision::R2 };
+        let nt = nets[d.below(3) as usize];
+        let Ok(ua) = unified::Address::try_from_items(revision, items) else { continue };
         let address = ua.encode(&nt);
-        for (net, n) in [(Network::Main, 0), (Network::Test, 1)] {
+        match d.below(6) {
+            0 => list.push(address.to_uppercase()),
+            1 => list.push(format!(" {address}")),
+            2 => list.push(format!("{address}\n")),
+            _ => {}
+        }
+        list.push(address);
+    }
+    for nt in nets {
+        list.push(ZcashAddress::from_sapling(nt, d.bytes()).encode());
+        list.push(ZcashAddress::from_tex(nt, d.bytes()).encode());
+        list.push(ZcashAddress::from_transparent_p2pkh(nt, d.bytes()).encode());
+        list.push(ZcashAddress::from_transparent_p2sh(nt, d.bytes()).encode());
+        list.push(ZcashAddress::from_sprout(nt, d.bytes()).encode());
+    }
+    let mut out = Vec::new();
+    for address in list {
+        for (net, n) in [(Network::Main, 0), (Network::Test, 1), (Network::Regtest, 2)] {
             out.push(json!({"address": address, "network": n, "verdict": verdict(check_session_address(&address, net))}));
         }
     }

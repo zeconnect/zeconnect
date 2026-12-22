@@ -1,6 +1,6 @@
 //! Reads JSON lines {uri, network, caps, max_payments, max_zat} on stdin and
 //! writes, for each, `ok` or the error `payment::check_request` returns, for
-//! the URI differential lane (diff/zip321_ref.py).
+//! the URI differential lane (diff/uri_fuzz.py).
 //!
 //! cargo run --example check_uris < cases.jsonl
 

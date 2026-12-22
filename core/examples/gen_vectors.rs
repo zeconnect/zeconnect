@@ -4,6 +4,9 @@
 //!
 //! cargo run --example gen_vectors -- <count> > vectors.json
 
+mod receivers;
+
+use receivers::{ORCHARD, SAPLING};
 use serde_json::{Value, json};
 use zeconnect::crypto::{Entropy, sha256};
 use zeconnect::handshake::{AppPairing, WalletPairing};
@@ -63,9 +66,13 @@ fn case(i: u32) -> Value {
     let return_link = i.is_multiple_of(2).then(|| return_links[(i as usize / 2) % 2].to_string());
     let app_hello = AppHello { app_name: names[i as usize % 4].into(), max_zat: 1 + pick(2) * 10_000_000, return_link };
     // `queries` in three cases of four, so every request state is covered.
-    // Every wallet declares `nu63`: every payable payee has an Orchard
-    // receiver (§6.2 rules 1, 7).
-    let caps = (pick(3) % 4) as u32 | CAP_NU63 | if i % 4 != 3 { CAP_QUERIES } else { 0 };
+    // A wallet without `nu63` (one case in 16) is sent no payment request:
+    // every payable payee has an Orchard receiver (§6.2 rules 1, 7). It is
+    // sent a swap request, and asked about it.
+    let nu63 = i % 16 != 5;
+    let caps = (pick(3) as u32 & CAP_MULTI_RECIPIENT)
+        | if nu63 { CAP_NU63 } else { 0 }
+        | if i % 4 != 3 { CAP_QUERIES } else { 0 };
     // `swaps` in cases 0, 1, 4, 5, …, so with and without `queries` (SWAP §2)
     let caps = caps | if i % 4 < 2 { CAP_SWAPS } else { 0 };
     let caps = caps | if i % 3 != 1 { CAP_HANDOFF_RETURN } else { 0 };
@@ -109,13 +116,16 @@ fn case(i: u32) -> Value {
     assert_eq!(pa.handoff_return.is_some(), app_hello.return_link.is_some() && wallet_hello.handoff_return());
     let (mut a, mut ws) = (pa.session, pw.session);
 
-    // session: request, result, rekey offered by the app, accept, revoke.
-    // The payee is a UA with an Orchard receiver (§6.2 rule 1); every other
-    // one, from the second case on, also has a Sapling receiver.
+    // session: requests, results and queries in epoch 0; a rekey offered by
+    // the app; in three cases of four a request and its result in epoch 1
+    // and a rekey offered by the wallet; revoke. The payee is a UA with an
+    // Orchard receiver (§6.2 rule 1); every other one also has a Sapling
+    // receiver.
     let payee = |b: u8| {
-        let mut items = vec![Uitem::Data(Receiver::Orchard([b; 43]))];
+        let k = b as usize % ORCHARD.len();
+        let mut items = vec![Uitem::Data(Receiver::Orchard(ORCHARD[k]))];
         if (i as usize + b as usize) % 2 == 1 {
-            items.insert(0, Uitem::Data(Receiver::Sapling([b; 43])));
+            items.insert(0, Uitem::Data(Receiver::Sapling(SAPLING[k])));
         }
         unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&net_type)
     };
@@ -132,39 +142,22 @@ fn case(i: u32) -> Value {
             label: if j == 0 { label.clone() } else { None },
         })
         .collect();
-    let spec_labels: Vec<Option<String>> = specs.iter().map(|s| s.label.clone()).collect();
-    let (rid, f) = a.request_payment(&specs, &mut ra).unwrap();
-    let rid_draw = ra.take(&[16]);
-    let Event::PaymentRequest { uri, payments, .. } = ws.receive(&f.id, &f.frame, &mut rw).unwrap() else { panic!() };
-    assert_eq!(payments.iter().map(|p| p.label.clone()).collect::<Vec<_>>(), spec_labels);
-    let code = a.request_code(&rid).unwrap();
-    assert_eq!(ws.request_code(&rid).unwrap(), code);
-    steps.push(json!({
-        "from": "app", "type": 0x10, "request_id": rid_draw[0], "uri": uri, "labels": spec_labels,
-        "code": code, "id": h(&f.id), "frame": h(&f.frame),
-    }));
-    // Every §6.3 status appears; status 3 with and without a txid.
+    let k = (i - i / 4) as usize;
+    let plan = if wallet_hello.queries() { PLANS[k % 8] } else { PLANS[[3, 5][(i as usize / 4) % 2]] };
     let txid = sha256(&[&seed, b"txid"]);
-    let reasons = ["", "insufficient funds", "réseau ✓", &"r".repeat(200)];
-    let (status, txid, reason) = match i % 4 {
-        0 => (ResultStatus::Broadcast, txid, ""),
-        1 => (ResultStatus::Declined, [0; 32], reasons[pick(6) as usize % 4]),
-        2 => (ResultStatus::NotBuilt, [0; 32], reasons[pick(6) as usize % 4]),
-        _ => (ResultStatus::BuiltUnsent, if (i / 4).is_multiple_of(2) { txid } else { [0; 32] }, reasons[pick(6) as usize % 4]),
-    };
-    let res = PaymentResult { request_id: rid, status, txid, reason: reason.into() };
-    let r = ws.send_result(&res).unwrap();
-    assert_eq!(a.receive(&r.id, &r.frame, &mut ra).unwrap(), Event::PaymentResult(res.clone()));
-    let body = res.encode().unwrap();
-    steps.push(json!({
-        "from": "wallet", "type": 0x11, "request_id": h(&rid), "status": body[16], "txid": h(&txid), "reason": reason,
-        "body": h(&body), "id": h(&r.id), "frame": h(&r.frame),
-    }));
-    if wallet_hello.caps & CAP_SWAPS != 0 {
-        swap_steps(i, &seed, &app_hello, &mut a, &mut ws, &mut ra, &mut rw, &mut steps);
+    let mut asked = None;
+    if nu63 {
+        let rid = payment_steps(&specs, plan.0, txid, pick(6) as usize, &mut a, &mut ws, &mut ra, &mut rw, &mut steps);
+        asked = Some((rid, txid));
     }
-    if wallet_hello.caps & CAP_QUERIES != 0 {
-        query_steps(i, &seed, rid, &specs, &mut a, &mut ws, &mut ra, &mut rw, &mut steps);
+    if wallet_hello.swaps() {
+        // the swap a wallet without `nu63` is asked about has the plan's result
+        let status = if nu63 { None } else { Some(plan.0) };
+        let swap = swap_steps(i, status, &seed, &app_hello, &mut a, &mut ws, &mut ra, &mut rw, &mut steps);
+        asked = asked.or(Some(swap));
+    }
+    if wallet_hello.queries() {
+        query_steps(i, plan.1, &seed, asked.unwrap(), &specs, &mut a, &mut ws, &mut ra, &mut rw, &mut steps);
     }
     let mut offer = a.start_rekey(now, &mut ra).unwrap();
     let rk_draw = ra.take(&[32]);
@@ -204,9 +197,43 @@ fn case(i: u32) -> Value {
         steps.push(json!({"from": "wallet", "type": 0x31, "eseed": acc_draw[0], "id": h(&acc.id), "frame": h(&acc.frame)}));
     }
     assert!(matches!(a.receive(&acc.id, &acc.frame, &mut ra).unwrap(), Event::Rekeyed { reply: None, .. }));
-    let rv = ws.revoke().unwrap();
-    steps.push(json!({"from": "wallet", "type": 0x20, "id": h(&rv.id), "frame": h(&rv.frame)}));
-    assert_eq!(a.receive(&rv.id, &rv.frame, &mut ra).unwrap(), Event::Revoked);
+    if i % 4 == 3 {
+        // the accepter still holds its accept: it revokes on epoch 0's chain (§5.4)
+        let rv = ws.revoke().unwrap();
+        steps.push(json!({"from": "wallet", "type": 0x20, "id": h(&rv.id), "frame": h(&rv.frame)}));
+        assert_eq!(a.receive(&rv.id, &rv.frame, &mut ra).unwrap(), Event::Revoked);
+    } else {
+        // epoch 1, a frame each way, then the wallet's own rekey (§5.3)
+        epoch_steps(1, i, &seed, &specs, &mut a, &mut ws, &mut ra, &mut rw, &mut steps);
+        let offer = ws.start_rekey(now + 1, &mut rw).unwrap();
+        let seed_draw = rw.take(&[32]);
+        steps.push(json!({"from": "wallet", "type": 0x30, "seed": seed_draw[0], "id": h(&offer.id), "frame": h(&offer.frame)}));
+        let Event::Rekeyed { reply: Some(acc), .. } = a.receive(&offer.id, &offer.frame, &mut ra).unwrap() else { panic!() };
+        let acc_draw = ra.take(&[64]);
+        steps.push(json!({"from": "app", "type": 0x31, "eseed": acc_draw[0], "id": h(&acc.id), "frame": h(&acc.frame)}));
+        assert!(matches!(ws.receive(&acc.id, &acc.frame, &mut rw).unwrap(), Event::Rekeyed { reply: None, .. }));
+        match i % 4 {
+            // the app, the accepter, revokes on epoch 1's chain (§5.4)
+            0 => {
+                let rv = a.revoke().unwrap();
+                steps.push(json!({"from": "app", "type": 0x20, "id": h(&rv.id), "frame": h(&rv.frame)}));
+                assert_eq!(ws.receive(&rv.id, &rv.frame, &mut rw).unwrap(), Event::Revoked);
+            }
+            // the wallet, the offerer, revokes in epoch 2
+            1 => {
+                let rv = ws.revoke().unwrap();
+                steps.push(json!({"from": "wallet", "type": 0x20, "id": h(&rv.id), "frame": h(&rv.frame)}));
+                assert_eq!(a.receive(&rv.id, &rv.frame, &mut ra).unwrap(), Event::Revoked);
+            }
+            // epoch 2, a frame each way, then the app revokes in it
+            _ => {
+                epoch_steps(2, i, &seed, &specs, &mut a, &mut ws, &mut ra, &mut rw, &mut steps);
+                let rv = a.revoke().unwrap();
+                steps.push(json!({"from": "app", "type": 0x20, "id": h(&rv.id), "frame": h(&rv.frame)}));
+                assert_eq!(ws.receive(&rv.id, &rv.frame, &mut rw).unwrap(), Event::Revoked);
+            }
+        }
+    }
 
     json!({
         "inputs": {
@@ -229,11 +256,95 @@ fn case(i: u32) -> Value {
     })
 }
 
-/// One SwapPaymentRequest and its result (SWAP §2). Every result status
-/// appears across cases, with and without a memo and a reference.
+/// What a wallet reports of a transaction: the result status and whether it
+/// carries the txid.
+type Report = (ResultStatus, bool);
+
+/// For the request a case asks about: its result, and the state the wallet
+/// then answers with. The two agree: a request a transaction was reported
+/// for is never declined, not built or unknown after it, and keeps its txid.
+/// `Unknown` is asked about a second request, which the wallet never received.
+const PLANS: [(Report, RequestState); 8] = [
+    ((ResultStatus::NotBuilt, false), RequestState::NotBuilt),
+    ((ResultStatus::Declined, false), RequestState::Declined),
+    ((ResultStatus::Broadcast, true), RequestState::Mined),
+    ((ResultStatus::BuiltUnsent, true), RequestState::BuiltUnsent),
+    ((ResultStatus::Broadcast, true), RequestState::Broadcast),
+    ((ResultStatus::BuiltUnsent, false), RequestState::BuiltUnsent),
+    ((ResultStatus::Broadcast, true), RequestState::Expired),
+    ((ResultStatus::BuiltUnsent, true), RequestState::Unknown),
+];
+
+/// One PaymentRequest and its result (§6.2, §6.3); the request id.
+#[allow(clippy::too_many_arguments)]
+fn payment_steps(
+    specs: &[PaymentSpec],
+    (status, with_txid): Report,
+    txid: [u8; 32],
+    reason: usize,
+    a: &mut Session,
+    ws: &mut Session,
+    ra: &mut Rec,
+    rw: &mut Rec,
+    steps: &mut Vec<Value>,
+) -> [u8; 16] {
+    let labels: Vec<Option<String>> = specs.iter().map(|s| s.label.clone()).collect();
+    let (rid, f) = a.request_payment(specs, ra).unwrap();
+    let rid_draw = ra.take(&[16]);
+    let Event::PaymentRequest { uri, payments, .. } = ws.receive(&f.id, &f.frame, rw).unwrap() else { panic!() };
+    assert_eq!(payments.iter().map(|p| p.label.clone()).collect::<Vec<_>>(), labels);
+    let code = a.request_code(&rid).unwrap();
+    assert_eq!(ws.request_code(&rid).unwrap(), code);
+    steps.push(json!({
+        "from": "app", "type": 0x10, "request_id": rid_draw[0], "uri": uri, "labels": labels,
+        "code": code, "id": h(&f.id), "frame": h(&f.frame),
+    }));
+    let reasons = ["", "insufficient funds", "réseau ✓", &"r".repeat(200)];
+    let reason = if status == ResultStatus::Broadcast { "" } else { reasons[reason % 4] };
+    let txid = if with_txid { txid } else { [0; 32] };
+    let res = PaymentResult { request_id: rid, status, txid, reason: reason.into() };
+    let r = ws.send_result(&res).unwrap();
+    assert_eq!(a.receive(&r.id, &r.frame, ra).unwrap(), Event::PaymentResult(res.clone()));
+    let body = res.encode().unwrap();
+    steps.push(json!({
+        "from": "wallet", "type": 0x11, "request_id": h(&rid), "status": body[16], "txid": h(&txid), "reason": reason,
+        "body": h(&body), "id": h(&r.id), "frame": h(&r.frame),
+    }));
+    rid
+}
+
+/// A frame from the app and one from the wallet, in epoch `e`: a request and
+/// its result, a swap request to a wallet without `nu63`.
+#[allow(clippy::too_many_arguments)]
+fn epoch_steps(
+    e: u32,
+    i: u32,
+    seed: &[u8; 32],
+    specs: &[PaymentSpec],
+    a: &mut Session,
+    ws: &mut Session,
+    ra: &mut Rec,
+    rw: &mut Rec,
+    steps: &mut Vec<Value>,
+) {
+    let seed = sha256(&[seed, b"epoch", &e.to_be_bytes()]);
+    if ws.wallet_hello().nu63() {
+        let txid = sha256(&[&seed, b"txid"]);
+        payment_steps(&specs[..1], (ResultStatus::Broadcast, true), txid, 0, a, ws, ra, rw, steps);
+    } else {
+        let app_hello = ws.app_hello().clone();
+        swap_steps(i, None, &seed, &app_hello, a, ws, ra, rw, steps);
+    }
+}
+
+/// One SwapPaymentRequest and its result (SWAP §2), `report` or one chosen by
+/// `i`; the request id and the deposit's txid. Every result status appears
+/// across cases, with and without a memo and a reference. An asset in a
+/// namespace with no form in this version (rule 3) is refused with status 2.
 #[allow(clippy::too_many_arguments)]
 fn swap_steps(
     i: u32,
+    report: Option<Report>,
     seed: &[u8; 32],
     app_hello: &AppHello,
     a: &mut Session,
@@ -241,7 +352,7 @@ fn swap_steps(
     ra: &mut Rec,
     rw: &mut Rec,
     steps: &mut Vec<Value>,
-) {
+) -> ([u8; 16], [u8; 32]) {
     let longest = format!("{}:{}/{}:{}", "a".repeat(8), "R".repeat(32), "b".repeat(8), "x".repeat(128));
     let assets = [
         "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
@@ -249,10 +360,16 @@ fn swap_steps(
         "sui:mainnet/coin:0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7%3A%3Ausdc%3A%3AUSDC",
         longest.as_str(),
     ];
-    let asset = assets[(i as usize / 4) % 4];
-    let recipients = ["0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2", "So11111111111111111111111111111111111111112"];
+    let k = (i as usize / 4) % 4;
+    let asset = assets[k];
+    // each an address on its asset's chain
     let long_recipient = "r".repeat(128);
-    let recipient = if (i / 8) % 2 == 1 { long_recipient.as_str() } else { recipients[i as usize % 2] };
+    let recipient = [
+        "0xf842d34a6ee667a6ada37791dcc030e6c0ec2eb2",
+        "So11111111111111111111111111111111111111112",
+        "0x02a212de6a9dfa3a69e22387acfbafbb1a9e591bd9d636e7895dcfc8de05f331",
+        long_recipient.as_str(),
+    ][k];
     let long_label = "l".repeat(96);
     let labels = ["", "Ana", "Zoë ✓ 東京", long_label.as_str()];
     let label = labels[(i as usize + i as usize / 4) % 4];
@@ -274,7 +391,14 @@ fn swap_steps(
         "recipient": recipient, "label": label, "body": h(&body), "id": h(&f.id), "frame": h(&f.frame),
     }));
     let txid = sha256(&[seed, b"deposit"]);
-    let k = (i / 4 + i) % 4;
+    let reports = [
+        [(ResultStatus::Broadcast, true), (ResultStatus::Declined, false)],
+        [(ResultStatus::BuiltUnsent, false), (ResultStatus::Broadcast, true)],
+        [(ResultStatus::NotBuilt, false), (ResultStatus::BuiltUnsent, true)],
+        [(ResultStatus::NotBuilt, false), (ResultStatus::NotBuilt, false)],
+    ];
+    let (status, with_txid) = report.unwrap_or(reports[k][i as usize % 2]);
+    assert!(k != 3 || status == ResultStatus::NotBuilt, "an asset with no form in this version is refused");
     let built = |status, txid| SwapPaymentResult {
         request_id: rid,
         status,
@@ -295,14 +419,14 @@ fn swap_steps(
         reference: String::new(),
         reason: reason.into(),
     };
-    let res = match k {
-        0 => built(ResultStatus::Broadcast, txid),
-        1 => none(ResultStatus::Declined, "declined"),
-        2 => none(ResultStatus::NotBuilt, "no provider carries USDC on base"),
-        _ => SwapPaymentResult {
-            reason: "broadcast timed out".into(),
-            ..built(ResultStatus::BuiltUnsent, if (i / 4).is_multiple_of(2) { txid } else { [0; 32] })
-        },
+    let sent_txid = if with_txid { txid } else { [0; 32] };
+    let res = match status {
+        ResultStatus::Broadcast => built(status, sent_txid),
+        ResultStatus::Declined => none(status, "declined"),
+        ResultStatus::NotBuilt => none(status, "no provider carries the asset"),
+        ResultStatus::BuiltUnsent => {
+            SwapPaymentResult { reason: "broadcast timed out".into(), ..built(status, sent_txid) }
+        }
     };
     let r = ws.send_swap_result(&res).unwrap();
     assert_eq!(a.receive(&r.id, &r.frame, ra).unwrap(), Event::SwapPaymentResult(res.clone()));
@@ -312,26 +436,19 @@ fn swap_steps(
         "provider": res.provider, "deposit_address": res.deposit_address, "deposit_memo": res.deposit_memo,
         "reference": res.reference, "reason": res.reason, "body": h(&body), "id": h(&r.id), "frame": h(&r.frame),
     }));
+    (rid, txid)
 }
 
-const REQUEST_STATES: [RequestState; 7] = [
-    RequestState::Broadcast,
-    RequestState::Declined,
-    RequestState::NotBuilt,
-    RequestState::BuiltUnsent,
-    RequestState::Mined,
-    RequestState::Expired,
-    RequestState::Unknown,
-];
 const TX_STATES: [TxState; 5] = [TxState::Mined, TxState::Waiting, TxState::Expired, TxState::Absent, TxState::Unread];
 
-/// One RequestStatusQuery and its answer, then one TxStatusQuery and its
-/// answer (§6.4, §6.5).
+/// One RequestStatusQuery about `asked`, a request and its transaction's id,
+/// answered with `state`, then one TxStatusQuery and its answer (§6.4, §6.5).
 #[allow(clippy::too_many_arguments)]
 fn query_steps(
     i: u32,
+    state: RequestState,
     seed: &[u8; 32],
-    rid: [u8; 16],
+    (rid, txid): ([u8; 16], [u8; 32]),
     specs: &[PaymentSpec],
     a: &mut zeconnect::session::Session,
     ws: &mut zeconnect::session::Session,
@@ -339,9 +456,6 @@ fn query_steps(
     rw: &mut Rec,
     steps: &mut Vec<Value>,
 ) {
-    // k counts the cases with queries before this one (every fourth has none)
-    let k = (i - i / 4) as usize;
-    let state = REQUEST_STATES[k % 7];
     // Unknown is answered only for a request the wallet never received, and
     // asked only about one the app sent in this session (§6.4): the app
     // sends a second request whose frame is lost in the mailbox.
@@ -374,10 +488,11 @@ fn query_steps(
         "from": "app", "type": 0x12, "query_id": h(&qid), "request_id": h(&asked), "body": h(&body),
         "id": h(&q.id), "frame": h(&q.frame),
     }));
-    let txid = sha256(&[seed, b"status txid"]);
+    // k counts the cases with queries before this one (every fourth has none)
+    let k = (i - i / 4) as usize;
     let (txid, height) = match state {
         RequestState::Declined | RequestState::NotBuilt | RequestState::Unknown => ([0; 32], 0),
-        RequestState::BuiltUnsent if k >= 7 => ([0; 32], 0),
+        RequestState::BuiltUnsent if !PLANS[k % 8].0.1 => ([0; 32], 0),
         RequestState::Mined => (txid, 2_000_000 + i),
         _ => (txid, 0),
     };
@@ -445,10 +560,23 @@ fn main() {
                 "vectors must cover return_link {link} with bit 5 {bit5}"
             );
         }
-        assert!(
-            cases.iter().all(|c| c["inputs"]["caps"].as_u64().unwrap() & CAP_NU63 as u64 != 0),
-            "every wallet that is sent a payment declares nu63"
-        );
+        // a wallet without nu63 is sent no payment request
+        let nu63 = |c: &Value| c["inputs"]["caps"].as_u64().unwrap() & CAP_NU63 as u64 != 0;
+        assert!(cases.iter().any(nu63) && !cases.iter().all(nu63), "vectors must cover wallets with and without nu63");
+        for c in cases.iter().filter(|c| !nu63(c)) {
+            let ss = c["session"].as_array().unwrap();
+            assert!(ss.iter().all(|s| s["type"] != 0x10) && ss.iter().any(|s| s["type"] == 0x13));
+        }
+        // rekeys offered by each side, and frames of each side in the epoch after
+        let body = |s: &Value| matches!(s["type"].as_u64().unwrap(), 0x10..=0x17);
+        for c in cases.iter().enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, c)| c) {
+            let epochs: Vec<&[Value]> = c["session"].as_array().unwrap().split(|s| s["type"] == 0x31).collect();
+            let last = epochs.len() - 2; // the epoch between the last two accepts
+            for from in ["app", "wallet"] {
+                assert!(epochs[last].iter().any(|s| body(s) && s["from"] == from), "a frame from the {from} in epoch 1");
+            }
+            assert!(epochs[last].iter().any(|s| s["type"] == 0x30 && s["from"] == "wallet"), "a rekey offered by the wallet");
+        }
         // every network, and regtest with an Orchard-only payee and an Orchard+Sapling payee
         for net in [0, 1, 2] {
             assert!(cases.iter().any(|c| c["inputs"]["network"] == net), "vectors must cover network {net}");

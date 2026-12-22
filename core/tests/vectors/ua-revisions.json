@@ -1,544 +1,1506 @@
 {
   "addresses": [
     {
-      "address": "zu1k48e7edzgj2vdurrnjqw8dpv3yht98zq6hvpzhrwsn492e3k0jm94ctx3gvn9sk4znu6qvy7rsk9ddq96493vmacfejvcm3xsgtzdufh",
+      "address": "zu1hcq9vvj2j2ws5jmxha0xw38hurekj2ayhhcy0ha0unxg0z34qh95h59497400k329w55k4yx44culnud2rv4222689g7hr7krqz2shlv",
       "name": "r2 orchard",
       "network": 0,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zu1hcq9vvj2j2ws5jmxha0xw38hurekj2ayhhcy0ha0unxg0z34qh95h59497400k329w55k4yx44culnud2rv4222689g7hr7krqz2shlv",
+      "session": "ok"
     },
     {
-      "address": "zu1ntuuchdfns2v3excydkfzpefx5x0jrtswya52ut2azmj8pau46ppm6us2e08v5w6r7ycmh4c53c9pwgvwy8ngln89cesm5l5ng8zq5u7",
+      "address": "zu192peq4swgqz6qv9seadpek9sfytxu2hmc7cfj8eesg8vm5ml8kwnplk4gsygcg7qh9tjapnyjtxrs06mzq7ae6anjgaha28dysqjks3n",
       "name": "r2 sapling",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu17svpgt7a6slscaytswkwyegypnv9spz9fjzt79aswg4yqmqczawwheppgs5daedggwzfh7vxkmrz4hayyg8u82yzpsu9ncg974mm3ssle488eyzu68c5jylh20majgg6eqqj4pz5djgzx3chfg9frvy6r4scdlgjajyl7td42kg53gysfgmq66zm5y",
+      "address": "zu1v0mhc0eduhuwjv63hrg55jgdsvr0vxvz29r7sgzvta2pes2l4duv7sg0dsgkv20n4eg5fean2jpn2vvlcktyxt9ersdyveulm5lx38ry09txr9jz3r5mxvtmfmmc2tje028akry04wdu0fuamkytxlw5pzn4n4saeekp4aw3g2mfqxs9hayqj2hw3x",
       "name": "r2 sapling+orchard, expiry height",
       "network": 0,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zu1v0mhc0eduhuwjv63hrg55jgdsvr0vxvz29r7sgzvta2pes2l4duv7sg0dsgkv20n4eg5fean2jpn2vvlcktyxt9ersdyveulm5lx38ry09txr9jz3r5mxvtmfmmc2tje028akry04wdu0fuamkytxlw5pzn4n4saeekp4aw3g2mfqxs9hayqj2hw3x",
+      "session": "ok"
     },
     {
-      "address": "zu1thgx35yuymxqe3na9a6npaapsk9afcvehsxj83kh04pzfn5lcfv44mu255qmylakxnphwfaas5xlu2n060trk4ampl8vfw73zs7n7p3d923lrdllls4h6qg5",
+      "address": "zu1mqapljvncckevr0lkx0nyx9e3em64gzpfnstllapszeldgpkwcydzgyymsmw7sw97v0jctxkxyhha773qtdzh7uvjcz5d4ru8ghpu8cgm69sw83qtgl69kh8",
       "name": "r2 orchard, expiry time",
       "network": 0,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zu1mqapljvncckevr0lkx0nyx9e3em64gzpfnstllapszeldgpkwcydzgyymsmw7sw97v0jctxkxyhha773qtdzh7uvjcz5d4ru8ghpu8cgm69sw83qtgl69kh8",
+      "session": "ok"
     },
     {
-      "address": "zu1zjkfenhw29sevdjvvrtpv9lsxcxfhxpu8vujk73l8yg97xg2udw8p4prhtuyc49y6rzj4cdhhyr7mvatvfeansfdy4w6yn4aj070yj23gyn2x5xc4yu",
+      "address": "zu1d5yd3jcfuwpcysn4yvah3yldkd43qhfxu9sf6nsyye8jsl56veg47fvusgsr4qs9mvrhqge3js52urd4amxg57makrn6mjugy3jxslt75fsngd2rsfl",
       "name": "r2 sapling, should-understand metadata 0xC0",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "tu1rmqqp2zdn227v4jag62xgxrx244q4e02leaj8fxweyv980m90ysgrlt8gce0ykqx54lh7rntkwgv6zewqvdqwepej9ls3t4ghwe5uwu0svgftgj3kahztxawqpm4yhy2mh60qa80gll",
+      "address": "tu1t8mlj4gc8meza8dvcrmtre4uqj9jwlplufemvswhhrtphcnglj2t5yfnjetn00zrxv65kmsvu82lr6dmezjkacnkwkccu9h8tfa486p8e0gsswzpf8kv56zfgmtlfdujxp67s4vtxwh",
       "name": "r2 p2pkh+orchard (tu)",
       "network": 0,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "tu1t8mlj4gc8meza8dvcrmtre4uqj9jwlplufemvswhhrtphcnglj2t5yfnjetn00zrxv65kmsvu82lr6dmezjkacnkwkccu9h8tfa486p8e0gsswzpf8kv56zfgmtlfdujxp67s4vtxwh",
+      "session": "NotShielded"
     },
     {
       "address": "tu1pm75uxh53yxwh0uzcqqtkk8aqxjdph3m8d9lt9euazq7fex3v4f7a7xlkna9ytaapn0hy0ryp0nznpgnw8ja5yljd6qt3vqd9eq5a8",
       "name": "r2 p2pkh+unknown data (tu)",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu1hvutx3uer5l4m97mdaph6k6crphd8l8yr49zk8ps62q0nkr326uatn574s44gr273d25p3mktqsmmpuhl7uhvjs9knvmjtm2szx2t7tum8egaq985qkyqvnewej",
+      "address": "tu1s5hjkpl6c9v8v2rq4y8tegh4ragaqsrxkar42m2dxemsu339eq9eyrsh42ncfvj0d6h5p7e5x5gaujsg48yu50tgtuymrkqepu30g78aattpgqd9g29mg9nv6au",
       "name": "r2 orchard+unknown data 0x30",
       "network": 0,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "tu1s5hjkpl6c9v8v2rq4y8tegh4ragaqsrxkar42m2dxemsu339eq9eyrsh42ncfvj0d6h5p7e5x5gaujsg48yu50tgtuymrkqepu30g78aattpgqd9g29mg9nv6au",
+      "session": "ok"
     },
     {
-      "address": "zu1gk7y2ngl3yrwdxhyng07jp2hs8755u20d5lqrgj7jm7l5zg0f2hmpxfl3wklwalgcfmspl7xpkmr33ygr5k90z4tdv5xurcxvxa",
+      "address": "tu1350e92y30u36he9ppjmwf38fnlf494qqsa8vxv99rpe9p7a2vtng58u8lwm5sdeq9exwn8dj0edx6mqud7q5e8jpt2geuh4zsr3",
       "name": "r2 unknown data only",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "u1lle85f4qkaeht7wlvatc9hnr2dge3d697s8qlq03f04sr9d5mtw9fl4vwc6na0ma8mh3x2qgv0wq2slqmcmgtme72s2t869w6v4hhepe",
+      "address": "u1kn4tpya35k85lmkql4zcw3anfrqlews9q6pxnthrwpx2w84gyns6mc7wfs76xy30fylact8r9wl4p32cf92rscgqfs6q2yj225t9ayeg",
       "name": "r0 orchard",
       "network": 0,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "u1kn4tpya35k85lmkql4zcw3anfrqlews9q6pxnthrwpx2w84gyns6mc7wfs76xy30fylact8r9wl4p32cf92rscgqfs6q2yj225t9ayeg",
+      "session": "ok"
     },
     {
-      "address": "u1lv0snv6zzjtwrrl692v0r9fxk2z8n8h2z6v2q340gn32mccxks2p46z8jdth2dse2ktmanrz3ywh9z36qa5ka8pqydcemlazaywqs7x8usy3cnmss5z",
+      "address": "u1maez7yetala5vwqxjur6mx2mclru8sg842w3xl5rfgg70p2d3h5e6xg7cwt8fyukfxrrneq9lq5djyvn44wkhphy2t3keng2g4dj6zeyudj6u6k7hvn",
       "name": "r0 sapling, should-understand metadata 0xC0",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest1q82nz3uu7wf9p49sruzja4gg8q4fvucqtw88f9nzr4nszrvcy5pknwd8xyp2kmvffq5730zfywqhcju7r798flnfl8utta44qv002794",
+      "address": "zutest16uak9h2fdfx04uz7d6470wkgcursfy6fyhgl8nt8wtllmj76jzmtu8hhyftykx823yh7es2sj9dud2cwxpsduq9s7ckly4y3eqsfkexy",
       "name": "r2 orchard on another network",
       "network": 0,
-      "outcome": "WrongNetwork"
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
     },
     {
-      "address": "tutest1gflcxje9a8cpqz5l9lntz6mq523yzzm78mkv6kr36xq3dwfhxxl4p9dcf3z8lt24z9f4sudlnylma4ckwt68hvx7ljsdx0cg0ss57s78k560jxxn6fmmc6g30h069rp9vcr7jpv04k5",
+      "address": "tutest145rk7nzzcv9p0dnvrlhqk8k8mplmdwqua8u32h50kl83nx9l8pk2h5gewautjwa89rw360qtfnt2ahcr7emztxudyq4c5a2praqgvrq06q578zqa8allnxdlt57zyp7ypekpv580dux",
       "name": "r2 p2pkh+sapling (tu) on another network",
       "network": 0,
-      "outcome": "WrongNetwork"
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
     },
     {
-      "address": "zu1s6ma9azr9zajmxur8qlrshwvrd27el0z38rljgs2yranlxkcq0qukc8sk0dkev9tjxtyh32p7de7w0ygts9n6xp9pt46t0sy7dj0dxe00ea98p4wejzdhkguf4vz5gnq0hds7qkjpwn",
+      "address": "zu12hajaef2q0fqw8zzsppfueje8yl8qnanhmlecky4a70a2weqyyaf59ugeg0ekeh0hfy0nfpmvdarhpqeewdm7jar6hzr9l3susr8j02gjlhxg8zjq4uvhdsfuahczke6j4msgyu6wnr",
       "name": "zu holding a p2pkh receiver",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu1szgpn82ulgrp62335eyp67am2euqcugfxql72f22flae8z8kpw8kjczpvtmds60aglm078ny7x9l0rmephhrdrgeuh4nyqped0xry67vmrwsg7hdp5",
+      "address": "zu1566rp5l0afdusux59n77fmknh7c29axantujes8h3tun2pa98rryxjruurhfzl2rapug3zhw7lsc0fnhqhu7m7huz2v5q7cgg6j49wx3l0qsn8n4zz",
       "name": "zu, must-understand metadata 0xE2",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "u1yspg6a9d3zwan6nr605ykemvgrc0kek0k8hlmat3lzesq904s4yqzpuzj5cclvlv6rm78j373fmqf00y4k2znxu0gj7jxq422khmclpun9nqv48zlv",
+      "address": "u1eafn2y305s3pgdhtp0r0mgp7eqdkcm6r2a32gu772sgh52hurqu7ykrjxlj0ugafugd4y7usz0r8txj4a08yqhxl30nxgdsy68l53am4h09q2jc6yg",
       "name": "r0, expiry height",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu1zrm9w5dpuccuukl66d8h68ny8ja2gwsntlscjlxt7qfqsu6xl9jyg66g3m693f2l6jrnrvmnz0lf6h5p875sqghte67q5ah7x23xjh7r7pz3vqteyfyn2v285qh0u9dc8tfyz4rkvrzaghyrnp07aa2vkasmfzs4pmc9prrauv2wrcvn",
+      "address": "zu1wmtrs9phfxph7554rtz6r8mhsme7rpl8mjs30kc4h4ag2yw5lkgh07pj0mx04tctyhkzv4zu7dvlm6j345u4gz3yldm4g7snhlc76fnl9eg709hr23czmtgay8kfcv5k7uw4qzq6mzkvp5pgpef24mcash29u0heeen330zw0vntan77",
       "name": "zu, items out of order",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu12sjase9dd2psls7mxdj98ckejqtn4euk0x4g93wru3q7r7ftswtyyq7k0ytelaat88du4m2zhgdg0pldc9qp30qq8r49wf4sh825mu8khxmfs6xd3gcph9pujqs3fd7dqtycaqea6pl022uy7fpl92098zd7pplllepu3xuegcjx0f3p",
+      "address": "zu1e9z93g68tm0g2yd63wslwl73xpdtz05wjmxhu6v2v539ljz9uglutekcu0snpn7nwav5tz3m2n4lz6d7cu6kzknne29cplumk5jkvtykkf87zapvt5ajls4h5xe2d4af3lpmtdzd20lsvfdpsgvpn4zsanwev9xpspj2n0japg0z279e",
       "name": "zu, duplicate orchard",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu1uagv6w0kd5r3r553fj82t0vy2h6me3q572nssgj4q4dlurpky8eh04p5ate57dr9kn3kktla38f7mqtcml6evdnjr8quw0pknn6ypgfl4qs0en0e",
+      "address": "zu12r0je794r8dtrngu4r3gj5ws5u0s9mfq5gpa8mm0dlxw35l88dm30msaerc4wzz0fyxytgvqmguzmj79gemn628zcdmpuh9td00q2t9lj5xq0cvd",
       "name": "zu, expiry height of 3 bytes",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu1u9xucnme0ljy4jwzw4ylepvmqz3cap5lzm4ezfas0czn7uzedr2duyfng9gsscmu5wu55zj02ese2gm2h787hf9tysahrcswmzgj2da9ucaslhrvhz",
+      "address": "zu1y2rx784a6y57hu6d98rkulqh6wr6chjgnfsvga38zrz5ywkkqd4ecazwkmj0j8ldf49wmy8zshjgpfukpmvfdrm6q2gdv83jcq8jf04dluksvc0ytu",
       "name": "zu, expiry time of 4 bytes",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
       "address": "zu1jsgp3r6tl77qdt7fqtsdnaf2tgxglqaerne0z7vfrkz0n8jsvxmf23d722833q3fjwt0jg92u5hdy9twe9gawc4eslgvjn5w3q5qtm",
       "name": "zu, orchard receiver of 42 bytes",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu167v4z020ek5th4zsfcxsa7ft8m00yr5rr5twxvdaxuz8cx6836q87uqfqel8n3w4kkvtuhs9yeh4kcz8ers9r9auggztxctkzvr92hsq",
+      "address": "zu1x83akq4chres4sc3qmenqa62v2ls9hsr3z0nfwp2sjtj82zgkxp5mpfytlxxarlg7krrfyddcvsxutxwvxt3d0lpxd3d4ce3hquvmwvz",
       "name": "zu padded with the r0 hrp",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "tu1dxygg8mv8mulpeeegmgwtky838g69g83qjde37ft5344d023kuz4eh0engzm58tw2d23k5j3h4cs3xnax2m5r6vd4v34wyv2m48gffcr8xjaz78c5upqnuy3n0xzgnmwnvz876p4qz62ckm7g6mc8gjq0gymzzaf8el39jk60c438l",
+      "address": "tu1u8zxhvcqx4mnxnc2879rke8fgz3zz4mpktw83d8zmuf3ln0hryur3qu6vsljlduh8chrvvdlgudhn7e8jl4mhk4hn36hzne4rwlcyqn5t2m0gacl7qgxxtlttuu2e6czql5rnu0unp05zussghamm4qplep29x5qzfjz7424qk6x90",
       "name": "tu, p2pkh and p2sh",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
       "address": "zu1n2mtrkmhwu39vfgpq73t40wrpmg9dgfcxhm3h7v6rxw7x5893m6ll6p3gwngm9tjn424rvv5a0c7mt8vur5d04khtrv0k6vue6f",
       "name": "zu, metadata only",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest19cy9xjfqmxfqr9pdjphx29hmg7nkaemcz4u64ak4atfmf6d0vhxuaekfug5cnzqlel80sef9ed4uwqu4c4w0x52xu8gc7es8wqkvqyfw2g6ch5rgm377fnhru6y6kamwx9ma5r3y626",
+      "address": "zutest15wt06c6693tx8tmhauw2jfymszhut0md8r0lx0ydlc085hszz3ny5nyl0x27kve2umhg9ys9j8696puswpz8w4jphfh2myaw4kqxepj8wa5hafsex8qxyy7xzj06k7lmfkcpuxz8lef",
       "name": "zu of another network holding a p2pkh receiver",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu1leyqh9vz3puez9hz05fn0thha738duf25kkc6p08jrnl5wkslkz00rdc706vm467hew8y6zwnpdzf00pzdmgdz5zcy3gyy2dqv3qxq0u",
+      "address": "zu18ncey7fcewv9qun7402yyzm7jyq3eq300dxh7xtnfpqqf4fc8620fq2ye7lunf7rx4erpuhataw6zec90jpc30ms4yzav6d52sn4w30g",
       "name": "zu framed, orchard",
       "network": 0,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zu18ncey7fcewv9qun7402yyzm7jyq3eq300dxh7xtnfpqqf4fc8620fq2ye7lunf7rx4erpuhataw6zec90jpc30ms4yzav6d52sn4w30g",
+      "session": "ok"
     },
     {
-      "address": "tu13rypdemdaf75tdvyyaseuk0wn8k78ey6zcxaxwq52stnhz34q2cj6n9cgne4hczc4lfa58xsf88ntzfjct5spu93z4hwvwn3tk9zkkufuf7mj7guhphq7ckcwvanyt4cem9mcvh5eyx9npsu9zqqj",
+      "address": "tu1j9x44gkq9suw8v7ragyp837x7dg44m9ue65wc76wlpl8ly6cxykr8aynzvy00u59gn5857pac083tqllfz0dr25ppw969z643m4ap2jqvjwraf938sehxy5tu6udg527dathf0tqg5c23ege7q6j7",
       "name": "tu framed, p2pkh+sapling+expiry",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zs1qgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqy4dan0y",
+      "address": "zs1kxh5ynl0k3wvq6mp7j2uas6t2j85lsvzgfu9neh45yujnr32d9tdnfwsa52wpexprqz6je77eul",
       "name": "sapling address",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "u130xc7u3dcpuaucljpu446450na80c77j2xqtfgprelrwfr9xlqh3qzcvlj3253y782j60zr3qw4fd246q8elaaut3ghdmk3ya83h8xvj2ayg9rpfy3w3g3kr4rk8cfvymg4e7737h39",
+      "address": "u1cnvlgdvd3mkjcsqxjzuf5rvg58c0jraqhhsqjuhkwzl36ju004slpptdtur8n4kkxdge9fl2m7pm9l4azt27fu746yajrndzfdrxskx70vvgmhe0wugg8yxd3ejyufemfqcmc5awljx",
       "name": "r0 p2pkh+sapling",
       "network": 0,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "ztestsapling1qgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqya60sgs",
+      "address": "ztestsapling1kxh5ynl0k3wvq6mp7j2uas6t2j85lsvzgfu9neh45yujnr32d9tdnfwsa52wpexprqz6j3fv6mt",
       "name": "sapling address on another network",
       "network": 0,
-      "outcome": "WrongNetwork"
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
     },
     {
-      "address": "zutest1va7ew9qzrdgq4htswl3dsu5pe6l47phnv5mkjreupyy7nz55nmga0sa8a06pq2zct4kwqztxnhdnyzcmcr37puvrys4q22492gvzz27d",
+      "address": "tex1qyqszqgpqyqszqgpqyqszqgpqyqszqgpskd7vl",
+      "name": "tex address",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "textest1qyqszqgpqyqszqgpqyqszqgpqyqszqgpfcjgfy",
+      "name": "tex address on another network",
+      "network": 0,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "U1CTWYFM4NVATE94RWJAL2QVUD2W0N2LEQ4DWZSP5EW26CV7ELTZ3TQE45TXXA7Z6F8VXX8YEENJREQ62GMVF9UJU738C5WCQV6SHQ7LJ3",
+      "name": "r0 orchard, uppercase",
+      "network": 0,
+      "outcome": "orchard",
+      "sent": "u1ctwyfm4nvate94rwjal2qvud2w0n2leq4dwzsp5ew26cv7eltz3tqe45txxa7z6f8vxx8yeenjreq62gmvf9uju738c5wcqv6shq7lj3",
+      "session": "NotShielded"
+    },
+    {
+      "address": "ZU17VH0UP4VUDDDJT6YQR4WUXUF5ZGXTQ7JC9GVFMWS6UQNE3U7HW7Z4TAMU05V0KC37UWTKD0XNLJ2CFDZMK0CMV6LX3HLLL3YGSRGEM7Z",
+      "name": "zu orchard, uppercase",
+      "network": 0,
+      "outcome": "orchard",
+      "sent": "zu17vh0up4vudddjt6yqr4wuxuf5zgxtq7jc9gvfmws6uqne3u7hw7z4tamu05v0kc37uwtkd0xnlj2cfdzmk0cmv6lx3hlll3ygsrgem7z",
+      "session": "NotShielded"
+    },
+    {
+      "address": "TU1U25UJ4R26F75F7CE22FT9EWY6EZDQ0KJ0H9QXCGVAMHV32KA3WANA6GVWJTCJGUE3VQK8KSXLY6WMGNUDDDQG9U6DT6HA7YK8C865Y8JN7XFJ60FU8WQKFJJCSGRYW8Z077AYRL6AEC",
+      "name": "tu p2pkh+orchard, uppercase",
+      "network": 0,
+      "outcome": "orchard",
+      "sent": "tu1u25uj4r26f75f7ce22ft9ewy6ezdq0kj0h9qxcgvamhv32ka3wana6gvwjtcjgue3vqk8ksxly6wmgnudddqg9u6dt6ha7yk8c865y8jn7xfj60fu8wqkfjjcsgryw8z077ayrl6aec",
+      "session": "NotShielded"
+    },
+    {
+      "address": "U1ctwyfm4nvate94rwjal2qvud2w0n2leq4dwzsp5ew26cv7eltz3tqe45txxa7z6f8vxx8yeenjreq62gmvf9uju738c5wcqv6shq7lj3",
+      "name": "r0 orchard, uppercase prefix only",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tu1qp7sy7ltt3520wyrddq8alsvw6r3alyh5ss8e90jtc5m4aru8tul7fap4zxhuhd3dczhg5t2874ulx39ff36czvlzueepvuw6qv7pvrd",
+      "name": "tu orchard",
+      "network": 0,
+      "outcome": "orchard",
+      "sent": "tu1qp7sy7ltt3520wyrddq8alsvw6r3alyh5ss8e90jtc5m4aru8tul7fap4zxhuhd3dczhg5t2874ulx39ff36czvlzueepvuw6qv7pvrd",
+      "session": "ok"
+    },
+    {
+      "address": "tu1wyafpfw9vwql4wppca3p7f2fv73xf2vu57dmrc9edy3qxjjnncggkfz56vv48ghg4nm2grgc4kgwwfy8wp50d7wkd6wa0f8s0uj2vdsq7dce04wu7pvj559j7yf",
+      "name": "tu orchard+unknown data 0x30",
+      "network": 0,
+      "outcome": "orchard",
+      "sent": "tu1wyafpfw9vwql4wppca3p7f2fv73xf2vu57dmrc9edy3qxjjnncggkfz56vv48ghg4nm2grgc4kgwwfy8wp50d7wkd6wa0f8s0uj2vdsq7dce04wu7pvj559j7yf",
+      "session": "ok"
+    },
+    {
+      "address": "zu12r42phtrtlkpmqttlc773dhv3c8xlws4vg76d34w04ny9pt3j6cl0gu5cu5lf98x0qwnvuy958yklzsw3ras74cmmeqc706sqzam6a84pepx32vawypcv0ydt0f",
+      "name": "zu orchard+unknown data 0x30",
+      "network": 0,
+      "outcome": "orchard",
+      "sent": "zu12r42phtrtlkpmqttlc773dhv3c8xlws4vg76d34w04ny9pt3j6cl0gu5cu5lf98x0qwnvuy958yklzsw3ras74cmmeqc706sqzam6a84pepx32vawypcv0ydt0f",
+      "session": "ok"
+    },
+    {
+      "address": "tu1xl46k489sa250d7upy67a23uqx8fjpqh5gd0ng7wa7mltp2sgaxmafvs96ntyvvavhmhl68w4naw2tvw52u42v7ffxnwgy692y9gze4fhjgmcsavew5etk4rlmy488asw8ndkl5wul666fkw7u22syy08qu0nqnh",
+      "name": "tu orchard+0x04",
+      "network": 0,
+      "outcome": "orchard",
+      "sent": "tu1xl46k489sa250d7upy67a23uqx8fjpqh5gd0ng7wa7mltp2sgaxmafvs96ntyvvavhmhl68w4naw2tvw52u42v7ffxnwgy692y9gze4fhjgmcsavew5etk4rlmy488asw8ndkl5wul666fkw7u22syy08qu0nqnh",
+      "session": "NotShielded"
+    },
+    {
+      "address": "u187qavz0eymtsd2cd836p5zlhw9x05ve8929epuwqa6nlew3zjucenx6dhj6s0zp499sed2s38k9sdskvm5f6jzjkvfqus3kdjmn6a6jflj0tx3l3fak59jn8fxn30njlcjxdqskufwqcy59xte69fwuj6c88esg5",
+      "name": "r0 orchard+0x04",
+      "network": 0,
+      "outcome": "orchard",
+      "sent": "u187qavz0eymtsd2cd836p5zlhw9x05ve8929epuwqa6nlew3zjucenx6dhj6s0zp499sed2s38k9sdskvm5f6jzjkvfqus3kdjmn6a6jflj0tx3l3fak59jn8fxn30njlcjxdqskufwqcy59xte69fwuj6c88esg5",
+      "session": "NotShielded"
+    },
+    {
+      "address": "zu1lhpt5sqhnj5xyvrdvw0cqwfm25c3suny5la7u8p0sxcwnzsrsk5g4rwappfazcyxsag464rknvhw65wwhah5299xfnlka9u7azd2d44fwhrln947sr7y89zalr6vsh90jqk394fgr4h07x72s0zpn8saecu40y5t",
+      "name": "zu orchard+0x04",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tu1la6e3y5k7aqpz47jweht0xqs5lxxacjyc7afz4r2lkmh0vug63ufv3tg2ppcm4ugj233kf6r06tl2j6afu62mqcm",
+      "name": "tu 0x04 only",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tu1mx96yvnhqkg86mhmgvll4uh3mayvu9qamtw8ej28gy2muz75typxx346rj9543ymr6vpy3gxl7d8fcu7daez93d7w3crqc3j69v5nm75wljayyeh8nkdg3tplpwf9mju03rsrhe3hkfw6hhle85cvp09dyvkuj",
+      "name": "tu orchard+0x04 of 32 bytes",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tu1v5urc7g8hq9vgm0g5w4dx7cypahdu6avhp9qp3j25050grreatzhkkhdf3sd9qug7wpgjrfpwy20sl89pec0zz5wmyaxdpcn4zyvga3rrus59vthjd5tr5etv540dulmp7w93j69d8nja7hdkdf50djs9uuruzc2fy76222hwsugjzxatk2z2upl3ly5vl8hke4",
+      "name": "tu p2pkh+orchard+0x04",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tu1l257ctv644vc7dqhd2sje3hwl9kwpsd7npgykxhu9yv2zck5yk4m9qwp8funknxt2mt086ntw35ya34ducgah3zcfqx3vjcxmccmdwutzwxrkl5u3wwceg7gqx0dggjrvvw3jzx27r7w4dr048pk8r2fvllhhu4neujasaazy9hxefgnz5smlulcpszkdg58v9ql7s27l28lkewvnlnpqqvmrwkhy6sajqj8gl5d",
+      "name": "tu sapling+orchard+0x04",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "u1vjecdnngr0w6g4t60ukpt784rzj7qth2n3tl8ygvr80sv4nr899rpze5xvc22v69a2w2hf6clm3dm56vymmthx96xg2vsyw3357ce9",
+      "name": "r0 p2pkh+unknown data 0x30",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "utest1d502lzzkmms2qultzfgx5t5xpqr9s3pd3jtqx0f677nagszxkyarcxzstrw75acah5ylj4mulyt0g4uljs03cgkmtdmkh8td325e04",
+      "name": "r0 p2pkh+unknown data 0x30 of another network",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tu1gjkz9gjsztzmthjn4xwzqz8l0zf5hsr9k943sg6q4f9etdxqgsmyefppjd5g727xf70",
+      "name": "tu p2pkh only",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tutest1yc2l7s4dz25rnjpjagpaux4lj9243532ae94zgp0f0cn7glw7zh0czeajelp79uzesa",
+      "name": "tu p2pkh only of another network",
+      "network": 0,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "t1HxutHFt2Sejz7fs92wFVAbsFM7NDjsBG6",
+      "name": "transparent p2pkh address",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "t3JevopkKaLy85HNJG8bqunxoPsQ5o8GRya",
+      "name": "transparent p2sh address",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "zc8MhWrZAX5jCyXjuRHxLb2aHy2SdvxvTCpR2nM2QyvrgGfWuRc51z5t8PdVHVz4ACDSFPLmAJ8Zd2qyyM5msVyf2J7sSuv",
+      "name": "sprout address",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tm9ofD7kHR7AF8MsJomEzLqGcrLCBkD9gDj",
+      "name": "transparent p2pkh address on another network",
+      "network": 0,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "ztJ8rLeA9fvCAoo5aYmwVGhMoNLDUPfyiiHCdZigbXKVFmNHQLXBnoW3oC57BWjxKYMKq9DQPK6oBTGmwgH9vzuAbT4yzFF",
+      "name": "sprout address on another network",
+      "network": 0,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "zu12j9t0chnuuquaf80vmzpw3wd6vffrh4h07t8xepkqa5c0sxv0lkrgpwugp5mjkefzw7qpf5lsrl34h447ymvz6mgjkpgkv64mv9nvvgzqg3",
+      "name": "zu, typecode in 3 bytes",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "zu1gptxc0ads3ruy4vqrsrylzkqvmwxmx79mcxx6mw3plh4ltlhxx0e8jfw4cd4x7gyxte72vawvmrnjr40qsnkceglw6dkehtrllnmqzk7p5y",
+      "name": "zu, length in 3 bytes",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "zu1zarpalusnvwr2wnqf4f8wh40fdfn5wzf4x2pha6ayvsg9glr42xlcxugmvefc0ymngplud0l5d3sp3xtev62sz46auqlyhe9n6pcnrj8ym8cusk92v8seeqxqt",
+      "name": "zu, typecode above 0x02000000",
+      "network": 0,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "zutest15fusd2hxa7myde3d2l2p2s36mpm906j8lf60vnck2rp0nejqk0prdv5l3535qvapypccch5wmpphydwc7saezt9dkrf3pp53ycglxe4y",
       "name": "r2 orchard",
       "network": 1,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zutest15fusd2hxa7myde3d2l2p2s36mpm906j8lf60vnck2rp0nejqk0prdv5l3535qvapypccch5wmpphydwc7saezt9dkrf3pp53ycglxe4y",
+      "session": "ok"
     },
     {
-      "address": "zutest1cz4nt4jsyzzxe558c5gkkd7qgfgkthrhpn46rjze4v2m27wtewpv3crzwqjklwr8a5yx4tuywa487fpw87gc0yhjfh68anjzav0vjkyg",
+      "address": "zutest16kvjssq7h4lnnjsxcktnku2207xh6rz65scjywqa5xjy2qw77guaq74ul3cuuxhuw8dnp9t6fm7y5pxu5p43wlz20xt3xpn9ay5tyrak",
       "name": "r2 sapling",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest1cqaew8efcm69x2xytq4jfcgpdx0lagp9u72m9grjlzjjj56z4es62tf34d52vx9z59nm24scejkgn0clqgk968dfway42ekylshfj2wju0vexljnz8h2ua52229wzkfpkn3tdx7x97utvkx9kzhj8czr052fmchpdn758ck7rwn4cmnfpmqq05znm7",
+      "address": "zutest1trat9sp94rnjq6ajsxaape5gnvzhnc0n4xh0uaq3wsh3p2e5jye55c6vn8udeft9pu64fscf5ezhvat44keql6z246zzkwmshdypa99gernjqze723utd2qde0mq445jy7l4536kvjx36hjpzpuju6jl7lvqg9jtacpakvvlsvkgwwf8ucvqtua232",
       "name": "r2 sapling+orchard, expiry height",
       "network": 1,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zutest1trat9sp94rnjq6ajsxaape5gnvzhnc0n4xh0uaq3wsh3p2e5jye55c6vn8udeft9pu64fscf5ezhvat44keql6z246zzkwmshdypa99gernjqze723utd2qde0mq445jy7l4536kvjx36hjpzpuju6jl7lvqg9jtacpakvvlsvkgwwf8ucvqtua232",
+      "session": "ok"
     },
     {
-      "address": "zutest14rz7qzwvrsxkdtp86c2jh488wjj7s9j77d0khzn76hu6g76rngmmfuv0kvauns7qmfy8xxpqt56zsqdsycgajkzluagkyjr5028mjwdjs6tsmt87ku5lu0dx",
+      "address": "zutest1qjr0d4qel0zdrw7en3lhjtkkkp6rl9km0r62ner88nc3j3rc3xy94v6wxp3gn2r5hwkjxc7eck6ylhxr2gz299pmv2fmyrnjxs4asxa0dygtmy9rzgjffj7q",
       "name": "r2 orchard, expiry time",
       "network": 1,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zutest1qjr0d4qel0zdrw7en3lhjtkkkp6rl9km0r62ner88nc3j3rc3xy94v6wxp3gn2r5hwkjxc7eck6ylhxr2gz299pmv2fmyrnjxs4asxa0dygtmy9rzgjffj7q",
+      "session": "ok"
     },
     {
-      "address": "zutest1j5psywu3qszmd480um6pss6lz7s9u97weqv9el3qajw26vvzlkqd0wgw8p3s989n9paywqq0sasdx8dz0qzr05jwts6t52la9r82ugqtew6fjt2ruvy",
+      "address": "zutest1n6c0zz747sr32vcmpu5y8kzgfl0dcq0r6fpwwhp2tnx6pcq3ylprcd6gwa68fs0ux4dqujx7gjsc3rp2f64g7payqvk0mfsyx0t0eh9kkg6k5ye0rx3",
       "name": "r2 sapling, should-understand metadata 0xC0",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "tutest1yfdpgwjcxutmrnwkkca3yx2rer2n07g7q0vwmmsgf9gj2yt0z5qeqgnx5f4j7ewjsvvym6uwvpdv37ag0xgxan5qfyxxug5cxe0pvjtxjz7wna9aynakl4p96ngglh2hukx4v8zaxas",
+      "address": "tutest1ftvlyhjpmepwy23qnarxjfvu7kfndcdj6p2jjeypzxgs4pz9tm0e3x33nxn7cduwl4x4yhddtrpzhlxw4fxfynrnmnxrtfrxxkctpu0cel5uhy03l0kd6x83m37vvy9l5gazuqrd0l7",
       "name": "r2 p2pkh+orchard (tu)",
       "network": 1,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "tutest1ftvlyhjpmepwy23qnarxjfvu7kfndcdj6p2jjeypzxgs4pz9tm0e3x33nxn7cduwl4x4yhddtrpzhlxw4fxfynrnmnxrtfrxxkctpu0cel5uhy03l0kd6x83m37vvy9l5gazuqrd0l7",
+      "session": "NotShielded"
     },
     {
       "address": "tutest1gkpp4wpy0vvuad8quvnj0zul7v7ae68prcw9tkhun4sks6v2rmtuuf25xrr9nved0g3j3x06hmwwacc2jgp00k5jkqc0lg4clxzuj4",
       "name": "r2 p2pkh+unknown data (tu)",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest18nfgsdju37rlaj8xnugfjdreemevpchl4sdsyrsy9r3v72tsd0j0kldupla8uhqz5cke54wsqtvrvgf62nl07a7vmwzmvrk3qgrv92w7f9ahktusn6xzy9q63d3",
+      "address": "tutest1mhkdjx9agu2d5sga6lddmtgv8qsp8z7gu7ag0crqpfmwlc7tvhh603ghy32fv326puc37gfa2t9rjnkwyh4awysemm3h0cac05sg3fw5arg8j947u8wu7tfw39k",
       "name": "r2 orchard+unknown data 0x30",
       "network": 1,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "tutest1mhkdjx9agu2d5sga6lddmtgv8qsp8z7gu7ag0crqpfmwlc7tvhh603ghy32fv326puc37gfa2t9rjnkwyh4awysemm3h0cac05sg3fw5arg8j947u8wu7tfw39k",
+      "session": "ok"
     },
     {
-      "address": "zutest1m22d0uuz8ccg398qrm0rtuffu26ux8x69tctlrl99r88eq040k7ddq5fvr6mfw6vp45ccnm67mjdlhr2zs8lvx8kp9rgwsdpd8s",
+      "address": "tutest1lgntrj3z4qg4yvjdezegfx5nmdnglwtzx00y7geeryddsxuqhqj6emp8l9q44k30dgmqjnjdtaa3zah35sl84peguswyq7kwke8",
       "name": "r2 unknown data only",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "utest12d253gvlnjdwr0l252rw7462g8puqr4kw0u0jeyr4t6rmgjlglvjuh8qc2yrsd8jc5k8cznlt8wzg8flzfyqkyqh2uah082ygc32dfu8",
+      "address": "utest1amx2t8cfh8fr7ntx97fazrdm4pn006h7cnmu9xmnla5zvukvxqx3j5630z0vxk7k3r708ntp0ann004gtheprl2wq2uf279rcuxxkkxt",
       "name": "r0 orchard",
       "network": 1,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "utest1amx2t8cfh8fr7ntx97fazrdm4pn006h7cnmu9xmnla5zvukvxqx3j5630z0vxk7k3r708ntp0ann004gtheprl2wq2uf279rcuxxkkxt",
+      "session": "ok"
     },
     {
-      "address": "utest19m05wm96vkzz68adxuje48yuw0crl4787wetehkh2vzdqaraw26jamkupgr07t2u7yrl34yna30xm39958qhmf2ktcz7cntvvwwh3sm5l0p8su9mf94",
+      "address": "utest1nr4cucnzsqr7u0zppexz5qurj2mey56kdevj6t3wr00c5cx2fgvw0nlzk932nh3q4mrpsg48fpu9seh7xs940pl0gm6xquh77dejs5reqwfe2mlrk9c",
       "name": "r0 sapling, should-understand metadata 0xC0",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest1qvuqhwgzzgzzmtvtntc7te8w6dwwywpcyvf77gxrjkewhg2hu8l689jqxfumscal3sy5y4eqlvgjr3yqtg90ftvd09w3gtw9cvw8sn3z",
+      "address": "zuregtest196nm80x6824re6h7qm6nxx0sdattpmlxvprq05x97e32su35lm36dq9frepyrn5avm366me5s0gm2j9cnl8nef90l6z4tp72zg2nt933",
       "name": "r2 orchard on another network",
       "network": 1,
-      "outcome": "WrongNetwork"
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
     },
     {
-      "address": "turegtest15ft3vt588a2h3ve9jz35ghgze02qx7fsd99ea05x4y23k8fh73p9kv0re3vrurtapqc6fe7z7phh5jqp6gfdt4q0yecrx08jxzq0ne073ywk4y4cycpyan6sa0f5phy5rp787a7c8tg",
+      "address": "turegtest1p4w8yxtaqed88mdf6l7mykv7jpvhtjau4ycwah60q2rlp9c4f9yyld59kz8f8236j7xfhl7v0x2ncrhzc5yzdrrfu3fp2pm0utj5jqm2p3vftzn99aq8mqmeph9gppsgvn82cv2f3sl",
       "name": "r2 p2pkh+sapling (tu) on another network",
       "network": 1,
-      "outcome": "WrongNetwork"
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
     },
     {
-      "address": "zutest1gkf4958c55hajxr9w2z9j2cx3mmlmpszx2p2jmdauxaxtpsw33rfdraj6yv3vgacz3fkxpgyhc79uftux44fsqfm8m34tj4nxkdshn2f58kppfqqpara99zctrr78gkletkxgmdzst5",
+      "address": "zutest1ke22vgj8n2nsuyxvflxy6c6lhwa7ed3f00csqpqrf6sdykl48qghsw2269mwpdt276zygczhgtn0xd6rntfjnxkfcj5vuh8pp4ul2k6tr702g2wwjxeyqrzdndkzh3c5rlcszwwaz0y",
       "name": "zu holding a p2pkh receiver",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest1q5pwzacklpvel3rhsege5cladwu6v4yr5cuspmyr4ucckne400fvhksreurjra3hrvtvrd82w42vy52ygnlzav0z0fmpmtjwcsx3nysmzgasarzevg",
+      "address": "zutest14d2x62g5pvj2hq4k0ct4jppvg9wzf6mrv29dxhpfh2lwfpp8h6eunskk80jhksa2tfplfnwrldu7huqjghs9cngppl5lufxnequlfl7r50ks4mmarz",
       "name": "zu, must-understand metadata 0xE2",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "utest17tzuqqkzjw0w2qtysrwjq8g3cacw5l9vz2kmvdvd94kax8mpd74cqkxgtd2s0n0cl9ryphudpsvjny268658y7waagzwsvyaqfk75zed46fqnh89wm",
+      "address": "utest1grgus4a0d38qhrmmz428cn8cu4kcc7hw56xu293g7jvuz39rveell376tvdw4gj2wxna6l75yj5fus9gcq5gzrt0vmktdcqqc8n9t82w8dmquqej0e",
       "name": "r0, expiry height",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest1rg92smn75tlmcj8wa5szmagzphmktrczhn76cwd2hackhxx26xz47rxydsqax8k0y4fllthtgdmjpsrwqhu2e5gehevpz6uqhj060tn7ahekwltarlqa3n22uye6gk6ycnj3l2ppz3ka6r5n7hfzrj8rf6rpsjtsv3sy6f74z53x88fn",
+      "address": "zutest1st9ve37qctme65pqrnvy47438fjnr9qzhkpfszza9wwz0mj6c6txxl3l9z0vdt30lg6xl4sf08p7qemczj3twqcht8lt85e6ufsxxxk4nt8ez9tc6tr0sexryuvps6k2vf6xg7nhap6k9psgv2wvsm58m220zxxk7zv4ap7szyza9ep4",
       "name": "zu, items out of order",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest1alf36vz24nm9q6h5wpy7qulsumst6csktr02xtzlxdftkg4l586wxw5nmkflyg4395uw7w6nurrly8n2tf4j0jhpjfuhlq8y8xf39hx0ef62y8zurhuzqm8yd7z8emmw20vcruaxmwethfcxfcqna953dhsexvlu5khdvwygayy33twu",
+      "address": "zutest1z8f88rxwfmus7ac7947xtj4jd8tdsjxjdxcam55ptkq3h4v8j2xdjc6xk49ddx0z3wrflvvtg45kdu6vz29cwlkmnn6zmnxh38kw993fshf2qqdvvucfn6ygn53fdlvqxans80celsgj7sjv6ql28zw63tusyux0cf9925suauj9umd9",
       "name": "zu, duplicate orchard",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest1dfpjmlypzfxj94dghxsu8m8je9tl64a7ylz7ase7svn5ctyfart8ytfv5k4z8ug2cth6krshrk0lxwjcah52phvzmy60tt29hk8ds49l4uwcjhrw",
+      "address": "zutest12jlfnwhxyts5l5nyf37euw4xhvugar8n854a4m8ydlpyg9grhdxeqe545qp4n2fqfptl8dszpx599wn7jdsusv7n2s39j4wa9qmtajrvtsqsz5cw",
       "name": "zu, expiry height of 3 bytes",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest150rstsg20j7l0w00dxzmy2x8wfm6jl8nmr08crxf8gawpdt09n63c7t7q50fwn62q04x4f9zsfyx2asrta7w4a25r0phepx8x0at24kkplrsav0j9f",
+      "address": "zutest1rmc6am8vksstjjynh4l8z3h48q7sj5npmsfs0pfavrdn5ext0nkd7cjvslmnxwr3j7rcv9j0wh5htqrkwternrscy4598a2m5yhvtws3ue7s68pemx",
       "name": "zu, expiry time of 4 bytes",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
       "address": "zutest19lz8j7c3ya3vhgz9kzgvstgdz324wytrl9nql8s37vgmk2286vfhjv8sheystpsf43djvdlxnxy939tu6q0aa0ey5d7cc220d87ya2",
       "name": "zu, orchard receiver of 42 bytes",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest1ramvjrvay5725839g6f5kt4jkzwzqfl08tjpz8np7afgs82swawah9nfnsf9jf4970g9mx0fvwsn5q4sr75thectxxenegzak5yq7xea",
+      "address": "zutest1fhw4sky7hxj6y3pztjsyyyt9xv6663ykr95gze5d440xmwkx2tpgkx5rs9uzmmhfn5tj2wnv2gkqmf06zx5s7jhveq5ulzjfqclcq5nw",
       "name": "zu padded with the r0 hrp",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "tutest1r35gns0l3ekzqduhej9shqvhvjadkkw50466rmm9tvv2hcmz3nfg6lqmttdnmu9l467zfcuu2tpjy99yrtdf72fwummpvt80yjzd8ueu8ghcpcwalm7s0jj0zym043cmj9sf66t9pmlfehxl4w8rh405t6jfu7z00dq77q8pznten4",
+      "address": "tutest1tt0wjg26ufrva5t4czvc4jlprg0jlakv9tl4sf7fn73umw95323mk20tg0ux2l0lht8jkhwu8x7ww42zham039r9epnwvdjg9hte3a0t7frn5rq347ljr34ze9vmn2gx3d7jxzn4d2k2yavlcgt6zua8gvmtkvj5dh9lt8eg3gm8hx",
       "name": "tu, p2pkh and p2sh",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
       "address": "zutest19zh2v9na7n8fy2ukrnc9lqgsggwt4mz5k0l7jwuhcxj3qqhgwp2xjag9fc057urc7jzgqlp3ky269u3u57agnfnekh6nclprne0",
       "name": "zu, metadata only",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest18r8x9nsd5rjt3yazcsa8jt3rqut32v6pcud9ellrsgsruqvav7qggdkg3rzyq6ydajelff0rurcunzwg7je7c8js8lw0nujga2ae797fs4myjnx9my78fs2xwnjxayljx9adj0n0naw",
+      "address": "zuregtest134edep5zn3rgh9z9dcyzc5ysj7dtddlpar3a4q9k4f3d36saeg77ay52s6cgu025jz7dchaetk8psjsdlmcs38grej980zy3prkx9hted2432c7zgxmt3gy54schqqnwt53jq4jm79k",
       "name": "zu of another network holding a p2pkh receiver",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zutest10yawp3szeycyc2kpauklr4q0ys3cade0kjywhzqa8st4t0tqet2jnwf82tkt9mynmxvs72ra96xkmustvp6ykgn5dxxpws03fgsfpxk7",
+      "address": "zutest1h0wsc0q2jc7wxfv7jhw87f5p2z7mana4meds8wt5g9jyahwt839mn0h7apja8276e8lwyj65eqdk7c5pe3vj3876277lzkexj5egkmy9",
       "name": "zu framed, orchard",
       "network": 1,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zutest1h0wsc0q2jc7wxfv7jhw87f5p2z7mana4meds8wt5g9jyahwt839mn0h7apja8276e8lwyj65eqdk7c5pe3vj3876277lzkexj5egkmy9",
+      "session": "ok"
     },
     {
-      "address": "tutest16pt75empe4ekhw3syj2cd3g0kxy3mjn0c05kht3347wylftwj0jywe3vktcjkwhg5ueulgzp350zl9qjukelp8fulcwptzln2ned6xj0qm4n9szhm8wdszcwfpcyhvckeax332tkvdvtpcct436lr",
+      "address": "tutest1mvj6pl06teh03n3xzr6dtfqa9vjeydvg4prkt0l9t70gjx90slazcdqemgkvtlgm8thnz3nqacujm4ghcya8jwhug6m5f4get4kjefujz86q7utuuqwfen7aq6rdxm3ndqrtq84l3l77x6s6u2wkn",
       "name": "tu framed, p2pkh+sapling+expiry",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "ztestsapling1zgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyhmdef3",
+      "address": "ztestsapling1kxh5ynl0k3wvq6mp7j2uas6t2j85lsvzgfu9neh45yujnr32d9tdnfwsa52wpexprqz6j3fv6mt",
       "name": "sapling address",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "utest1gkf8sv3y85dlazrdrnv6qel8az0mc4y80up6lnr0rqvp6zumremxf768vv6x3wmx0ep5r6lkaapcjmcntgq8ghe9wtmptd9jl45wp024j5lkm3nuqf52c59zw7pfjeukgr472zg3zn4",
+      "address": "utest1kgvf4nxpyrhapm0hlfdjg6y4z8gn9pwdkdjtv90vqxr4mte00sjxdmc9tux52u2kt9z3g6dgvam3gys4c4vkc5de3vl02zr7jfwgsf0jj7mhnvtrk0jhn0nvxzcgsfydv0xykj23x7r",
       "name": "r0 p2pkh+sapling",
       "network": 1,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zregtestsapling1zgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpyysjzgfpygly5ck",
+      "address": "zregtestsapling1kxh5ynl0k3wvq6mp7j2uas6t2j85lsvzgfu9neh45yujnr32d9tdnfwsa52wpexprqz6jwd9h2v",
       "name": "sapling address on another network",
       "network": 1,
-      "outcome": "WrongNetwork"
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
     },
     {
-      "address": "zuregtest1jupcse7rj6v6d265guch0humfml82t23czfsx384p0f5vdza3e7exaxyezfz5sz5uvc06wz9qelmd5ny7m8es4zseg36pcxwvggyk7zx",
+      "address": "textest1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg36ky5kh",
+      "name": "tex address",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "texregtest1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3sq52er",
+      "name": "tex address on another network",
+      "network": 1,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "UTEST12KD8DZRCC9EZKQNY5X3AGEPG9DJD0XE9ATDDZWMDDPLEQ83YYD0UUAT7G7LJWK98TZEFRTTWGYGLUD998Q3S9H920SV2TDDXESLN9TR8",
+      "name": "r0 orchard, uppercase",
+      "network": 1,
+      "outcome": "orchard",
+      "sent": "utest12kd8dzrcc9ezkqny5x3agepg9djd0xe9atddzwmddpleq83yyd0uuat7g7ljwk98tzefrttwgyglud998q3s9h920sv2tddxesln9tr8",
+      "session": "NotShielded"
+    },
+    {
+      "address": "ZUTEST1ZSGGYXVUVUK7L5SREE3DNFED4DU527WRH3JQNUARREXJFWG9N5N43J4MA88VP3XH0ST2XZU3URFTVNZFHF9YDJJXX5242C5G2S3ACHP9",
+      "name": "zu orchard, uppercase",
+      "network": 1,
+      "outcome": "orchard",
+      "sent": "zutest1zsggyxvuvuk7l5sree3dnfed4du527wrh3jqnuarrexjfwg9n5n43j4ma88vp3xh0st2xzu3urftvnzfhf9ydjjxx5242c5g2s3achp9",
+      "session": "NotShielded"
+    },
+    {
+      "address": "TUTEST1X8KYLVY62SZDY494HQFZHMF4EL24JKTUP0SKG4EJKZD26LEE6PLVQ3PQL7UPAY2L4WXNC9ZEJVVN3RLMGQZRPP0CGYF0G9FGG303JWGUQ57WPXPKSCMLNHGEDVF9QRF00N4QQU2JATJ",
+      "name": "tu p2pkh+orchard, uppercase",
+      "network": 1,
+      "outcome": "orchard",
+      "sent": "tutest1x8kylvy62szdy494hqfzhmf4el24jktup0skg4ejkzd26lee6plvq3pql7upay2l4wxnc9zejvvn3rlmgqzrpp0cgyf0g9fgg303jwguq57wpxpkscmlnhgedvf9qrf00n4qqu2jatj",
+      "session": "NotShielded"
+    },
+    {
+      "address": "UTEST12kd8dzrcc9ezkqny5x3agepg9djd0xe9atddzwmddpleq83yyd0uuat7g7ljwk98tzefrttwgyglud998q3s9h920sv2tddxesln9tr8",
+      "name": "r0 orchard, uppercase prefix only",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tutest1xzf6pytyqmcjp9uc6kqud6frptqw2sfh5lprmsxvan2r3xz9awl6rj7wupcsq2grm22uswnswjgtcy32h259v9q8fsv4tgvgd55zn3ev",
+      "name": "tu orchard",
+      "network": 1,
+      "outcome": "orchard",
+      "sent": "tutest1xzf6pytyqmcjp9uc6kqud6frptqw2sfh5lprmsxvan2r3xz9awl6rj7wupcsq2grm22uswnswjgtcy32h259v9q8fsv4tgvgd55zn3ev",
+      "session": "ok"
+    },
+    {
+      "address": "tutest1djeakf2ql9wa28j8eqfuq33tkhysm0p83t7sutnry8vqrgsh55jqh59fnmy6j7q8yj2psg5zrfjcmmufsydpwcv5567ply7h6pk7he7stfftylu4q3z6z4zckj7",
+      "name": "tu orchard+unknown data 0x30",
+      "network": 1,
+      "outcome": "orchard",
+      "sent": "tutest1djeakf2ql9wa28j8eqfuq33tkhysm0p83t7sutnry8vqrgsh55jqh59fnmy6j7q8yj2psg5zrfjcmmufsydpwcv5567ply7h6pk7he7stfftylu4q3z6z4zckj7",
+      "session": "ok"
+    },
+    {
+      "address": "zutest1nza57rj0jmm20y72z6a6h9kax4xnmvwjg33cfnwk3mf4hwzhl77dhmseknwgv44p3495cvrwx6l09rcrat9n4fj9enzufprdvv5l5sxm2ks8rplq8kjdxvhsn2l",
+      "name": "zu orchard+unknown data 0x30",
+      "network": 1,
+      "outcome": "orchard",
+      "sent": "zutest1nza57rj0jmm20y72z6a6h9kax4xnmvwjg33cfnwk3mf4hwzhl77dhmseknwgv44p3495cvrwx6l09rcrat9n4fj9enzufprdvv5l5sxm2ks8rplq8kjdxvhsn2l",
+      "session": "ok"
+    },
+    {
+      "address": "tutest15pg4t30exfdvku85xhehjct79x8ky4hpgv39w3dds3762qff3cv790wkkrcykutr0j495dxmpkn9revchr3kta0nhvr4yf00mputmruh6qutua50wgjkytrags3cf47jz7m07apjyk4f42q6ul52paumagarpaqx",
+      "name": "tu orchard+0x04",
+      "network": 1,
+      "outcome": "orchard",
+      "sent": "tutest15pg4t30exfdvku85xhehjct79x8ky4hpgv39w3dds3762qff3cv790wkkrcykutr0j495dxmpkn9revchr3kta0nhvr4yf00mputmruh6qutua50wgjkytrags3cf47jz7m07apjyk4f42q6ul52paumagarpaqx",
+      "session": "NotShielded"
+    },
+    {
+      "address": "utest1zrtethmrgkm68gumn8q5ylst5ajffa55jy9kzyyrjntmaccyf3un87k74zz55ht0gnqakknsuut8e0gjgp045uzqrkkg3k9ndp7n6yzsw88dtss80234xn4nnud0guvfvqkqzwlyexqp5ju0a0tg5ne28v2rse8r",
+      "name": "r0 orchard+0x04",
+      "network": 1,
+      "outcome": "orchard",
+      "sent": "utest1zrtethmrgkm68gumn8q5ylst5ajffa55jy9kzyyrjntmaccyf3un87k74zz55ht0gnqakknsuut8e0gjgp045uzqrkkg3k9ndp7n6yzsw88dtss80234xn4nnud0guvfvqkqzwlyexqp5ju0a0tg5ne28v2rse8r",
+      "session": "NotShielded"
+    },
+    {
+      "address": "zutest10m3ql9jxx7fkruqh37tayvn4qfj6tp9szpnm3hmqa0ggj365u60krys3h7nfpdgw748kvsphd6wlz22g2sjsg8fz8vwtulzkshwz06aw3et3vjcp6ypecmrul09g9074ylarhf6cfmnzasgh6ywn9s7e6suquqs5",
+      "name": "zu orchard+0x04",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tutest1f9p4unjmhtsm8nksrjr89ehq0hy0qxzreljpdnm55y5detzx8klenduwm4nuvesy5ppvh03dd6r2n0yllyzesyx3",
+      "name": "tu 0x04 only",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tutest1aql7jymcedw97ww6hqg472ra6dsct4vwgvswgjzh0zj422tx6kdvv0x3y3z079686k6dq92dyv62yk87gt4shrpnq7mvmjfe2nz59szj4y2zpqmk8ljg9le0uelshyr8la8klhvqyqmnush4ceuhc2etgjhqal",
+      "name": "tu orchard+0x04 of 32 bytes",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tutest1gpy72nfftuxfzwdwhv3e4e4txkystac0p8d5cklvpeycqqtpn4q0ydm4rt5hfnvz9tvcj7mxq5felxwpwtrf98l7dl5yhsv8utxtggwy960rfl0yuakmu2rjrzkqly2z3jr54qlp3jgvc4g0u5q2p85gzx32xn94amjww3zyc45dpj7v29jktfrjva0mgzxn07q",
+      "name": "tu p2pkh+orchard+0x04",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tutest12g2ccnayhcy52ndn6fqv2857e27rrhjelj77ycd847vctlumql6cgd389lyldgwkvv8vlnk5vhpcrhmudeg36z8rhdq67498hfa6d5m57yc6l54cp03zqsay7yfc5landm2he9rxe86hxe40cqlfyw0vxqhx2y8fc45zvtayjhwznw4vu8p8rxajp33kn8237tc25lw99zw70ar7an2zge9uq5782s4tjqelqy4t",
+      "name": "tu sapling+orchard+0x04",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "utest177z56svkyst3tuhs2q6gynlwygpkptxkc2vgsjn537997tm5fyukjfrp0h3rvlupdxhar6wc8wd858z9wnw428zj2tkmhv8ddxcc60",
+      "name": "r0 p2pkh+unknown data 0x30",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "uregtest19wyjjl7fqzxf43xf9mq4trtz2ddrnlny43qhuaev44zvvyu3ulluzra732fzang6vz4kdm0fezp8ahmumwgjaxwep0hyxfvh88dl5d",
+      "name": "r0 p2pkh+unknown data 0x30 of another network",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tutest1qt5vk0swsk58fc4xggpzme2enlazlmvhwrazyrpzkvufvjjt9lyrwf8t8jh6yvgkn2p",
+      "name": "tu p2pkh only",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "turegtest17x0l554y2ldj3laca0y502axqdtl9ntqlql65qchpkwsuqzgmwp9m3d76ldt5dandnq",
+      "name": "tu p2pkh only of another network",
+      "network": 1,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "tmBGbGFCAGzzZKynp1TD1xVFnmLthXdapG6",
+      "name": "transparent p2pkh address",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "t2873udJLJhQopbsYPZZv558cRNKmTQoqTa",
+      "name": "transparent p2sh address",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "ztLEjfZYp1dQUoaWMHHximvziXaatWgkdeQzeRUEt7qEiTCkrwzW6i5q9TSuJeaEsvd1EKYkeV1ixLLmCerqrGCoLxBYyp5",
+      "name": "sprout address",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "t1KRqwQhktLV4BjbNLiuH6pb3AMoszZKcQB",
+      "name": "transparent p2pkh address on another network",
+      "network": 1,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "zcATaqmwprnwWyKAg9oya6GDD8Gp43yhN8xD3e6ahaSc8xVzN35PKtffUf1HQdpLiaV7eZg7RU3VPuuyEKfTnmHHmtB96JM",
+      "name": "sprout address on another network",
+      "network": 1,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "zutest1rdyxxn7me94qq9wvmmz86424rt2gpckuqxwrl3a6x6hfysqrsedlgf7wx6rz3kn7rdqrmj7a5mfl9d7uachg8ynf6z9kxd9ke4xwvk4zu40",
+      "name": "zu, typecode in 3 bytes",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "zutest1q6d9nh5l3fjz8c48gvv458vp9tljg48xanxzzl5v0esg3pg0xyhan6hlmdx6ryqeeagy4kr4zmf7vfpt2jmagrqk97ygfunzc72evr89n8v",
+      "name": "zu, length in 3 bytes",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "zutest1teaagrm2wc8rjwaqs3w3l5du246ytaklxjf7fsg69e3wesdp8wrpnys3zxx6q5t24sqnjfc9uxjuwe0rgl5kh4e9eqgumyarwhyqg93nycmjurnpxh2qh8qdku",
+      "name": "zu, typecode above 0x02000000",
+      "network": 1,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "zuregtest1xzgkkcw3hu5n0n4q7r6rn224z59l00z5qldcexam858vsr57kqna7g4hkq0swwqj48hmk7uq97u47ll98cs3u4gzxxt408xfjvu6dsp3",
       "name": "r2 orchard",
       "network": 2,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zuregtest1xzgkkcw3hu5n0n4q7r6rn224z59l00z5qldcexam858vsr57kqna7g4hkq0swwqj48hmk7uq97u47ll98cs3u4gzxxt408xfjvu6dsp3",
+      "session": "ok"
     },
     {
-      "address": "zuregtest1wkae6f64ga4uzhxm8eehltvqdc9jc7sgayj72c2ty6599te2n5nj320wsgh7wg5usfp5zapshkf6sw6m8rx48qszt3lff8lkgqr7ag8l",
+      "address": "zuregtest18mcevnptjradfl9lumfn54sny9z3pp2qm304thaqav548wrhyry9gy4qrs3q8v53yt99wlskprngfvur85may46ztaqp38pmtye0s6s3",
       "name": "r2 sapling",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest18x3suevx74zkm3el7vv4mcasc9xf0f6qmswhnmf3deefew2xu4zztnha05u4l25han0n770q7gqwkk45ft0ufx7wznc7vc87dngq79lmsj23xatuck2zk94eqzzzvyqqysze427q5cjyvv3aevel8e6frqulncc34dxqv3hxx55rx76a7f4qvpuqv9",
+      "address": "zuregtest1pzxkeh5jk5wh5f02dskfagh0wn596rqs9hc2r0kj3cndlv6eayarl9z60zdpsfv39wmyrhykrv7gmnxhflfckuluh9swy8yf0s98s7efffn94wpy2mwfppjew3k26sudysta5exa33tzemgwc36xzh5r7cwcr2xuweglewd9szkfgljw8rnqren8me",
       "name": "r2 sapling+orchard, expiry height",
       "network": 2,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zuregtest1pzxkeh5jk5wh5f02dskfagh0wn596rqs9hc2r0kj3cndlv6eayarl9z60zdpsfv39wmyrhykrv7gmnxhflfckuluh9swy8yf0s98s7efffn94wpy2mwfppjew3k26sudysta5exa33tzemgwc36xzh5r7cwcr2xuweglewd9szkfgljw8rnqren8me",
+      "session": "ok"
     },
     {
-      "address": "zuregtest17dgntdxmz9a24tlkx7cnsfv27w0z3jksxlcm02vg3yctcg23mjg5dyprlaswujusa3tn0qqel9lkl6mmgldn3heznymtv2rs3jp4yedxfnradeha0g7peehh",
+      "address": "zuregtest15xjpke3hl284068jag5swsu90x08cffn8fhfh03629u7aagvgkxux9dcxkp9r6q4fv4cr9vw3qxzvw3aytmhhmrzh746zp4h5tv6x7a5yewmmphkpvesalwm",
       "name": "r2 orchard, expiry time",
       "network": 2,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zuregtest15xjpke3hl284068jag5swsu90x08cffn8fhfh03629u7aagvgkxux9dcxkp9r6q4fv4cr9vw3qxzvw3aytmhhmrzh746zp4h5tv6x7a5yewmmphkpvesalwm",
+      "session": "ok"
     },
     {
-      "address": "zuregtest1xf72tpylkpwdv26eslw5y6zfusnzq47sy302cpj6x3z4f7tddr858c2fdxmjqn75zmhdygupawewd36up0hu9s53uhns8hazmx7d964fzw6jujt265u",
+      "address": "zuregtest1lmdkk6cdpzkzz6zj3mshlk7y25t84f5qzqjl7jrngwv6v5mq7fedaa0apch9lu357qtchssxqwctr0tfu5hf2mjjnkf823f88l3nqctud4knje5jyeq",
       "name": "r2 sapling, should-understand metadata 0xC0",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "turegtest18zsmu0e368zrflhtw2wr9xgtc8lq9px42pdgheppqtqtz6wrw94wgtnldwwe4ncw22fkl0pytkm8gghgc78dgur39al0uyt29kjyc658wqns0vlq0za4v7uq748lxexej4f5s7cy9sz",
+      "address": "turegtest1sj9dua74kp5stntknak40mpm09zgtvy4dcsl64l8yn08geus4t6p0dju6p9ctxq39fc3cjn5cg2tw9u246fuy4a4juqkghsaxhctsxln4gxusns7cdg6uw554r4spneelce2292y5fe",
       "name": "r2 p2pkh+orchard (tu)",
       "network": 2,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "turegtest1sj9dua74kp5stntknak40mpm09zgtvy4dcsl64l8yn08geus4t6p0dju6p9ctxq39fc3cjn5cg2tw9u246fuy4a4juqkghsaxhctsxln4gxusns7cdg6uw554r4spneelce2292y5fe",
+      "session": "NotShielded"
     },
     {
       "address": "turegtest182w85w50z9xpc0avcydgtwynfz9jcarkyl3ahna4u5phkfekmr5zkvwtvx6f4gax4ahts5vqzsd4592e37z8r6nxmfzgrlhyyu23ws",
       "name": "r2 p2pkh+unknown data (tu)",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest17jp3qw78esu3x5p7hy7vmnvfq4rud2gnjkgde2ezq0at52j6992wn7sav68t5q80h5gxj2ps9asjnqv383whq69fpcpkmkxlpl3n9hc4eyng7d95rrtr55zjedx",
+      "address": "turegtest1w5hchecha4f9ezcy8jq4nj7t9fpjkq3p95qj30d793encvx5a8yav7e6ch8tw6klee830a9zs0g9zz7rh50hr8jk7m8rznc968sv6ygmrnra6aqekdytv6use5l",
       "name": "r2 orchard+unknown data 0x30",
       "network": 2,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "turegtest1w5hchecha4f9ezcy8jq4nj7t9fpjkq3p95qj30d793encvx5a8yav7e6ch8tw6klee830a9zs0g9zz7rh50hr8jk7m8rznc968sv6ygmrnra6aqekdytv6use5l",
+      "session": "ok"
     },
     {
-      "address": "zuregtest16uzxkdgx8xnxht9txvn0m6kqpv8snzna7fszt4vr2pf9wkpmjm36y0hu74uz2kyuljfmwuz477wqlrpssun2s2l8jfxrxpl4ddq",
+      "address": "turegtest1d2qq0qp4v5f980sl3ctw0nrnkw9jltpmg9m9evnwuyfmhv3nlla4nxqx5ct5pj4933d33tjsmjjtl8n4xnc2xzhrnqn4jj42tn0",
       "name": "r2 unknown data only",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "uregtest13xdsfzkm75ulfq6eut6g6q5xn24fem6e236t2g5r4xhtxzygcqdjfzzrj0nzwkm0g2cm5rjv84s9qgyxydtgk6eqmvzgzvw3xc9qfqed",
+      "address": "uregtest179jk40mf38tyh7klega294as0v2vxkz5zkptqgj4z8uueexnxk99w9hlzhva73hm3h8gehx04hj9hcmrj88z8w6mpav44j8mwywunzrc",
       "name": "r0 orchard",
       "network": 2,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "uregtest179jk40mf38tyh7klega294as0v2vxkz5zkptqgj4z8uueexnxk99w9hlzhva73hm3h8gehx04hj9hcmrj88z8w6mpav44j8mwywunzrc",
+      "session": "ok"
     },
     {
-      "address": "uregtest172vv2tls09en66q8qn0aexkklxfhet0utxllmktzj0p2yvhv3nlpf2hlrnc0zrrecxfhxw0asvlttd68jhf8xcpqqmn9yq9z6yx5c6zsdhvksf5kqna",
+      "address": "uregtest1f8yseek0n0xveygdx8hl3lgv5ret3v0hh8u8vvxfemuqnh2002a93ze42830typkp0cjtetgndwuxl0l74jr72qu23fw3aqes6rdjvpps98pkcyqwpx",
       "name": "r0 sapling, should-understand metadata 0xC0",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu1arvzl6z8z5w2h4q5j3qhv8uzmkdsp9jma5dwls6yrvcwunsduzytlm6qq0kvrh4pcdl6nqr04q58tq46azuwwdrmf2hwqpl3ay5aqj7c",
+      "address": "zu1l767rc78uhv2wyfsefz2k8npyf0s3fnfl434pk8usltfzj646akh0sp9ma9w2csskynxegp34xy8eamw94h6hmn2rfdvzmlj8smsjzlr",
       "name": "r2 orchard on another network",
       "network": 2,
-      "outcome": "WrongNetwork"
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
     },
     {
-      "address": "tu1k5rt8nye6e59m8hla2j3pz5p3xrhamnkm6wdqt0pvd6wqnp2sadc20h3s8ms8mdaqncrjvxvw0m2xt897ulputpd687sqju9wnsrsmh6ha7trjg5n8n2d023zhsfxegm28saxf2pfhl",
+      "address": "tu1l6a5ggjzc3p6uwhdjp42y9hcrldrrwmc9yykw9scrz8t80ypl942vp6tccpq37sv07gzsf884sj9v79k4qyqlad96uz5ckdcrznumkj9cz8y584v36rnqfwddtlv0llsj4pkvjg2pqt",
       "name": "r2 p2pkh+sapling (tu) on another network",
       "network": 2,
-      "outcome": "WrongNetwork"
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
     },
     {
-      "address": "zuregtest1c59qu22l56gm0urw457f9vz9ms0r2mwugew0z0704k4635c682q0ququdhna0nhv3m6g64zdx80azhy66p8hedpfe0thc4xk2wp9ntrdss3hww8klfg6hl7tqljs0yan4q4vw03gllz",
+      "address": "zuregtest1ut69k8n085ulcz3wv7v3ygcs5f6yj5aupqpvkr0a9umgrsmk68pteu7vryms4r0w250y3f280al62aznhpdsdk0fufhhrxahefjr4qp2j8h48mk5qkj276tjl2jxkqq9y275sk0cqku",
       "name": "zu holding a p2pkh receiver",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest1x4u4h20mcnesw480pkm4tzt997fgsxd0y87lrrgs5937cmjr27lx2g64g6sv8c7rl39n3qgc70uxu89xglfqww5v9tv807q2m3amp52qx86s0l5hws",
+      "address": "zuregtest128umgkmhugdey5lfw98lhurqmvp2wp0m9c5j94p4dkazdw05em6lae97hw5chuzn75me5dgux08ptw4ttqq9vxp06qx076t9yk0rp4saycpqwjgfd0",
       "name": "zu, must-understand metadata 0xE2",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "uregtest16dhe2m07zjrx5nr7u0mu4wu8m920zm5u8uwuskm43qrpgvgrwvzgc4crtm6jq9n3dv9alaqj2lc6wwkh3756kra9t0tydw04zxw5m25f3muq2jsrqd",
+      "address": "uregtest1vkvcnx4vnlhq56y7x7ue4spzvzt3waprr5l602hxshefa034k76dyfuhpmq0hcjsgm79x27cltn3fzpg5wy8cgt5vwt46jfx7ysxs8ht06dq8qa92r",
       "name": "r0, expiry height",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest1xd0p5tvygenjszrwpclwnv49kul4zfqs8gatjkqrnjwslhmg35vvzqvw79gvpezkytq5rkkxwnxsh76gtd3rzurmdmscu4n3ccqvs9egnkcvqck8hq7g6cqjeya2h7l52upjmuufwe2w40mjk4hk0rujtt00se9ve9eue8xw5c43effm",
+      "address": "zuregtest1fgtdzp2mwvvqqdjlk5w87zku3uzv8ezgk8w4y7f5kja56hdtfnh6gyxup3gswjdwwpw9w6vcuyfgx8y0fhszur2ex73ypz3qjzxjnsls43x82ft9e4v779aq0ea3t60am83zh7fw52zn72uggv2scmrg8z6dwrssxm55v382rcj2kvxc",
       "name": "zu, items out of order",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest182lzsevpheqm8se22nttw7q8gyasuhz5ws52usxa5w0nhk3n3hk2ykx77u4mfz7xqmj2zsn3pmqpjh6t66vs5tlxcynjvwkmt7js2nh8plxr9muzlzrl0wk67glxgtrxggm84c5k8tzvjfraleaz5w78rp80j9cf8ncmd70fequ40c9c",
+      "address": "zuregtest1gcws4tta8ht8k6edc6kcm9v4myypaapp40u8a3x7dkzuywzg7plk6yzt8gp50v6meky0yaxnda9qh4fsrnej8ylfyjtke74g3re6lv88hgrxehdjk8uyhsdh4rja7t5pfauvh99nzjj773xl3atsusd55l2apxvvw2mqzcam4clea3ka",
       "name": "zu, duplicate orchard",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest1acz8vu4rl9d987ncemyh2czu8p6hg2lrdwkflxqj3v59vl5rlt82wxtkdyuun2rr7kvjsqketjx7qxwgkme4msahcy54mdrryxvz033uduutd9hz",
+      "address": "zuregtest12ncxx9p96h4sgy0tksmzrr6m4gayaceydvcjcltuphn3equ6zlc0xctvp5vwyess3pz0d7zwsknqy4szyzzt996275z5snhatzqe56s4gsaqrhz3",
       "name": "zu, expiry height of 3 bytes",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest1w33thqtudn4wzetfpfgcpw0vgs46rfqqwks4rkp9tz383gsqdcgerrkf3vzxf2c958t3hsfxr0slhtydjag8myjdg5r4sn3gsu499r3ucrvqv94ye5",
+      "address": "zuregtest1h0d6xs8djtthzr6ndktc4k3vwykk0a00vyk3tnn7my52mx49zkj9lvp4cgs9fsa2adqdx28xqaxjc0tj24alke5psgunqdqtyz4a7hdxzdpsaupfe2",
       "name": "zu, expiry time of 4 bytes",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
       "address": "zuregtest1jmrwwyhmr6hj4x5wxae3sh5syshws5cc7q02wdxxk48a4k3zxlc2pp68azp08e08qs6p5xst824r9g7j3nysduwqazey4tw6n5lfqn",
       "name": "zu, orchard receiver of 42 bytes",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest136a7kf3qaw3qe23wp0svu7due62e3zrwzqy84fdl5l4favjyvdnp9a5dszmvytp6metq9pp32pj829ef9lxld4y8fcj5lt5hxg0ssxpm",
+      "address": "zuregtest12q6jyhsdnd0tyfemsncwc36kagjq6xz2h6kz8cwqd74y5n9rghva79w66f9wr9dusr8pm9xsszlm6uhtjwcfn4qkxs74g3s58yprqmsk",
       "name": "zu padded with the r0 hrp",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "turegtest1ej9l7rhckkme29zx3j0wfh0wgalth3j67hsf7qdkmj8h3qgz4hdt93u35nt35ps63s6hdlluc8xwp8crltn2662h6dhxv64jd8v9qhwatjmrwsumpcfx9y4ts6tdyd7yuez7fg4q7wrluhm6ws45xzxt9zrxa3y5v6z0fxtzj7z27n",
+      "address": "turegtest1nzxxv59n45nhtswmwxveeu8q93yk9dtp075kl3wjxjyl75755dk6h8a9qsjkv590kd4ckyhp6yhhv56gjwsr88hdfg9mauh8pkngexge72920sr2tcfqgajkas82rep8jxgdypacsl2rjauyl0u3jmjysgzdmzu0ww9c7tz20kpckg",
       "name": "tu, p2pkh and p2sh",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
       "address": "zuregtest18gyxncmmg676q9gm7vj6q7zvf0fhmynlemrf9g7gmae0fgypah566q8mennc20har2jtrxz2922tu0hl0mt2ceysnmzy7nv5aj6",
       "name": "zu, metadata only",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zu1z8xjdvvalv4zfvsjz750zfpv03f9p9mkr5x608e8kwwmcwu52jew2c9829p4c96sjyyy3vfvwhvc8fz74p78xhrwjf4k7x5vrz56xt2qtm5wcnryl47wx3z56ehd5u0aqjd4k9ekp8g",
+      "address": "zu1dd9jdpa2wqz8jmufl0r77l9w55lxhqttdxxmacm09jguknggtw48xk4kts3mya2zthza4uuqtnmqkus3n5reea0266x0cdpa0dddcdzkkwl0crsp0k7zwss7m938mgush0x72xhwnvx",
       "name": "zu of another network holding a p2pkh receiver",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zuregtest1ly7pewkxju88f3rgtjm8c4ap2qsa2frt6p9llw9kj5k692g4dt8m74jn7mdwun4u24r4suqnm4kwtvz8dpfnfwftrdhzhgzsncrcjh7v",
+      "address": "zuregtest1m4r23qty855azdud7l388x3zt0uu6r3a4tlsvzyhvu09lvjjumqlqz0zpyu382yrj4ay637ag2fx5j5v66d7wpm4hglamjy85qq9mjwr",
       "name": "zu framed, orchard",
       "network": 2,
-      "outcome": "orchard"
+      "outcome": "orchard",
+      "sent": "zuregtest1m4r23qty855azdud7l388x3zt0uu6r3a4tlsvzyhvu09lvjjumqlqz0zpyu382yrj4ay637ag2fx5j5v66d7wpm4hglamjy85qq9mjwr",
+      "session": "ok"
     },
     {
-      "address": "turegtest18v3vpqd3939c8d7stslt5237g7zse5dfz7w9xuf8ujug6pd5kcugn3xy67cctd4xn4wyl4ywfmjwtlnw06a3f9jf0fca6pcd9shrxs0q76593ny5g6sqsflv4nl0hs4zuuvvp9g6y29tzsqel6h76",
+      "address": "turegtest19nrydkqdxfexswd305eeltuajazp0w7nvxjx7qaxs879l4zdc2wzxgp5myur8fre6hufhke5wynf6xs0xr0gqc20cays0qldn282fg7rjvam33r9zl2su7uu2azkpejp7u5xqtf3lgjmyhckjseh9",
       "name": "tu framed, p2pkh+sapling+expiry",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zregtestsapling1yg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zy778nyz",
+      "address": "zregtestsapling1kxh5ynl0k3wvq6mp7j2uas6t2j85lsvzgfu9neh45yujnr32d9tdnfwsa52wpexprqz6jwd9h2v",
       "name": "sapling address",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "uregtest1zhnk6jfdvspzk4gfh66aayg9aj288xn3nq7704ct5gt34ezs40nm5h0zcse6a2dh276zpgj3nu7ldhfwz52kltqj8p3gsawl6kf3z7f0ylvxe4gfr5kphn3wgcgpqwq77tgxkqm64x2",
+      "address": "uregtest13wexd3m8ttvrvnhxgfefsnl2zz3h6vxkxzctsksduk6ghkwf3mxfqqcmctx7sycnh6qdkfvs2zv96zwydh5t7nnfyp5gd0jlwtljs07jd9xejw89dsre3ya4djm5malervutz8y8jps",
       "name": "r0 p2pkh+sapling",
       "network": 2,
-      "outcome": "NotShielded"
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
     },
     {
-      "address": "zs1yg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyfduaj3",
+      "address": "zs1kxh5ynl0k3wvq6mp7j2uas6t2j85lsvzgfu9neh45yujnr32d9tdnfwsa52wpexprqz6je77eul",
       "name": "sapling address on another network",
       "network": 2,
-      "outcome": "WrongNetwork"
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "texregtest1yysjzgfpyysjzgfpyysjzgfpyysjzgfpwehf6z",
+      "name": "tex address",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tex1yysjzgfpyysjzgfpyysjzgfpyysjzgfpapcpsd",
+      "name": "tex address on another network",
+      "network": 2,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "UREGTEST1JYXJPWSTFAUW74MUQSWVYPVNL8GVDNMT998R4QA72XDF8W3PMVVTQE6H0W9L09HDR2TK5T0RN6WKD6S4VCRSUA6UREKZ29WVZU356EWA",
+      "name": "r0 orchard, uppercase",
+      "network": 2,
+      "outcome": "orchard",
+      "sent": "uregtest1jyxjpwstfauw74muqswvypvnl8gvdnmt998r4qa72xdf8w3pmvvtqe6h0w9l09hdr2tk5t0rn6wkd6s4vcrsua6urekz29wvzu356ewa",
+      "session": "NotShielded"
+    },
+    {
+      "address": "ZUREGTEST1UFSGGG6S9RRDKHFHP5GFVZ2AYN0EFAMLT5R4THTQJ2LT7UJS938GD96Y4UWJLMGT3ACMP6HCKFY9M0UA0TDQ4GLJ3Y7SDSEJJ5AH7PW4",
+      "name": "zu orchard, uppercase",
+      "network": 2,
+      "outcome": "orchard",
+      "sent": "zuregtest1ufsggg6s9rrdkhfhp5gfvz2ayn0efamlt5r4thtqj2lt7ujs938gd96y4uwjlmgt3acmp6hckfy9m0ua0tdq4glj3y7sdsejj5ah7pw4",
+      "session": "NotShielded"
+    },
+    {
+      "address": "TUREGTEST1WHT0EKDRH60UQ6LH56YCTEQCAU0PH4RW02PD7UVLZD4HTMTD4GACJM09RY9R9YDCR6LE9DAPMQ8WN39W63ZTYWREDFPPFJGQ5MJY95427V3NQGHPDQYKJ9WS6SWPUU7UU78RWQW0F76",
+      "name": "tu p2pkh+orchard, uppercase",
+      "network": 2,
+      "outcome": "orchard",
+      "sent": "turegtest1wht0ekdrh60uq6lh56ycteqcau0ph4rw02pd7uvlzd4htmtd4gacjm09ry9r9ydcr6le9dapmq8wn39w63ztywredfppfjgq5mjy95427v3nqghpdqykj9ws6swpuu7uu78rwqw0f76",
+      "session": "NotShielded"
+    },
+    {
+      "address": "UREGTEST1jyxjpwstfauw74muqswvypvnl8gvdnmt998r4qa72xdf8w3pmvvtqe6h0w9l09hdr2tk5t0rn6wkd6s4vcrsua6urekz29wvzu356ewa",
+      "name": "r0 orchard, uppercase prefix only",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "turegtest1m9etgxnqyd4cjvcsqgqkx72lg4qc8nsp9j0tu0q70s5t2aah3pwut8xz39l9076sg2cgv37acnrpuhcx0kr24c2kjstgyj7u7ut6tvym",
+      "name": "tu orchard",
+      "network": 2,
+      "outcome": "orchard",
+      "sent": "turegtest1m9etgxnqyd4cjvcsqgqkx72lg4qc8nsp9j0tu0q70s5t2aah3pwut8xz39l9076sg2cgv37acnrpuhcx0kr24c2kjstgyj7u7ut6tvym",
+      "session": "ok"
+    },
+    {
+      "address": "turegtest1ngd597l8cggcwt8ud0sxdsju0puyt0xeymt5d3sy5xf38tkt08gnajwne306weg322l3k2n088zgudlemuceqfvd3f5fzusprxpvjr0zdxswyuvnxgu5vr8yvpt",
+      "name": "tu orchard+unknown data 0x30",
+      "network": 2,
+      "outcome": "orchard",
+      "sent": "turegtest1ngd597l8cggcwt8ud0sxdsju0puyt0xeymt5d3sy5xf38tkt08gnajwne306weg322l3k2n088zgudlemuceqfvd3f5fzusprxpvjr0zdxswyuvnxgu5vr8yvpt",
+      "session": "ok"
+    },
+    {
+      "address": "zuregtest1dxr8277nw598hckfcwtmqa0gjaexkux595q3xgrnvqs32u4jkrh6x32mzd4lchuvy5x4en8kjzpfzzv5ux40dynrhlf5payszmntqnuawyk9t37nm4pzqc0tpc0",
+      "name": "zu orchard+unknown data 0x30",
+      "network": 2,
+      "outcome": "orchard",
+      "sent": "zuregtest1dxr8277nw598hckfcwtmqa0gjaexkux595q3xgrnvqs32u4jkrh6x32mzd4lchuvy5x4en8kjzpfzzv5ux40dynrhlf5payszmntqnuawyk9t37nm4pzqc0tpc0",
+      "session": "ok"
+    },
+    {
+      "address": "turegtest1ecvy2aa726s9tgc49p7mfjcpdf3ets34zfj6mxm6d4yt4fsa9s2ggmn0jdn8yk9gmccpds3g0e9z2594zwrp6gsuw3ks8dgywja7p5uz2nhdh7v8uxh2gc9q4jyq67k899klm34798afdxqvg4jlqg0tgy0r30l2",
+      "name": "tu orchard+0x04",
+      "network": 2,
+      "outcome": "orchard",
+      "sent": "turegtest1ecvy2aa726s9tgc49p7mfjcpdf3ets34zfj6mxm6d4yt4fsa9s2ggmn0jdn8yk9gmccpds3g0e9z2594zwrp6gsuw3ks8dgywja7p5uz2nhdh7v8uxh2gc9q4jyq67k899klm34798afdxqvg4jlqg0tgy0r30l2",
+      "session": "NotShielded"
+    },
+    {
+      "address": "uregtest1czstw2tf4nhy7vsvlalm56tu5405ma3x2kqflvhr6hapdsjpgulsjx9dwn6yjv9ltw67nmcug6rf6d5lagyxqtwe7darl3px9fkwkpfdcfk7p4rhsqpnzu4mx68treup07efk96ncz5hs3d5w3s9kvpr7s3cz6tv",
+      "name": "r0 orchard+0x04",
+      "network": 2,
+      "outcome": "orchard",
+      "sent": "uregtest1czstw2tf4nhy7vsvlalm56tu5405ma3x2kqflvhr6hapdsjpgulsjx9dwn6yjv9ltw67nmcug6rf6d5lagyxqtwe7darl3px9fkwkpfdcfk7p4rhsqpnzu4mx68treup07efk96ncz5hs3d5w3s9kvpr7s3cz6tv",
+      "session": "NotShielded"
+    },
+    {
+      "address": "zuregtest1wvuxj94d6qjnxupk5c3wnsh22cvj9q4pj4uhzuyyvd9f5llk57ker7pnjj558trh2ha4jmaywpwe0u8l2hfrvc4tgn5vkc27hmhugrgzh8katq72tr3np24jzlqp44gsdsrdmzswherjssgeq9xuv8azzvhd5t0v",
+      "name": "zu orchard+0x04",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "turegtest10hyt766wrkerldgrccgm5pf5jaelwutrn9zyggrctckmz53z9zkxyzq2epk73922rrw869sca3wz984z4umaflh8",
+      "name": "tu 0x04 only",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "turegtest16hmv90ryswm8kfy2c0mlz7ttnk5dsgk9uqgg4pl3xmphmuala0cec40gncqzeqccyzx234z4pyme0jnhpmehwgdk70krfquwmt8h728r23phl9qtnwm39cdp66w6q5jvazy6uta66mvpf7q3x8qz4zgrvtx2kg",
+      "name": "tu orchard+0x04 of 32 bytes",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "turegtest1lsqt2cun2nna7t0zu3dapf8aadzyrwu7d2dnlg0ce24v3ksfh3sf57nj067tqk9rqc3c6k59fmckxaqqg0m026jrtcpqdp47vvh3ggparls80jdcgx7qdp3jsyanmmy7zdq76cej566hjmsx0sphs8xhdcdaetrc8fptmfds0m2np7lw0kg0k69unxu8ytffaq8",
+      "name": "tu p2pkh+orchard+0x04",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "turegtest19plpxm8and34m88wfpw6ef65ez3c85kll4ccdtg4lr0w03gce3cm43jququv0xm07c4c343v5h50al0kp334fhtw8v0v6d0awjmk78zfn02h6whcrmjv2g2caxv6728lk94xexe57jfhy3z8rnk865024vkvgjf5hljrlwap6nuykzklc64w5gy4kaavf9f9r3yehl6k7mkmtzgz6d9vulu8s9n7n4cp0uvxv89e",
+      "name": "tu sapling+orchard+0x04",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "uregtest1ppmjazcwawcnhensf7rtd6jz96l2qzmwxrk0hf2pc3tvyp0nfacdvwjukljnvnak53x4ltghzwt7n3rlguue4m7s9s0gk5fkecx89z",
+      "name": "r0 p2pkh+unknown data 0x30",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "u135j8wcaady25rl48armwv5uj9lvjrhcsfvp4x449u0vskc929elpr6dz8fh9qmc6ytvq3wz4ykzmxecx35l2q5jht8uz6sqnltkhfe",
+      "name": "r0 p2pkh+unknown data 0x30 of another network",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "turegtest17n78963qqrk6la3lxamd6knml7y0crncmrl8ekggm6ltg99hvmz9vm223tx45f2eyx7",
+      "name": "tu p2pkh only",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "tu1dcqefufy4tex6ylct22y03jz9wljxjcwv4jmrpv4g5zc2ttn8rf2fpp39eslj8yfx9r",
+      "name": "tu p2pkh only of another network",
+      "network": 2,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "tmCjXKNe38tpsXbiKD9B3a9ExgMbDM6dSvH",
+      "name": "transparent p2pkh address",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "t29ZyxkkDAbF82Do3bFXwgj7nLP2HDaeFzx",
+      "name": "transparent p2sh address",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "ztNLczUwUMLcnoMw81oyxHAddgpxJdhXYaYnfHDoAiLzB93EKZTpQcfcViphRnQXSJtgdVt6uevejDQkTdSXmXWS6XrupjY",
+      "name": "sprout address",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "t1LtmzY9dkEKNPMWsYQsJiUaD5NWPrzktF5",
+      "name": "transparent p2pkh address on another network",
+      "network": 2,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "zcCZUAhLVCW9py6bStKzobVr8HXBUAzUH5614Vr8zAxMbeLTpeYhdoFSpvP5XmedGxko3k1TgdxRAnyxVJF9i2avXNA2f68",
+      "name": "sprout address on another network",
+      "network": 2,
+      "outcome": "WrongNetwork",
+      "sent": null,
+      "session": "WrongNetwork"
+    },
+    {
+      "address": "zuregtest13ay8xxgzpl6m0s6dqw9nnpthpgy0pe8d2mcfzdy9fuwva5hy9xtc4zpfqn3rnq99j8p9ea4xglvhjzy3mf2fmr89em5ff4hj5h4fc9e2pl7",
+      "name": "zu, typecode in 3 bytes",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "zuregtest1e39h3gey8s79y944dnreczahjewuslmcum0ljnkp6nf2uhedlmtuqv0x66evr96w6ulvg2uhfdkhajr5k9ekg7qz64hajg830et4xteqqwa",
+      "name": "zu, length in 3 bytes",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    },
+    {
+      "address": "zuregtest1ta0uztz8shwwlz9rfpwmtz72prpvtfgg35ccj3lw6wu6e2scg02zggjnhzwenhtfjz2k80xcdjuwr4q977z2m9397z6h9ywjtjtmwtkmt2cpyttznsdqhqpm64",
+      "name": "zu, typecode above 0x02000000",
+      "network": 2,
+      "outcome": "NotShielded",
+      "sent": null,
+      "session": "NotShielded"
+    }
+  ],
+  "session_addresses": [
+    {
+      "address": "u1ctwyfm4nvate94rwjal2qvud2w0n2leq4dwzsp5ew26cv7eltz3tqe45txxa7z6f8vxx8yeenjreq62gmvf9uju738c5wcqv6shq7lj3",
+      "name": "the encoding",
+      "network": 0,
+      "session": "ok"
+    },
+    {
+      "address": " u1ctwyfm4nvate94rwjal2qvud2w0n2leq4dwzsp5ew26cv7eltz3tqe45txxa7z6f8vxx8yeenjreq62gmvf9uju738c5wcqv6shq7lj3",
+      "name": "space before",
+      "network": 0,
+      "session": "NotShielded"
+    },
+    {
+      "address": "u1ctwyfm4nvate94rwjal2qvud2w0n2leq4dwzsp5ew26cv7eltz3tqe45txxa7z6f8vxx8yeenjreq62gmvf9uju738c5wcqv6shq7lj3 ",
+      "name": "space after",
+      "network": 0,
+      "session": "NotShielded"
+    },
+    {
+      "address": "u1ctwyfm4nvate94rwjal2qvud2w0n2leq4dwzsp5ew26cv7eltz3tqe45txxa7z6f8vxx8yeenjreq62gmvf9uju738c5wcqv6shq7lj3\n",
+      "name": "line feed after",
+      "network": 0,
+      "session": "NotShielded"
+    },
+    {
+      "address": "\tu1ctwyfm4nvate94rwjal2qvud2w0n2leq4dwzsp5ew26cv7eltz3tqe45txxa7z6f8vxx8yeenjreq62gmvf9uju738c5wcqv6shq7lj3",
+      "name": "tab before",
+      "network": 0,
+      "session": "NotShielded"
+    },
+    {
+      "address": " u1ctwyfm4nvate94rwjal2qvud2w0n2leq4dwzsp5ew26cv7eltz3tqe45txxa7z6f8vxx8yeenjreq62gmvf9uju738c5wcqv6shq7lj3",
+      "name": "no-break space before",
+      "network": 0,
+      "session": "NotShielded"
+    },
+    {
+      "address": "utest12kd8dzrcc9ezkqny5x3agepg9djd0xe9atddzwmddpleq83yyd0uuat7g7ljwk98tzefrttwgyglud998q3s9h920sv2tddxesln9tr8",
+      "name": "the encoding",
+      "network": 1,
+      "session": "ok"
+    },
+    {
+      "address": " utest12kd8dzrcc9ezkqny5x3agepg9djd0xe9atddzwmddpleq83yyd0uuat7g7ljwk98tzefrttwgyglud998q3s9h920sv2tddxesln9tr8",
+      "name": "space before",
+      "network": 1,
+      "session": "NotShielded"
+    },
+    {
+      "address": "utest12kd8dzrcc9ezkqny5x3agepg9djd0xe9atddzwmddpleq83yyd0uuat7g7ljwk98tzefrttwgyglud998q3s9h920sv2tddxesln9tr8 ",
+      "name": "space after",
+      "network": 1,
+      "session": "NotShielded"
+    },
+    {
+      "address": "utest12kd8dzrcc9ezkqny5x3agepg9djd0xe9atddzwmddpleq83yyd0uuat7g7ljwk98tzefrttwgyglud998q3s9h920sv2tddxesln9tr8\n",
+      "name": "line feed after",
+      "network": 1,
+      "session": "NotShielded"
+    },
+    {
+      "address": "\tutest12kd8dzrcc9ezkqny5x3agepg9djd0xe9atddzwmddpleq83yyd0uuat7g7ljwk98tzefrttwgyglud998q3s9h920sv2tddxesln9tr8",
+      "name": "tab before",
+      "network": 1,
+      "session": "NotShielded"
+    },
+    {
+      "address": " utest12kd8dzrcc9ezkqny5x3agepg9djd0xe9atddzwmddpleq83yyd0uuat7g7ljwk98tzefrttwgyglud998q3s9h920sv2tddxesln9tr8",
+      "name": "no-break space before",
+      "network": 1,
+      "session": "NotShielded"
+    },
+    {
+      "address": "uregtest1jyxjpwstfauw74muqswvypvnl8gvdnmt998r4qa72xdf8w3pmvvtqe6h0w9l09hdr2tk5t0rn6wkd6s4vcrsua6urekz29wvzu356ewa",
+      "name": "the encoding",
+      "network": 2,
+      "session": "ok"
+    },
+    {
+      "address": " uregtest1jyxjpwstfauw74muqswvypvnl8gvdnmt998r4qa72xdf8w3pmvvtqe6h0w9l09hdr2tk5t0rn6wkd6s4vcrsua6urekz29wvzu356ewa",
+      "name": "space before",
+      "network": 2,
+      "session": "NotShielded"
+    },
+    {
+      "address": "uregtest1jyxjpwstfauw74muqswvypvnl8gvdnmt998r4qa72xdf8w3pmvvtqe6h0w9l09hdr2tk5t0rn6wkd6s4vcrsua6urekz29wvzu356ewa ",
+      "name": "space after",
+      "network": 2,
+      "session": "NotShielded"
+    },
+    {
+      "address": "uregtest1jyxjpwstfauw74muqswvypvnl8gvdnmt998r4qa72xdf8w3pmvvtqe6h0w9l09hdr2tk5t0rn6wkd6s4vcrsua6urekz29wvzu356ewa\n",
+      "name": "line feed after",
+      "network": 2,
+      "session": "NotShielded"
+    },
+    {
+      "address": "\turegtest1jyxjpwstfauw74muqswvypvnl8gvdnmt998r4qa72xdf8w3pmvvtqe6h0w9l09hdr2tk5t0rn6wkd6s4vcrsua6urekz29wvzu356ewa",
+      "name": "tab before",
+      "network": 2,
+      "session": "NotShielded"
+    },
+    {
+      "address": " uregtest1jyxjpwstfauw74muqswvypvnl8gvdnmt998r4qa72xdf8w3pmvvtqe6h0w9l09hdr2tk5t0rn6wkd6s4vcrsua6urekz29wvzu356ewa",
+      "name": "no-break space before",
+      "network": 2,
+      "session": "NotShielded"
     }
   ]
 }

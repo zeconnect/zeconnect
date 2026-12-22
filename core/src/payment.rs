@@ -98,7 +98,11 @@ fn network_type(n: Network) -> NetworkType {
     }
 }
 
-/// Refuses anything but a Unified Address with an Orchard receiver on `network`.
+/// Refuses anything but a Unified Address with an Orchard receiver on
+/// `network`. Whitespace around `addr` is ignored and an all-uppercase
+/// address is its lowercase form (ZIP 316); [`ZcashAddress::encode`] of the
+/// result is the address as it is sent and shown: lowercase, with the
+/// revision and prefix (`u`, `zu`, `tu`) it was given in.
 pub fn check_address(addr: &str, network: Network) -> Result<ZcashAddress, Error> {
     let parsed = ZcashAddress::try_from_encoded(addr).map_err(|_| Error::NotShielded)?;
     match parsed.clone().convert_if_network::<Orchard>(network_type(network)) {
@@ -129,8 +133,9 @@ pub fn check_count(count: usize, max_payments: u16) -> Result<(), Error> {
 
 /// The form §6.2 requires beyond what the ZIP 321 parser checks: every
 /// `%` begins an escape of two hex digits (ZIP 321 grammar, RFC 3986
-/// pct-encoded), every parameter of the query is non-empty and has `=`, and
-/// every value percent-decodes to UTF-8.
+/// pct-encoded), the address before the query is ASCII letters and digits
+/// only, every parameter of the query is non-empty and has `=`, and every
+/// value percent-decodes to UTF-8.
 fn check_uri_form(uri: &str) -> Result<(), Error> {
     let b = uri.as_bytes();
     for (i, &c) in b.iter().enumerate() {
@@ -138,7 +143,11 @@ fn check_uri_form(uri: &str) -> Result<(), Error> {
             return Err(Error::Malformed("ZIP 321 percent escape"));
         }
     }
-    if let Some((_, query)) = uri.split_once('?') {
+    let (head, query) = uri.split_once('?').map_or((uri, None), |(h, q)| (h, Some(q)));
+    if !head.strip_prefix("zcash:").is_some_and(|a| a.bytes().all(|c| c.is_ascii_alphanumeric())) {
+        return Err(Error::Malformed("ZIP 321 address"));
+    }
+    if let Some(query) = query {
         for p in query.split('&') {
             let Some((_, v)) = p.split_once('=') else {
                 return Err(Error::Malformed("ZIP 321 parameter without a value"));

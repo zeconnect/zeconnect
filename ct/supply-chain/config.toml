@@ -575,15 +575,15 @@ version = "3.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zcash_address]]
-version = "0.14.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.zcash_encoding]]
-version = "0.5.1"
+version = "0.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zcash_protocol]]
-version = "0.11.0"
+version = "0.12.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.zcash_spec]]
@@ -611,7 +611,7 @@ version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zip321]]
-version = "0.10.0"
+version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zmij]]

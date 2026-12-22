@@ -73,7 +73,7 @@ deny = [
     { crate = "hmac", reason = "second HMAC implementation" },
 ]
 skip = [
-    { crate = "base64@0.22.1", reason = "zip321 0.10.0; the core uses 0.23.1 for the offer text" },
+    { crate = "base64@0.22.1", reason = "zip321 0.11.0; the core uses 0.23.1 for the offer text" },
     { crate = "getrandom@0.2.17", reason = "ring 0.17.14 (rustls provider, mailbox and tls-front only); rand uses 0.4" },
     { crate = "windows-sys@0.52.0", reason = "ring 0.17.14 on Windows targets (tls-front); tokio uses 0.61" },
     { crate = "cpufeatures@0.2.17", reason = "CPU feature detection for sha2 0.10.9 <- bs58 <- zcash_address; chacha20 0.10.2 (rand) uses 0.3.1" },

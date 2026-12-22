@@ -497,6 +497,20 @@ fn check_payee_is_exported() {
     assert_eq!(check_payee(sapling(1), Network::Main, true).unwrap_err(), ConnectError::WrongNetwork);
     assert_eq!(check_payee(orchard_sapling_ua(1), Network::Main, true).unwrap_err(), ConnectError::WrongNetwork);
     assert_eq!(check_payee("garbage".into(), Network::Test, true).unwrap_err(), ConnectError::NotShielded);
+    // the address returned is the encoding: lowercase, in the prefix it was given in
+    let r2 = |rs: Vec<Receiver>| {
+        unified::Address::try_from_items(Revision::R2, rs.into_iter().map(Uitem::Data).collect()).unwrap().encode(&T)
+    };
+    let zu = r2(vec![Receiver::Orchard([2; 43])]);
+    let tu = r2(vec![Receiver::Orchard([2; 43]), Receiver::P2pkh([4; 20])]);
+    assert!(zu.starts_with("zutest1") && tu.starts_with("tutest1"));
+    for a in [orchard_ua(2), zu, tu] {
+        for given in [a.clone(), a.to_uppercase(), format!(" {a}\n")] {
+            assert_eq!(check_payee(given, Network::Test, true).unwrap().address, a);
+        }
+        let mixed = a.replacen("test1", "TEST1", 1);
+        assert_eq!(check_payee(mixed, Network::Test, true).unwrap_err(), ConnectError::NotShielded);
+    }
 }
 
 /// §6.1 regtest: a regtest wallet pairs, the app learns `Regtest`, and a

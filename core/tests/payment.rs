@@ -14,6 +14,11 @@ fn ua(net: NetworkType, rs: Vec<Receiver>) -> String {
     let items = rs.into_iter().map(Uitem::Data).collect();
     unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&net)
 }
+/// A revision 2 UA: `tu` when it holds a transparent or unrecognised receiver.
+fn ua_r2(net: NetworkType, rs: Vec<Receiver>) -> String {
+    let items = rs.into_iter().map(Uitem::Data).collect();
+    unified::Address::try_from_items(Revision::R2, items).unwrap().encode(&net)
+}
 fn sapling(net: NetworkType, b: u8) -> String {
     ZcashAddress::from_sapling(net, [b; 43]).encode()
 }
@@ -38,8 +43,8 @@ fn orchard_receivers_accepted() {
 #[test]
 fn non_shielded_refused_by_typecode() {
     let cases = [
-        ua(T, vec![Receiver::P2pkh([4; 20]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
-        ua(T, vec![Receiver::P2sh([6; 20]), Receiver::Unknown { typecode: 0x31, data: vec![2; 8] }]),
+        ua_r2(T, vec![Receiver::P2pkh([4; 20]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
+        ua_r2(T, vec![Receiver::P2sh([6; 20]), Receiver::Unknown { typecode: 0x31, data: vec![2; 8] }]),
         ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode(),
         ZcashAddress::from_transparent_p2sh(T, [8; 20]).encode(),
         ZcashAddress::from_tex(T, [9; 20]).encode(),
@@ -322,7 +327,7 @@ fn declared_payment_limit() {
 }
 
 const RT: NetworkType = NetworkType::Regtest;
-/// Encoded by zcash_address 0.14.0's own tests (src/encoding.rs, `sapling`
+/// Encoded by zcash_address 0.15.1's own tests (src/encoding.rs, `sapling`
 /// and `unified`): an all-zero Sapling receiver, plain and in a R0 UA.
 const RT_SAPLING_ZERO: &str =
     "zregtestsapling1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqknpr3m";
@@ -364,7 +369,7 @@ fn regtest_addresses() {
         ZcashAddress::from_transparent_p2sh(RT, [8; 20]).encode(),
         ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode(),
         ZcashAddress::from_tex(RT, [9; 20]).encode(),
-        ua(RT, vec![Receiver::P2pkh([4; 20]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
+        ua_r2(RT, vec![Receiver::P2pkh([4; 20]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
     ] {
         assert_eq!(check_address(&a, r).err(), Some(Error::NotShielded), "{a}");
     }
@@ -414,4 +419,58 @@ fn uri_honest_values_pass_the_form_check() {
     for q in ["amount=1&label=Zo%C3%AB%20%e2%9c%93", "amount=1&label=a+b", "amount=1&x=", "amount=0.5&message=hi%21"] {
         assert!(form_check(q).is_ok(), "{q}: {:?}", form_check(q).err());
     }
+}
+
+/// The payee read from a request for `a`, built from it and carrying it.
+fn read_back(a: &str) -> Vec<String> {
+    let built = build_request(&[spec(a.into(), 1000)], Network::Test, MAX_MONEY_ZAT, false, true, 0).unwrap();
+    [built, format!("zcash:{a}?amount=1")]
+        .iter()
+        .map(|uri| check_request(uri, Network::Test, MAX_MONEY_ZAT, false, true, 0).unwrap().remove(0).address)
+        .collect()
+}
+
+/// ZIP 316: an all-uppercase string is its lowercase form; mixed case is no address.
+#[test]
+fn uppercase_is_the_same_payee_and_mixed_case_is_refused() {
+    let zu = ua_r2(T, vec![Receiver::Orchard([2; 43])]);
+    let tu = ua_r2(T, vec![Receiver::Orchard([2; 43]), Receiver::P2pkh([4; 20])]);
+    assert!(zu.starts_with("zutest1") && tu.starts_with("tutest1"));
+    for a in [both(T, 1), zu, tu] {
+        let upper = a.to_uppercase();
+        assert_eq!(check_address(&upper, Network::Test), check_address(&a, Network::Test));
+        assert_eq!(read_back(&upper), [a.clone(), a.clone()]);
+        assert_eq!(check_address(&upper, Network::Main).err(), Some(Error::WrongNetwork));
+        let last = a.rfind(|c: char| c.is_ascii_lowercase()).unwrap();
+        let one_upper = a[..last].to_string() + &a[last..].to_uppercase();
+        let upper_hrp = a.replacen("test1", "TEST1", 1);
+        for mixed in [one_upper, upper_hrp] {
+            assert_eq!(check_address(&mixed, Network::Test).err(), Some(Error::NotShielded), "{mixed}");
+            let uri = format!("zcash:{mixed}?amount=1");
+            assert_eq!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, false, true, 0).err(), Some(Error::Malformed("ZIP 321 URI")));
+        }
+    }
+    // uppercase changes no other rule
+    assert_eq!(check_address(&sapling(T, 1).to_uppercase(), Network::Test).err(), Some(Error::NotShielded));
+}
+
+/// §6.2: the text before the query is an address alone; the ZIP 321 parser
+/// takes one with whitespace around it.
+#[test]
+fn uri_address_is_letters_and_digits() {
+    let a = both(T, 1);
+    let check = |uri: &str| check_request(uri, Network::Test, MAX_MONEY_ZAT, false, true, 0);
+    for uri in [
+        format!("zcash: {a}?amount=1"),
+        format!("zcash:{a} ?amount=1"),
+        format!("zcash:{a}\n?amount=1"),
+        format!("zcash:\u{a0}{a}?amount=1"),
+        format!("zcash:{a}\n"),
+    ] {
+        assert_eq!(check(&uri).err(), Some(Error::Malformed("ZIP 321 address")), "{uri:?}");
+    }
+    assert!(check(&format!("zcash:{a}?amount=1")).is_ok());
+    assert!(check(&format!("zcash:?address={a}&amount=1")).is_ok());
+    // a pasted address is sent without the whitespace around it
+    assert_eq!(check_address(&format!(" {a}\n"), Network::Test).unwrap().encode(), a);
 }

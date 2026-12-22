@@ -10,8 +10,9 @@ use libcrux_ml_dsa::{
     ml_dsa_44, ml_dsa_65, ml_dsa_87, MLDSASignature, MLDSAVerificationKey, KEY_GENERATION_RANDOMNESS_SIZE,
     SIGNING_RANDOMNESS_SIZE,
 };
-use zcash_address::unified::{self, Container, Receiver};
+use zcash_address::unified;
 use zcash_address::{ConversionError, TryFromAddress, ZcashAddress};
+use zcash_protocol::PoolType;
 use zcash_protocol::consensus::NetworkType;
 use zeroize::{Zeroize, Zeroizing};
 use zip32::registered::{PathElement, SecretKey};
@@ -212,11 +213,11 @@ impl TryFromAddress for ShieldedUnified {
     type Error = &'static str;
 
     fn try_from_unified(_: NetworkType, ua: unified::Address) -> Result<Self, ConversionError<Self::Error>> {
-        let items = ua.items();
-        if items.iter().any(|r| matches!(r, Receiver::P2pkh(_) | Receiver::P2sh(_))) {
+        // Transparent typecodes: 0x00 and 0x01 (ZIP 316), 0x04 (ZIP 273).
+        if ua.has_receiver_of_type(PoolType::TRANSPARENT) {
             return Err(ConversionError::User("transparent receiver"));
         }
-        if items.iter().any(|r| matches!(r, Receiver::Orchard(_))) {
+        if ua.has_receiver_of_type(PoolType::ORCHARD) {
             Ok(ShieldedUnified)
         } else {
             Err(ConversionError::User("no Orchard receiver"))
@@ -225,7 +226,9 @@ impl TryFromAddress for ShieldedUnified {
 }
 
 /// ACCESS §4: a Unified Address for `network` with an Orchard receiver and
-/// no transparent receiver.
+/// no transparent receiver. `addr` is exactly the address's encoding, which
+/// is lowercase (ZIP 316): surrounding whitespace and the all-uppercase
+/// presentation form are refused.
 pub fn check_session_address(addr: &str, network: Network) -> Result<(), Error> {
     let nt = match network {
         Network::Main => NetworkType::Main,
@@ -233,6 +236,9 @@ pub fn check_session_address(addr: &str, network: Network) -> Result<(), Error> 
         Network::Regtest => NetworkType::Regtest,
     };
     let parsed = ZcashAddress::try_from_encoded(addr).map_err(|_| Error::NotShielded)?;
+    if parsed.encode() != addr {
+        return Err(Error::NotShielded);
+    }
     match parsed.convert_if_network::<ShieldedUnified>(nt) {
         Ok(ShieldedUnified) => Ok(()),
         Err(ConversionError::IncorrectNetwork { .. }) => Err(Error::WrongNetwork),

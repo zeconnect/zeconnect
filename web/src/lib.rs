@@ -171,8 +171,9 @@ impl AppPairing {
     }
 }
 
-/// One payee of a request (§6.2): a shielded address, an amount in
-/// zatoshi, and an optional label for the wallet's approval screen.
+/// One payee of a request (§6.2): a Unified Address with an Orchard
+/// receiver, an amount in zatoshi, and an optional label for the wallet's
+/// approval screen.
 #[wasm_bindgen]
 pub struct Payee {
     inner: core::payment::PaymentSpec,
@@ -480,7 +481,8 @@ impl Session {
         Ok(Sent { id: id.to_vec(), outgoing: out.into() })
     }
 
-    /// Asks for the session's own shielded address (ACCESS §4).
+    /// Asks for the session's own address (ACCESS §4): a Unified Address with
+    /// an Orchard receiver and no transparent one.
     #[wasm_bindgen(js_name = queryAddress)]
     pub fn query_address(&mut self) -> Result<Sent, JsError> {
         let (id, out) = self.inner.query_address(&mut OsEntropy).map_err(err)?;

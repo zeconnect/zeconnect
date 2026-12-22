@@ -1302,7 +1302,7 @@ impl Session {
 
 // ------------------------------------------------------------ persistence
 //
-// Layout (all integers big-endian): version u8 = 7, role u8, revoked u8,
+// Layout (all integers big-endian): version u8 = 9, role u8, revoked u8,
 // current epoch, prev flag u8 [+ previous epoch], wallet hello (u16 len + bytes),
 // app hello (u16 len + bytes), pending (u16 count + 16 each), seen (u16
 // count + 16 each), rekey flag u8 [+ 32-byte seed], sent_in_epoch u32,

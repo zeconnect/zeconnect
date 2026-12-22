@@ -123,14 +123,7 @@ def parse_access_grant(b):
 
 # ---------------------------------------------------------------- §4 address
 
-def session_address_rules(address, network):
-    """A Unified Address for `network`: an Orchard receiver, no transparent
-    one. Raises with NotShielded or WrongNetwork."""
-    hrp = address.split("1", 1)[0] if "1" in address else ""
-    assert hrp in c.UA_HRP, "NotShielded: not a Unified Address"
-    tcs = c.receiver_typecodes(address, network)
-    assert not tcs & {0x00, 0x01}, "NotShielded: transparent receiver"
-    assert 0x03 in tcs, "NotShielded: no Orchard receiver"
+session_address_rules = c.session_address_rules
 
 
 def address_answer(query_id, address, network):

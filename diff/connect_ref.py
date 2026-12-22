@@ -221,8 +221,10 @@ def bech32_polymod(values):
     return chk
 
 def bech32_decode(s):
-    """Returns (hrp, 8-bit payload, checksum constant). No length limit (ZIP 316)."""
-    assert s == s.lower(), "mixed case"
+    """Returns (hrp, 8-bit payload, checksum constant). No length limit
+    (ZIP 316). An all-uppercase string is its lowercase form (ZIP 173)."""
+    assert s.isascii() and s in (s.lower(), s.upper()), "mixed case"
+    s = s.lower()
     pos = s.rindex("1")
     hrp, data = s[:pos], [BECH32_CHARSET.index(c) for c in s[pos + 1:]]
     assert len(data) >= 6
@@ -260,37 +262,53 @@ def f4jumble_inv(m):
     return a + b
 
 def compact_size(b, i):
+    """(value, next index). ZIP 316 lengths and typecodes are compactSize:
+    the shortest form that holds the value, at most 0x02000000."""
     v = b[i]
-    if v < 0xFD:
-        return v, i + 1
-    n = {0xFD: 2, 0xFE: 4, 0xFF: 8}[v]
-    return int.from_bytes(b[i + 1:i + 1 + n], "little"), i + 1 + n
+    i += 1
+    if v >= 0xFD:
+        n, least = {0xFD: (2, 0xFD), 0xFE: (4, 0x10000), 0xFF: (8, 0x100000000)}[v]
+        assert i + n <= len(b), "compactSize truncated"
+        v = int.from_bytes(b[i:i + n], "little")
+        assert v >= least, "compactSize not canonical"
+        i += n
+    assert v <= 0x02000000, "compactSize over 0x02000000"
+    return v, i
 
-# §6.1 network values: 0 main, 1 test, 2 regtest, and the HRPs of the §6.1
-# table. Base58Check addresses are never shielded and are not decoded.
+# §6.1 network values: 0 main, 1 test, 2 regtest, and the prefixes of the
+# §6.1 table. Regtest shares test's Base58Check prefixes, so an address with
+# one is on both networks.
 NETWORKS = (0, 1, 2)
 SAPLING_HRP = {"zs": 0, "ztestsapling": 1, "zregtestsapling": 2}
+TEX_HRP = {"tex": 0, "textest": 1, "texregtest": 2}
+B58_PREFIX = {  # prefix -> (kind, networks, payload length)
+    b"\x1c\xb8": ("transparent", (0,), 20), b"\x1c\xbd": ("transparent", (0,), 20),
+    b"\x1d\x25": ("transparent", (1, 2), 20), b"\x1c\xba": ("transparent", (1, 2), 20),
+    b"\x16\x9a": ("sprout", (0,), 64), b"\x16\xb6": ("sprout", (1, 2), 64),
+}
 # Unified Address HRP -> (network, revision, transparent receivers allowed):
 # ZIP 316 revision 0, and revision 2 shielded-only (zu) and
-# transparent-including (tu), as zcash_address 0.14.0 src/constants.rs
-# defines them (mainnet :47-81, testnet :133-167, regtest :214-248).
+# transparent-including (tu), as zcash_address 0.15.1 src/constants.rs
+# defines them for each network.
 UA_HRP = {
     "u": (0, 0, True), "utest": (1, 0, True), "uregtest": (2, 0, True),
     "zu": (0, 2, False), "zutest": (1, 2, False), "zuregtest": (2, 2, False),
     "tu": (0, 2, True), "tutest": (1, 2, True), "turegtest": (2, 2, True),
 }
 # ZIP 316 typecodes: receivers 0x00 P2PKH, 0x01 P2SH (20 bytes), 0x02
-# Sapling, 0x03 Orchard (43 bytes); metadata 0xC0..=0xFC, 0xE0 expiry height
-# (4 bytes), 0xE1 expiry time (8 bytes), 0xE0 and up MUST-understand; data
-# typecodes above 0x02000000 invalid.
-RECEIVER_LEN = {0x00: 20, 0x01: 20, 0x02: 43, 0x03: 43}
+# Sapling, 0x03 Orchard (43 bytes); ZIP 273: 0x04 post-quantum P2SH (33
+# bytes); metadata 0xC0..=0xFC, 0xE0 expiry height (4 bytes), 0xE1 expiry
+# time (8 bytes), 0xE0 and up MUST-understand; data typecodes above
+# 0x02000000 invalid.
+RECEIVER_LEN = {0x00: 20, 0x01: 20, 0x02: 43, 0x03: 43, 0x04: 33}
 METADATA_LEN = {0xE0: 4, 0xE1: 8}
+TRANSPARENT = {0x00, 0x01, 0x04}
+SHIELDED = {0x02, 0x03}
 
 def ua_items(hrp, payload, revision, transparent_ok):
-    """ZIP 316 container rules (zcash_address 0.14.0 src/kind/unified.rs
-    parse_items, try_from_items_internal, parse_internal). Returns the data
-    typecodes; metadata items carry no receiver."""
-    assert 48 <= len(payload) <= 4194368, "UA length"
+    """ZIP 316 container rules, with ZIP 273's for typecode 0x04. Returns the
+    data typecodes; metadata items carry no receiver."""
+    assert 38 <= len(payload) <= 4194368, "UA length"
     raw = f4jumble_inv(payload)
     assert raw[-16:] == hrp.encode().ljust(16, b"\x00"), "UA padding"
     body, data, prev, i = raw[:-16], [], None, 0
@@ -299,7 +317,6 @@ def ua_items(hrp, payload, revision, transparent_ok):
         n, i = compact_size(body, i)
         assert i + n <= len(body), "UA item length"
         item, i = body[i:i + n], i + n
-        assert tc <= 0x02000000, "UA typecode value"
         assert prev is None or tc > prev, "UA typecode order or duplicate"
         if 0xC0 <= tc <= 0xFC:
             assert tc < 0xE0 or (revision == 2 and tc in METADATA_LEN), "UA metadata not understood"
@@ -310,46 +327,114 @@ def ua_items(hrp, payload, revision, transparent_ok):
             data.append(tc)
         prev = tc
     assert data, "UA without a data item"
-    transparent = {0x00, 0x01} & set(data)
-    assert revision == 2 or set(data) - {0x00, 0x01}, "UA only transparent"
-    assert transparent_ok or not transparent, "UA transparent receiver under a zu HRP"
-    return set(data)
+    data = set(data)
+    assert 0x04 not in data or not data & {0x00, 0x01, 0x02}, "UA receiver beside 0x04"
+    assert revision == 2 or data & SHIELDED, "UA revision 0 without a shielded receiver"
+    assert transparent_ok or not data & TRANSPARENT, "UA transparent receiver under a zu HRP"
+    return data
 
-def receiver_typecodes(addr, network):
-    """Data typecodes an address offers: {0x02} for Sapling, the UA's data
-    item typecodes for a Unified Address. The address is decoded in full
-    before its network is compared, as the core does. Raises for any other
-    kind."""
+BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+def base58check_decode(s):
+    n = 0
+    for ch in s:
+        n = n * 58 + BASE58.index(ch)
+    raw = bytes(len(s) - len(s.lstrip("1"))) + n.to_bytes((n.bit_length() + 7) // 8, "big")
+    assert len(raw) >= 4, "Base58Check length"
+    assert hashlib.sha256(hashlib.sha256(raw[:-4]).digest()).digest()[:4] == raw[-4:], "Base58Check checksum"
+    return raw[:-4]
+
+def decode_address(addr):
+    """(kind, networks, data typecodes) of a Zcash address of any kind, from
+    its exact encoding or, for the Bech32 kinds, that in all uppercase."""
     try:
         hrp, payload, const = bech32_decode(addr)
     except (AssertionError, ValueError):
-        raise AssertionError("NotShielded: not a Bech32 address")
+        raw = base58check_decode(addr)
+        kind, networks, length = B58_PREFIX[raw[:2]]
+        assert len(raw) == 2 + length, "%s length" % kind
+        return kind, networks, set()
+    if hrp in UA_HRP:
+        net, revision, transparent_ok = UA_HRP[hrp]
+        assert const == BECH32M_CONST, "UA checksum"
+        return "unified", (net,), ua_items(hrp, payload, revision, transparent_ok)
     if hrp in SAPLING_HRP:
-        assert const == BECH32_CONST and len(payload) == 43, "NotShielded: sapling encoding"
-        assert SAPLING_HRP[hrp] == network, "WrongNetwork"
-        return {0x02}
-    assert hrp in UA_HRP and const == BECH32M_CONST, "NotShielded"
-    net, revision, transparent_ok = UA_HRP[hrp]
+        assert const == BECH32_CONST and len(payload) == 43, "sapling encoding"
+        return "sapling", (SAPLING_HRP[hrp],), {0x02}
+    assert const == BECH32M_CONST and len(payload) == 20, "tex encoding"
+    return "tex", (TEX_HRP[hrp],), set()
+
+def address_on(addr, network):
+    """§6.1: decode_address, the address decoded in full (NotShielded for one
+    that does not decode) before its network is compared (WrongNetwork)."""
     try:
-        items = ua_items(hrp, payload, revision, transparent_ok)
-    except (AssertionError, IndexError, KeyError) as e:
+        kind, networks, typecodes = decode_address(addr)
+    except (AssertionError, ValueError, IndexError, KeyError) as e:
         raise AssertionError("NotShielded: %s" % e)
-    assert net == network, "WrongNetwork"
-    return items
+    assert network in networks, "WrongNetwork"
+    return kind, typecodes
+
+def payee_rules(addr, network):
+    """§6.2 rules 1 and 2: a Unified Address for `network` with an Orchard
+    receiver."""
+    kind, typecodes = address_on(addr, network)
+    assert kind == "unified" and 0x03 in typecodes, "NotShielded: %s" % addr
+
+def session_address_rules(addr, network):
+    """ACCESS §4: exactly the encoding, which is lowercase, of a Unified
+    Address for `network` with an Orchard receiver and no transparent one.
+    Raises with NotShielded or WrongNetwork."""
+    try:
+        bech32_decode(addr)
+    except (AssertionError, ValueError):
+        pass                                          # Base58Check has one form
+    else:
+        assert addr == addr.lower(), "NotShielded: not the address's encoding"
+    kind, typecodes = address_on(addr, network)
+    assert not typecodes & TRANSPARENT, "NotShielded: transparent receiver"
+    assert kind == "unified" and 0x03 in typecodes, "NotShielded: no Orchard receiver"
+
+PALLAS_P = 0x40000000000000000000000000000000224698FC094CF91B992D30ED00000001
+
+def orchard_receiver_valid(addr):
+    """Whether the Orchard receiver of a Unified Address is one a wallet can
+    pay: its pk_d, after the 11-byte diversifier, is the encoding of a
+    Pallas point (y^2 = x^3 + 5) other than the identity. §6.2 leaves this
+    check to the wallet; the vectors' accepted payees pass it."""
+    raw = f4jumble_inv(bech32_decode(addr)[1])[:-16]
+    i = 0
+    while True:
+        tc, i = compact_size(raw, i)
+        n, i = compact_size(raw, i)
+        if tc == 0x03:
+            break
+        i += n
+    x = int.from_bytes(raw[i + 11:i + 43], "little") & ((1 << 255) - 1)
+    return 0 < x < PALLAS_P and pow(x**3 + 5, (PALLAS_P - 1) // 2, PALLAS_P) == 1
 
 def check_ua_vectors(path):
-    """Each address of tests/vectors/ua-revisions.json gets the outcome the
-    core recorded for it: orchard, NotShielded or WrongNetwork."""
-    v = json.load(open(path))["addresses"]
-    for a in v:
+    """tests/vectors/ua-revisions.json: each address gets the outcome
+    recorded for it as a payee (orchard, NotShielded or WrongNetwork), the
+    encoding a request sends it in, and its outcome as a session address
+    (ACCESS §4: ok, NotShielded or WrongNetwork); each of
+    session_addresses the last of these."""
+    v = json.load(open(path))
+    def outcome(rule, a, ok):
         try:
-            tcs = receiver_typecodes(a["address"], a["network"])
-            assert 0x03 in tcs, "NotShielded"
-            got = "orchard"
+            rule(a["address"], a["network"])
+            return ok
         except AssertionError as e:
-            got = str(e).split(":")[0]
+            return str(e).split(":")[0]
+    for a in v["addresses"]:
+        got = outcome(payee_rules, a, "orchard")
         assert got == a["outcome"], "UA vector %r: %s, recorded %s" % (a["name"], got, a["outcome"])
-    return len(v)
+        sent = a["address"].lower() if got == "orchard" else None
+        assert sent == a["sent"], "UA vector %r sent as %s, recorded %s" % (a["name"], sent, a["sent"])
+        assert got != "orchard" or orchard_receiver_valid(a["address"]), "UA vector %r: OrchardReceiver" % a["name"]
+    for a in v["addresses"] + v["session_addresses"]:
+        got = outcome(session_address_rules, a, "ok")
+        assert got == a["session"], "session address vector %r: %s, recorded %s" % (a["name"], got, a["session"])
+    return len(v["addresses"]) + len(v["session_addresses"])
 
 # ---------------------------------------------------------------- ZIP 321 (§6.2)
 #
@@ -448,6 +533,15 @@ def zip321_parse(uri):
                 raise Zip321("ZIP321 %s not UTF-8" % name)
     for idx, pay in pays.items():
         need("address" in pay, "parameters for index %d without an address" % idx)
+        try:
+            kind, _, typecodes = decode_address(pay["address"])
+        except (AssertionError, ValueError, IndexError, KeyError) as e:
+            raise Zip321("ZIP321 not a Zcash address: %s" % e)
+        need(kind != "sprout", "Sprout recipient")
+        shielded = bool(typecodes & SHIELDED)
+        need(shielded or "memo" not in pay, "memo to a recipient that takes none")
+        transparent_only = kind in ("transparent", "tex") or (typecodes & TRANSPARENT and not shielded)
+        need(not (transparent_only and pay.get("amount") == 0), "zero amount to a transparent recipient")
     return pays
 
 def uri_labels(uri):
@@ -478,7 +572,8 @@ MAX_MONEY_ZAT = 21_000_000 * 10**8
 
 def request_rules(uri, network, caps, max_payments, max_zat):
     """Every rule of §6.2 a receiver applies to a PaymentRequest URI; the
-    payments as [(address, zat, label)] in paramindex order."""
+    payments as [(address, zat, label)] in paramindex order, each address in
+    its lowercase encoding."""
     pays = zip321_parse(uri)
     assert pays, "no payments"
     assert len(pays) == 1 or caps & CAP_MULTI_RECIPIENT, "MultiRecipientUnsupported"
@@ -486,9 +581,7 @@ def request_rules(uri, network, caps, max_payments, max_zat):
     total, out = 0, []
     for i in sorted(pays):
         p = pays[i]
-        tcs = receiver_typecodes(p["address"], network)
-        # rule 1: an Orchard receiver; Sapling-only is refused (ZIP 219)
-        assert 0x03 in tcs, "NotShielded: %s" % p["address"]
+        payee_rules(p["address"], network)
         assert caps & CAP_NU63, "OrchardNeedsNu63: %s" % p["address"]
         assert "amount" in p, "AmountMissing"
         assert p["amount"] >= 1, "AmountZero"
@@ -497,7 +590,7 @@ def request_rules(uri, network, caps, max_payments, max_zat):
         if "message" in p:
             shown_text_rules(p["message"])
         total += p["amount"]
-        out.append((p["address"], p["amount"], p.get("label")))
+        out.append((p["address"].lower(), p["amount"], p.get("label")))
     assert total <= max_zat and total <= MAX_MONEY_ZAT, "AmountOverMax %d > %d" % (total, max_zat)
     return out
 
@@ -803,13 +896,40 @@ def check_xwing(path):
         assert ct.hex() == v["ct"] and ss.hex() == v["ss"], "xwing encaps"
         assert xwing_decaps(ct, seed).hex() == v["ss"], "xwing decaps"
 
+# The namespaces of the vectors' accepted swaps that have a form in SWAP §2
+# rule 3: a CAIP-19 profile in the Chain Agnostic namespaces registry, or §2.1.
+SWAP_NAMESPACES = {"eip155", "solana", "near", "sui", "aptos"}
+
+def check_requests(steps):
+    """Across one case, what the wallet says of a request holds together: it
+    names one txid for a request, and once a result or an answer named one,
+    none says the request was declined, not built or unknown (1, 2, 6), which
+    carry no txid themselves (parse_request_status, parse_payment_result). An
+    accepted swap (0, 3) names an asset this version has a form for."""
+    named, assets = {}, {}
+    for s in steps:
+        if s["type"] == 0x16:
+            assets[s["request_id"]] = s["asset"]
+        # a swap result for another kind of request is check_case's ResultKind
+        if s["type"] not in (0x11, 0x13, 0x17) or (s["type"] == 0x17 and s["request_id"] not in assets):
+            continue
+        rid, state = s["request_id"], s["state"] if s["type"] == 0x13 else s["status"]
+        # an asset that is no CAIP-19 type is swap_request_rules' refusal
+        if s["type"] == 0x17 and state in (0, 3) and _CAIP19_ASSET_TYPE.fullmatch(assets[rid]):
+            assert assets[rid].split(":")[0] in SWAP_NAMESPACES, "AcceptedNamespace %s" % assets[rid]
+        assert state not in (1, 2, 6) or rid not in named, "ContradictsTxid"
+        if state in (0, 3, 4, 5) and s["txid"] != "00" * 32:
+            assert named.setdefault(rid, s["txid"]) == s["txid"], "SecondTxid"
+
 def check_case(c):
     i, o = c["inputs"], c["outputs"]
     b = bytes.fromhex
     wh = wallet_hello(i["wallet_name"], i["network"], i["caps"], i["max_payments"])
+    check_requests(c["session"])
     for s in c["session"]:
         if s["type"] == 0x10:
-            request_rules(s["uri"], i["network"], i["caps"], i["max_payments"], i["max_zat"])
+            for address, _, _ in request_rules(s["uri"], i["network"], i["caps"], i["max_payments"], i["max_zat"]):
+                assert orchard_receiver_valid(address), "OrchardReceiver"
             assert uri_labels(s["uri"]) == s["labels"], "labels"
         if s["type"] in (0x12, 0x14):
             assert i["caps"] & CAP_QUERIES, "QueriesUnsupported"

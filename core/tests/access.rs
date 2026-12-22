@@ -61,7 +61,8 @@ fn grant_rules() {
 }
 
 /// ACCESS §4 over every address of ua-revisions.json: accepted exactly when
-/// the address is payable (an Orchard receiver) and has no transparent receiver.
+/// the address is payable (an Orchard receiver), has no transparent receiver
+/// (typecodes 0x00, 0x01, 0x04) and is its own encoding, not the uppercase form.
 #[test]
 fn session_address_over_the_ua_vectors() {
     let v: serde_json::Value = serde_json::from_str(include_str!("vectors/ua-revisions.json")).unwrap();
@@ -75,8 +76,9 @@ fn session_address_over_the_ua_vectors() {
             _ => Network::Regtest,
         };
         let shielded = a["outcome"] == "orchard";
-        let transparent = name.contains("p2pkh") || name.contains("p2sh");
-        assert_eq!(check_session_address(addr, network).is_ok(), shielded && !transparent, "{name}");
+        let transparent = name.contains("p2pkh") || name.contains("p2sh") || name.contains("0x04");
+        let exact = !name.contains("uppercase");
+        assert_eq!(check_session_address(addr, network).is_ok(), shielded && !transparent && exact, "{name}");
         if shielded && transparent {
             transparent_refused += 1;
         }

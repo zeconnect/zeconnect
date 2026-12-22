@@ -1,6 +1,7 @@
 """URI differential lane: mutated PaymentRequest URIs decided by
 diff/connect_ref.py's ZIP 321 grammar and §6.2 rules and by the Rust core
-(core/examples/check_uris.rs) must get the same verdict.
+(core/examples/check_uris.rs) must get the same verdict: accepted, or refused
+with the same error.
 
 python -I uri_fuzz.py make vectors.json cases.jsonl <count>
 python -I uri_fuzz.py check cases.jsonl verdicts.txt
@@ -68,11 +69,9 @@ UA_VECTORS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cor
 
 
 def payees():
-    """Per network, addresses §6.2 rule 1 decides: Sapling-only ones it
-    refuses and an Orchard+Sapling UA it accepts."""
-    ua = {(a["name"], a["network"]): a["address"] for a in json.load(open(UA_VECTORS))["addresses"]}
-    names = ("sapling address", "r0 p2pkh+sapling", "r2 sapling", "r2 sapling+orchard, expiry height")
-    return {net: [ua[(nm, net)] for nm in names] for net in (0, 1, 2)}
+    """Every address of ua-revisions.json, by the network it is checked on."""
+    v = json.load(open(UA_VECTORS))
+    return {net: [a["address"] for a in v["addresses"] if a["network"] == net] for net in (0, 1, 2)}
 
 
 def make(vec_path, out_path, n):
@@ -87,9 +86,17 @@ def make(vec_path, out_path, n):
                 f.write(json.dumps(dict(zip(FIELDS, (b[0] + t,) + b[1:]))) + "\n")
             # rule 7: the same request to a wallet without nu63
             f.write(json.dumps(dict(zip(FIELDS, (b[0], b[1], b[2] & ~ref.CAP_NU63) + b[3:]))) + "\n")
-            # rule 1: one more payee, Sapling-only or Orchard+Sapling
+            # rules 1 and 2: one more payee, of every kind
             for a in extra[b[1]]:
                 f.write(json.dumps(dict(zip(FIELDS, (b[0] + "&address.9=%s&amount.9=0.00000001" % a,) + b[1:]))) + "\n")
+        # every address as the only payee, plain, with a memo, with no value,
+        # with whitespace beside it and in the other case
+        for net, addrs in extra.items():
+            for a in addrs:
+                for uri in ("zcash:%s?amount=1", "zcash:?address=%s&amount=1", "zcash:%s?amount=1&memo=AA",
+                            "zcash:%s?amount=0", "zcash:%s", "zcash: %s?amount=1", "zcash:%s\n", "zcash:?address=%s%%20&amount=1"):
+                    for x in (a, a.swapcase()):
+                        f.write(json.dumps(dict(zip(FIELDS, (uri % x, net, 3, 0, 10**9)))) + "\n")
         for _ in range(n):
             uri, *ctx = rng.choice(base)
             for _ in range(1 + rng.randrange(3)):
@@ -97,28 +104,48 @@ def make(vec_path, out_path, n):
             f.write(json.dumps(dict(zip(FIELDS, [uri] + ctx))) + "\n")
 
 
+# connect_ref's refusals by their first word, as the core's error prints.
+# The core's Malformed texts name its own parsing step and are not compared.
+ERRORS = {
+    "NotShielded": "NotShielded", "WrongNetwork": "WrongNetwork", "OrchardNeedsNu63": "OrchardNeedsNu63",
+    "MultiRecipientUnsupported": "MultiRecipientUnsupported",
+    "AmountMissing": 'Amount("missing amount")', "AmountZero": 'Amount("zero amount")',
+    "AmountOverMax": 'Amount("total above limit")',
+    "LabelLength": 'Label("length")', "LabelControl": 'Label("control character")',
+}
+
+
 def verdict(c):
+    """"ok", or the refusal as the core names it; and connect_ref's reason."""
     try:
         ref.request_rules(c["uri"], c["network"], c["caps"], c["max_payments"], c["max_zat"])
         return "ok", ""
-    except (AssertionError, ValueError) as e:
-        return "refused", str(e)[:60]
+    except ref.Zip321 as e:
+        return "TooLarge" if str(e) == "ZIP321 TooLarge" else "Malformed", str(e)[:60]
+    except AssertionError as e:
+        word = str(e).replace(":", " ").split(" ")[0]
+        if word == "TooManyPayments":
+            return "TooManyPayments { max: %d }" % c["max_payments"], str(e)[:60]
+        return ERRORS.get(word, "unnamed"), str(e)[:60]
 
 
 def check(cases_path, rust_path):
     cases = [json.loads(l) for l in open(cases_path)]
     rust = open(rust_path).read().split("\n")[:len(cases)]
     assert len(rust) == len(cases), "verdict count"
-    bad, accepted = [], 0
+    bad, seen = [], {}
     for c, r in zip(cases, rust):
         py, why = verdict(c)
-        rs = "ok" if r == "ok" else "refused"
-        accepted += rs == "ok"
+        rs = "Malformed" if r.startswith("Malformed(") else r
+        seen[rs] = seen.get(rs, 0) + 1
         if py != rs:
-            bad.append((c["uri"][-120:], "python %s %s" % (py, why), "rust %s" % r))
+            bad.append((c["uri"][-120:], "python %s: %s" % (py, why), "rust %s" % r))
     for b in bad[:12]:
         print(*b, sep="\n  ")
-    print("uri cases: %d, accepted by both %d, disagreements %d" % (len(cases), accepted, len(bad)))
+    print("uri cases: %d, accepted by both %d, disagreements %d" % (len(cases), seen.get("ok", 0), len(bad)))
+    print("  " + ", ".join("%s %d" % kv for kv in sorted(seen.items())))
+    missing = [e for e in ERRORS.values() if e not in seen]
+    assert not missing, "no case reaches %s" % missing
     sys.exit(1 if bad else 0)
 
 
