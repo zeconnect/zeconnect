@@ -482,11 +482,16 @@ class WalletConnector extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// Actions other than [poll] asked for and not yet started.
+  int _waiting = 0;
+
   /// Runs [f] after every earlier action has finished, and maps what it
   /// throws to an [Outcome].
-  Future<Outcome<T>> _act<T>(Future<Outcome<T>> Function() f, {bool opening = false}) {
+  Future<Outcome<T>> _act<T>(Future<Outcome<T>> Function() f, {bool opening = false, bool polling = false}) {
     final c = Completer<Outcome<T>>();
+    if (!polling) _waiting++;
     _tail = _tail.then((_) async {
+      if (!polling) _waiting--;
       Outcome<T> o;
       try {
         if (_opened == opening) {
@@ -1066,7 +1071,7 @@ class WalletConnector extends ChangeNotifier {
   /// One round: send the outbox, delete what was fetched, continue a
   /// handshake or fetch session frames, and start a rekey when one is due
   /// (§5.3).
-  Future<Outcome<void>> poll() => _act(() async {
+  Future<Outcome<void>> poll() => _act(polling: true, () async {
         MailboxException? failed;
         try {
           await _flush();
@@ -1107,13 +1112,18 @@ class WalletConnector extends ChangeNotifier {
     final now = _clock();
     final window = _pollWindow(now);
     final ids = s.pollIds(window).ids;
-    bool go() => _session == s && _relay == relay && !_disposed;
+    // An action waiting its turn ends the poll once one id is read: a wide
+    // poll over Tor takes tens of seconds, and what it leaves unread stays
+    // at the mailbox for the next one.
+    var read = 0;
+    bool go() => _session == s && _relay == relay && !_disposed && (read == 0 || _waiting == 0);
     final fetch = _Fetches(_mailbox(relay), ids, getsInFlight, go);
     try {
       for (var i = 0; i < ids.length; i++) {
         if (!go()) return;
         final id = ids[i];
         final frame = await fetch.answer(i);
+        read++;
         if (frame == null) continue;
         // The frame stays at the mailbox until it is persisted here: a GET
         // whose answer was lost, or a crash before this save, fetches it

@@ -82,6 +82,27 @@ void main() {
     m.close();
   });
 
+  test('operations that start together fetch the keys once; a failed fetch is tried again', () async {
+    final keys = await http.get(Uri.parse('${server.route.relay}$gatewayPath'));
+    var gets = 0, up = false;
+    final m = Mailbox(server.route, client: MockClient((req) async {
+      if (req.method != 'GET') return http.Response('', 502);
+      gets++;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      return up ? http.Response.bytes(keys.bodyBytes, 200) : http.Response('', 502);
+    }));
+    Future<void> eight(String what) => Future.wait([
+          for (var i = 0; i < 8; i++) expectLater(m.get(Uint8List(16)..[0] = i), throwsA(isA<MailboxException>().having((e) => '$e', 'what', contains(what)))),
+        ]);
+    await eight('keys');
+    expect(gets, 1);
+    up = true;
+    await eight('GET');
+    expect(gets, 2);
+    await eight('GET');
+    expect(gets, 2, reason: 'held once fetched');
+  });
+
   test('keys whose hash is not the offer\'s are never used', () async {
     final h = Uint8List.fromList(server.route.keysHash)..[0] ^= 1;
     final m = Mailbox(MailboxRoute(relay: server.route.relay, ohttpRelay: server.route.ohttpRelay, keysHash: h));

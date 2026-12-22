@@ -443,6 +443,44 @@ void main() {
     expect(await w.revoke(), isA<Refused<void>>());
   });
 
+  group('a slow wide poll, as over Tor', () {
+    /// A paired wallet reopened, whose first poll of the run is out with
+    /// every GET held; [release] lets them go, each then taking 100 ms.
+    Future<(WalletConnector, AppDriver, SwitchableClient, Future<Outcome<void>>)> polling() async {
+      final (_, app, st) = await paired();
+      final id = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      final client = SwitchableClient();
+      final w = connector(st, client: client);
+      expect(await w.open(), isA<Done<void>>());
+      client.getDelay = const Duration(milliseconds: 100);
+      final poll = w.poll();
+      while (w.requests.isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(w.requests.single.requestId, id);
+      return (w, app, client, poll);
+    }
+
+    test('a revoke does not wait for the rest of the window', () async {
+      final (w, app, client, poll) = await polling();
+      expect(await w.revoke(), isA<Done<void>>());
+      expect(client.gets, lessThanOrEqualTo(WalletConnector.getsInFlight * 3));
+      expect(await poll, isA<Done<void>>());
+      expect(await app.nextEvent(), isA<EventRevoked>());
+    });
+
+    test('an answer does not wait either, and the next poll is wide again', () async {
+      final (w, app, client, poll) = await polling();
+      expect(await w.answer(w.requests.single.requestId, const Declined('no')), isA<Done<void>>());
+      expect(client.gets, lessThanOrEqualTo(WalletConnector.getsInFlight * 3));
+      expect(await poll, isA<Done<void>>());
+      expect(await app.nextEvent(), isA<EventPaymentResult>());
+      final before = client.gets;
+      expect(await w.poll(), isA<Done<void>>());
+      expect(client.gets - before, greaterThan(WalletConnector.getsInFlight * 2));
+    });
+  });
+
   test('app revoke ends the wallet session and drops queued requests', () async {
     final (w, app, st) = await paired();
     await app.request([const PaymentSpec(address: orchardUa2, amountZat: 7, label: null)]);

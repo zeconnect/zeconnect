@@ -89,10 +89,18 @@ export class Mailbox {
     this.route = route;
     this.target = ohttpRelay === undefined ? route.ohttpRelay : `${checkOwnRelay(ohttpRelay)}/${route.relay}`;
     this.keys = null;
+    this.fetchingKeys = null;
   }
 
+  // Fetched once: operations that start together share one GET, and one that
+  // failed is tried again by the next operation.
   async gatewayKeys(what) {
     if (this.keys) return this.keys;
+    this.fetchingKeys ??= this.fetchKeys(what).finally(() => (this.fetchingKeys = null));
+    return this.fetchingKeys;
+  }
+
+  async fetchKeys(what) {
     let keys;
     try {
       // Through the relay, never from the directory (§3.1).

@@ -790,7 +790,9 @@ the directory lost (retention, or a restart of its store, §3) leaves its id
 empty for good, so a receiver that polls only the next few ids stops
 seeing frames once that many in a row are lost. A receiver therefore polls
 the next `MAX_SKIP` + 1 ids of each live epoch on its first poll after it
-starts and at least every 30 minutes after. Each message
+starts and at least every 30 minutes after. A frame this side has to send
+SHOULD NOT wait for that poll to finish; a poll stopped for one does not
+count, and the next poll reads those ids again. Each message
 key and chain key is deleted once used. A frame that fails to open is
 discarded and the expected counter does not advance.
 
@@ -1323,6 +1325,15 @@ The limits of what §1–§7 protect:
 - X25519 points and ML-KEM ciphertexts in `ct1` are not encoded to be
   indistinguishable from random; a directory can tell a message-1 frame
   from other frames.
+- The writer PUTs a frame and the reader GETs it under one id, so the
+  directory links the two requests to each other, and learns that some
+  writer and some reader share a session. It cannot tell who either is
+  (it sees no client address), nor link that id to another of the session
+  by the ids alone; GETs a poll sends together (§5.2) can be linked by
+  their timing.
+  Letting frames expire in place of DELETE would not change this: the GET
+  names the id already. It would hide only when a frame was saved, at the
+  cost of the directory holding every frame for R.
 - Timing of PUT, GET and DELETE is visible to the directory. A DELETE
   follows the reader's GET of the same id once the frame is saved, so the
   directory learns that the caller of that GET kept the frame and how long

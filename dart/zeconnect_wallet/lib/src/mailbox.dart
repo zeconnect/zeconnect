@@ -59,12 +59,16 @@ class Mailbox {
   final Uri _target;
   final http.Client _client;
   Uint8List? _keys;
+  Future<Uint8List>? _fetchingKeys;
 
   static const _timeout = Duration(seconds: 15);
 
-  Future<Uint8List> _gatewayKeys(String what) async {
-    final cached = _keys;
-    if (cached != null) return cached;
+  /// The gateway's keys, fetched once: operations that start together share
+  /// one GET, and one that failed is tried again by the next operation.
+  Future<Uint8List> _gatewayKeys(String what) async =>
+      _keys ?? await (_fetchingKeys ??= _fetchKeys(what).whenComplete(() => _fetchingKeys = null));
+
+  Future<Uint8List> _fetchKeys(String what) async {
     final http.Response r;
     try {
       r = await sendCapped(
