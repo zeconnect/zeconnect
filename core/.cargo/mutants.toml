@@ -11,18 +11,18 @@ exclude_re = [
     "replace Session::root_for_diff ",
     # 1 << 0 and 1 >> 0 are both 1.
     "src/messages.rs:6:40: replace << with >>",
-    "src/access.rs:60:44: replace << with >>",
+    "src/access.rs:61:44: replace << with >>",
     # | and ^ agree on disjoint bits: the capability flags, the history
     # modules, and the three shifted bytes of the request code.
     "src/messages.rs:2[2-8]:5: replace \\| with \\^",
-    "src/access.rs:94:62: replace \\| with \\^",
+    "src/access.rs:95:62: replace \\| with \\^",
     "src/session.rs:\\d+:(38|63): replace \\| with \\^ in request_code",
     # h << 4 and l < 16 share no bit: the escaped byte of a CAIP reference.
     "replace \\| with \\^ in caip_reference",
     # HISTORY_ENTRY_LEN is read only by a compile-time assert; a smaller
     # length still passes it. The page size it bounds is held by
     # tests/access.rs `history_rules`, which encodes a full page.
-    "src/access.rs:614:\\d+: replace \\+ with ",
+    "src/access.rs:620:\\d+: replace \\+ with ",
     # cfg!(feature = \"dev-relay\") is already false in a build without it.
     "replace match guard cfg!\\(feature = \"dev-relay\"\\) with false in check_relay",
 ]
