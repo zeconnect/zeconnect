@@ -254,6 +254,73 @@ expect "$tmp/ohttp_offer_public.pv" "not attacker(secret_req[])" false
 expect "$tmp/ohttp_no_check.pv" "not attacker(secret_req[])" false
 expect "$tmp/ohttp_res_unbound.pv" "inj-event(CAccepted(n_2)) ==> inj-event(GAnswered(n_2))" false
 
+# relay.pv (§3, §3.1, §8): the records each set of operators pools, and what
+# the set links. One relay for both sides holds RA and RW together.
+#   one operator alone, or one relay with the directory  never the two addresses
+#   one relay with the directory   that client's address with its mailbox ids
+#   both relays, or one for both   the two addresses, by timing
+#   directory, keys fetched direct  both addresses and their ids, with no relay
+relay_case() { # name, then the LEAK markers to fill
+  local out="$tmp/relay_$1.pv" m; shift
+  cp relay.pv "$out"
+  for m in "$@"; do
+    case $m in
+      RA) sed 's/^(\*LEAK_RA\*)$/  | out(c, rrec(addrA, t, eA))/' "$out" > "$out.k" ;;
+      RW) sed 's/^(\*LEAK_RW\*)$/  | out(c, rrec(addrW, t, eW))/' "$out" > "$out.k" ;;
+      D)  sed 's/^(\*LEAK_D\*)$/  | out(c, (drec(t, eA, idF), drec(t, eW, idF)))/' "$out" > "$out.k" ;;
+      K)  sed 's/^(\*LEAK_K\*)$/  | out(c, (krec(addrA, t), krec(addrW, t)))/' "$out" > "$out.k" ;;
+    esac
+    cmp -s "$out" "$out.k" && { echo "relay case $out: $m did not apply"; fail=1; }
+    mv "$out.k" "$out"
+  done
+  "$PV" "$out" > "$out.out" 2>&1 || { echo "proverif failed on $out"; tail -5 "$out.out"; fail=1; }
+}
+relay_expect() { # name, A's address with an id, W's address with an id, the two addresses
+  expect "$tmp/relay_$1.pv" "not attacker(ip_id(addrA[],idF[]))" "$2"
+  expect "$tmp/relay_$1.pv" "not attacker(ip_id(addrW[],idF[]))" "$3"
+  expect "$tmp/relay_$1.pv" "not attacker(ip_ip(addrA[],addrW[]))" "$4"
+}
+relay_case ra RA;             relay_expect ra true true true
+relay_case rw RW;             relay_expect rw true true true
+relay_case dir D;             relay_expect dir true true true
+relay_case ra_dir RA D;       relay_expect ra_dir false true true
+relay_case rw_dir RW D;       relay_expect rw_dir true false true
+relay_case both RA RW;        relay_expect both true true false
+relay_case all RA RW D;       relay_expect all false false false
+relay_case dir_fetch D K;     relay_expect dir_fetch false false false
+
+# move.pv (a rekey that carries the mailbox's location) and four controls:
+#   location not from A's configuration  a relay that answers for it reads the ids
+#   keys_hash not checked       the client seals to any key: secrecy fails
+#   copy with another location  the two sides end at different locations
+#   no tie rule                 crossing offers do too
+cp move.pv "$tmp/move.pv"
+sed 's/^    in(cfg, loc1: bitstring);$/    in(c, loc1: bitstring);/' move.pv > "$tmp/move_cfg_public.pv"
+sed 's/if H((l_keys, keys)) = kh(\*CHECK\*) then/if true then/' move.pv > "$tmp/move_no_check.pv"
+sed 's/let loc2 = loc(\*COPY\*) in/let loc2 = loc0 in/' move.pv > "$tmp/move_copy.pv"
+sed 's/if woff = false(\*TIE\*) then/if true then/' move.pv > "$tmp/move_no_tie.pv"
+for f in "$tmp/move_cfg_public.pv" "$tmp/move_no_check.pv" "$tmp/move_copy.pv" "$tmp/move_no_tie.pv"; do
+  cmp -s move.pv "$f" && { echo "control $(basename "$f"): edit did not apply"; fail=1; }
+done
+for f in "$tmp/move.pv" "$tmp/move_cfg_public.pv" "$tmp/move_no_check.pv" "$tmp/move_copy.pv" "$tmp/move_no_tie.pv"; do
+  "$PV" "$f" > "$f.out" 2>&1 || { echo "proverif failed on $f"; tail -5 "$f.out"; fail=1; }
+done
+V="$tmp/move.pv"
+AGREE="event(AAt(r_7,n,l)) && event(WAt(r_7,m,k_1)) ==> l = k_1"
+expect "$V" "attacker_p1(id_new[])" true
+expect "$V" "not attacker(id_old[])" true
+expect "$V" "attacker_p1(id_old[])" false
+expect "$V" "$AGREE" true
+expect "$V" "event(WAt(r_7,n,(dir1,d_9))) ==> event(AOffers(r_7,(dir1,d_9)))" true
+expect "$V" "not event(AMoved(r_7))" false
+expect "$V" "not event(WMoved(r_7))" false
+expect "$V" "not event(WOfferWon(r_7))" false
+[ "$(grep -c '^RESULT' "$V.out")" = 8 ] || { echo "FAIL move.pv: query count changed"; fail=1; }
+expect "$tmp/move_cfg_public.pv" "attacker_p1(id_new[])" false
+expect "$tmp/move_no_check.pv" "attacker_p1(id_new[])" false
+expect "$tmp/move_copy.pv" "$AGREE" false
+expect "$tmp/move_no_tie.pv" "$AGREE" false
+
 rm -f connect.pv.out
 [ $fail -eq 0 ] && echo "model: all expectations met" || echo "model: FAILED"
 exit $fail

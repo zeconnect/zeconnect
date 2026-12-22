@@ -1,0 +1,61 @@
+(* zeconnect §3, §3.1, §8: what the operators of the relays and of the
+   directory can link by pooling their records. relayA carries A's requests
+   and relayW carries W's; run.sh derives the case of one relay for both.
+
+   A record is what one operator keeps of one request:
+     relay      (client address, time, encapsulated request)
+     directory  (time, encapsulated request, mailbox id)
+     direct     (client address, time), the directory's record of a key
+                configuration fetched without a relay
+   The attacker holds the records of the operators in the LEAK lines and joins
+   two records on an equal encapsulated request, on an equal time or on an
+   equal id. `time` is one name for the PUT and the GET of a frame and for a
+   client's key fetch and first request: the attacker is given perfect timing
+   correlation, the worst case of §8.
+
+   Queries: ip_id(a, i), address a used mailbox id i; ip_ip(a, b), the two
+   addresses belong to one session.
+
+   Not modelled: an observer of the network links, message contents
+   (ohttp.pv, connect.pv), the Origin header of a browser. *)
+
+free c: channel.
+
+type addr.
+free addrA, addrW: addr [private].
+
+fun rrec(addr, bitstring, bitstring): bitstring [private].
+fun drec(bitstring, bitstring, bitstring): bitstring [private].
+fun krec(addr, bitstring): bitstring [private].
+fun ip_id(addr, bitstring): bitstring [private].
+fun ip_ip(addr, addr): bitstring [private].
+
+(* relay and directory: the same encapsulated request *)
+reduc forall a: addr, t: bitstring, e: bitstring, i: bitstring;
+  join_req(rrec(a, t, e), drec(t, e, i)) = ip_id(a, i).
+(* directory alone: a direct key fetch next to a first request *)
+reduc forall a: addr, t: bitstring, e: bitstring, i: bitstring;
+  join_fetch(krec(a, t), drec(t, e, i)) = ip_id(a, i).
+(* relays: a PUT and a GET at one time *)
+reduc forall a: addr, b: addr, t: bitstring, e: bitstring, f: bitstring;
+  join_time(rrec(a, t, e), rrec(b, t, f)) = ip_ip(a, b).
+(* two addresses on one id *)
+reduc forall a: addr, b: addr, i: bitstring;
+  join_id(ip_id(a, i), ip_id(b, i)) = ip_ip(a, b).
+
+free idF: bitstring [private].
+
+query attacker(ip_id(addrA, idF)).
+query attacker(ip_id(addrW, idF)).
+query attacker(ip_ip(addrA, addrW)).
+
+process
+  new t: bitstring;
+  new eA: bitstring;
+  new eW: bitstring;
+  ( 0
+(*LEAK_RA*)
+(*LEAK_RW*)
+(*LEAK_D*)
+(*LEAK_K*)
+  )

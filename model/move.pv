@@ -1,0 +1,142 @@
+(* zeconnect: a rekey that carries the mailbox's location, for a new gateway
+   key (rotation) and for another directory (move).
+
+   A location is (directory, keys_hash). An epoch has one location: the
+   offer's for epoch 0, and for epoch e+1 the one in the RekeyOffer that
+   made it. Only A names a new location; W's RekeyOffer keeps the current one.
+   The session starts here at an established root (connect.pv proves it
+   secret and agreed) and makes one rekey. The attacker schedules who offers.
+
+   A learns the new location on the private channel cfg: its own configuration,
+   as for the pairing offer. The key configuration itself comes over c and is
+   used only when it hashes to the location's keys_hash.
+
+   phase 1 leaks the first gateway key: what was sent under the second stays
+   secret, what was sent under the first does not (RFC 9458 §6.6).
+
+   Not modelled: the frames' contents (connect.pv), that the old directory
+   serves the old epoch until it is drained, a second rekey, and a directory
+   that gives one session a configuration of its own. *)
+
+set preciseActions = true.
+
+free c: channel.
+free cfg: channel [private].
+
+type skey.
+fun pk(skey): bitstring.
+fun kemct(bitstring, bitstring): bitstring.
+fun kemss(bitstring, bitstring): bitstring.
+fun decaps(skey, bitstring): bitstring
+  reduc forall sk: skey, r: bitstring; decaps(sk, kemct(pk(sk), r)) = kemss(pk(sk), r).
+fun H(bitstring): bitstring.
+fun kdf1(bitstring, bitstring): bitstring.
+fun kdf2(bitstring, bitstring): bitstring.
+fun aenc(bitstring, bitstring, bitstring): bitstring.
+fun adec(bitstring, bitstring, bitstring): bitstring
+  reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+
+const l_keys, l_req, hdr: bitstring.
+const t_offer, t_accept: bitstring.
+const aw0, aw1, aw2, wa0, wa1: bitstring.
+const dir0, dir1: bitstring.
+
+(* mailbox ids used at the old and at the new location *)
+free id_old, id_new: bitstring [private].
+
+event AOffers(bitstring, bitstring).            (* root, location *)
+event AAt(bitstring, bitstring, bitstring).     (* root, new root, location *)
+event WAt(bitstring, bitstring, bitstring).
+event AMoved(bitstring).
+event WMoved(bitstring).
+event WOfferWon(bitstring).
+
+query attacker(id_new) phase 1.
+query attacker(id_old) phase 0.
+query attacker(id_old) phase 1.
+query r: bitstring, n: bitstring, m: bitstring, l: bitstring, k: bitstring;
+  event(AAt(r, n, l)) && event(WAt(r, m, k)) ==> l = k.
+query r: bitstring, n: bitstring, d: bitstring;
+  event(WAt(r, n, (dir1, d))) ==> event(AOffers(r, (dir1, d))).
+query r: bitstring; event(AMoved(r)).
+query r: bitstring; event(WMoved(r)).
+query r: bitstring; event(WOfferWon(r)).
+
+(* one request at a location: the key configuration is fetched and checked *)
+let send(loc: bitstring) =
+  let (d: bitstring, kh: bitstring) = loc in
+  in(c, keys: bitstring);
+  if H((l_keys, keys)) = kh(*CHECK*) then
+  new r: bitstring;
+  if d = dir1 then
+    out(c, (d, kemct(keys, r), aenc(kdf1(kemss(keys, r), l_req), hdr, id_new)))
+  else
+    out(c, (d, kemct(keys, r), aenc(kdf1(kemss(keys, r), l_req), hdr, id_old))).
+
+let App(root: bitstring, loc0: bitstring) =
+  in(c, (aoff: bool, amove: bool));
+  if aoff then (
+    in(cfg, loc1: bitstring);
+    new skR: skey;
+    let loc = if amove then loc1 else loc0 in
+    let loc2 = loc(*COPY*) in
+    event AOffers(root, loc);
+    out(c, aenc(kdf1(root, aw0), t_offer, (pk(skR), loc)));
+    (* the re-sent copy, §5.3 *)
+    event AOffers(root, loc2);
+    out(c, aenc(kdf1(root, aw1), t_offer, (pk(skR), loc2)));
+    ( ( in(c, x: bitstring);
+        let ct = adec(kdf1(root, wa0), t_accept, x) in
+        let root2 = kdf2(root, decaps(skR, ct)) in
+        event AAt(root, root2, loc);
+        if loc = loc1 then event AMoved(root); send(loc) else send(loc) )
+    | ( in(c, x: bitstring);
+        let pkO = adec(kdf1(root, wa1), t_offer, x) in
+        new rA: bitstring;
+        event AAt(root, kdf2(root, kemss(pkO, rA)), loc0);
+        out(c, aenc(kdf1(root, aw2), t_accept, kemct(pkO, rA)));
+        send(loc0) ) )
+  ) else (
+    in(c, x: bitstring);
+    let pkO = adec(kdf1(root, wa1), t_offer, x) in
+    new rA: bitstring;
+    event AAt(root, kdf2(root, kemss(pkO, rA)), loc0);
+    out(c, aenc(kdf1(root, aw2), t_accept, kemct(pkO, rA)));
+    send(loc0)
+  ).
+
+let Wallet(root: bitstring, loc0: bitstring) =
+  in(c, (woff: bool, second: bool));
+  ( ( if woff then
+      new skO: skey;
+      out(c, aenc(kdf1(root, wa1), t_offer, pk(skO)));
+      in(c, x: bitstring);
+      let ct = adec(kdf1(root, aw2), t_accept, x) in
+      event WAt(root, kdf2(root, decaps(skO, ct)), loc0);
+      event WOfferWon(root);
+      send(loc0) )
+  | ( in(c, x: bitstring);
+      let k = if second then kdf1(root, aw1) else kdf1(root, aw0) in
+      let (pkR: bitstring, loc: bitstring) = adec(k, t_offer, x) in
+      if woff = false(*TIE*) then
+      new rW: bitstring;
+      event WAt(root, kdf2(root, kemss(pkR, rW)), loc);
+      out(c, aenc(kdf1(root, wa0), t_accept, kemct(pkR, rW)));
+      if loc <> loc0 then event WMoved(root); send(loc) else send(loc) ) ).
+
+let gateway(skG: skey) =
+  in(c, (d: bitstring, enc: bitstring, ct: bitstring));
+  let id = adec(kdf1(decaps(skG, enc), l_req), hdr, ct) in
+  0.
+
+process
+  new skG0: skey;
+  new skG1: skey;
+  out(c, (pk(skG0), pk(skG1)));
+  let loc0 = (dir0, H((l_keys, pk(skG0)))) in
+  let loc1 = (dir1, H((l_keys, pk(skG1)))) in
+  ( (!out(cfg, loc1))
+  | (!new root: bitstring; (App(root, loc0) | Wallet(root, loc0)))
+  | (!gateway(skG0))
+  | (!gateway(skG1))
+  | (phase 1; out(c, skG0)) )
