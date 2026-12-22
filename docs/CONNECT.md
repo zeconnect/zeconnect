@@ -1388,6 +1388,12 @@ The limits of what §1–§7 protect:
   installed under the wallet's id, where the wallet is not installed,
   receives the offer (§2.1). A that wants more checks the receiving
   package's signing certificate before starting the intent.
+- A pairing in progress has no saved form (§4): `skA`, `skE` and the
+  offer secret stay in memory until they are deleted, and a restored
+  copy could accept a second message 1 for one offer, which §2 forbids.
+  An app or web page stopped before the pairing ends starts again with a
+  new offer, and the wallet drops the old one when it expires, at most
+  300 s after it was made. A paired session is saved and survives.
 - An app that sends W the intent of §2.1 learns W's WalletHello once W
   starts the handshake, before the person confirms.
 - A pairing of §2.2 compares no code. A confirms only a session W approved
@@ -1566,7 +1572,8 @@ zeconnect adds, together: post-quantum (hybrid) confidentiality from the
 first message; a session between an app that holds no Zcash key and a
 wallet; results and status returned over that session; one shielded
 transaction paying several recipients (§6.2); and a directory that sees
-neither client addresses (§3.1) nor message types or sizes (§3, §5.2).
+no client address (§3.1) and frames of one size, of which it can tell only
+handshake message 1 from the rest (§8).
 
 
 # Reference Implementation
@@ -1597,6 +1604,20 @@ licensed under either the MIT or the Apache-2.0 license:
   operators of §3.1 link by pooling records (§8). `model/run.sh` runs them and
   weakened variants (a rule dropped, a secret leaked), each with the
   result it must give.
+
+Status of the implementation, which a reader should weigh:
+
+- It has had no external audit. The evidence is the ProVerif models, the
+  second implementation and the published vectors above.
+- One developer maintains it. The two implementations and the models share
+  that author, so they guard against mistakes in code more than against a
+  misreading of this document.
+- The author runs both the relay and the directory of the deployed route.
+  The trust assumption that different parties operate them does not hold
+  there: that operator could link an app's address to its wallet's. A
+  wallet can name its own relay (§3.1).
+- One wallet integration exists, in the author's branch of Vizor; no
+  wallet has released it.
 
 Rust dependencies are pinned exactly in `core/Cargo.toml`: `libcrux-kem`
 0.0.11, `libcrux-chacha20poly1305` 0.0.11, `libcrux-hkdf` 0.0.10,
