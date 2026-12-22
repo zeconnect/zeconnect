@@ -506,6 +506,25 @@ fn plain(status: u16) -> HttpAnswer {
 const KEY_PROBLEM: &str =
     r#"{"type":"https://iana.org/assignments/http-problem-types#ohttp-key","title":"key configuration unknown"}"#;
 
+/// The query a relay asks a gateway's accepted purposes with (§3.1).
+const PURPOSES_QUERY: &str = "?allowed_purposes";
+
+/// The purpose a relay lists to forward zeconnect requests (§3.1).
+pub const PURPOSE: &str = "zeconnect 6b30e43e-cb0b-43c4-a904-02f6da7ea6f5";
+
+/// The purposes this gateway accepts from any relay: u16 number of entries,
+/// then each entry as u8 length and bytes (§3.1).
+fn allowed_purposes() -> Vec<u8> {
+    let mut b = vec![0, 1, PURPOSE.len() as u8];
+    b.extend_from_slice(PURPOSE.as_bytes());
+    b
+}
+
+/// Whether `path` is the gateway's path with the purposes query.
+fn asks_purposes(path: &str) -> bool {
+    path.strip_prefix(ohttp::GATEWAY_PATH) == Some(PURPOSES_QUERY)
+}
+
 /// Longest request body read: one encapsulated request and one byte more.
 pub const MAX_BODY: usize = ohttp::ENC_REQUEST_LEN + 1;
 
@@ -522,6 +541,9 @@ pub fn handle_http(
     now: Instant,
     entropy: &mut impl Entropy,
 ) -> HttpAnswer {
+    if method == "GET" && asks_purposes(path) {
+        return HttpAnswer { status: 200, content_type: "application/x-ohttp-allowed-purposes", body: allowed_purposes() };
+    }
     if path != ohttp::GATEWAY_PATH {
         return plain(404);
     }
@@ -593,7 +615,9 @@ pub fn serve(
 
 /// As `serve`; with `relay_key`, a POST is answered 403 unless it carries
 /// that key in `RELAY_KEY_FIELD`, so only the relay reaches the store. A GET
-/// of the key configuration is answered to anybody (docs/CONNECT.md §3.1).
+/// of the key configuration is answered to anybody, and one of the allowed
+/// purposes 404, since the gateway is not open to every relay
+/// (docs/CONNECT.md §3.1).
 pub fn serve_admitting(
     listener: std::net::TcpListener,
     limits: http::Limits,
@@ -604,6 +628,7 @@ pub fn serve_admitting(
     http::run(listener, limits, MAX_BODY, move |r: http::Req| {
         let a = match relay_key {
             Some(k) if r.method == "POST" && !relay_key_matches(&k, r.relay_key.as_deref()) => plain(403),
+            Some(_) if asks_purposes(&r.path) => plain(404),
             _ => handle_http(&store, &gateway, &r.method, &r.path, r.content_type.as_deref(), &r.body, Instant::now(), &mut OsEntropy),
         };
         async move { a }

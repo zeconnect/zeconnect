@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'connector.dart';
+import 'mailbox.dart' show checkOwnRelay;
 import 'ffi/zeconnect_ffi.dart' show Network, WalletHello, HandoffReturn;
 import 'native.dart';
 import 'records.dart';
@@ -161,6 +162,9 @@ class ZeconnectSession extends ChangeNotifier {
   /// of each connection to the mailbox, so its requests take the wallet's own
   /// network route (Tor, when the wallet uses it); the connection closes
   /// what it returns. Without it each connection uses a direct `http.Client`.
+  /// [ohttpRelay] is the URL of the wallet's own Oblivious HTTP relay, one that
+  /// forwards to any directory that opts in; every mailbox operation goes to it
+  /// and none to the relay an app's offer names (CONNECT §3.1).
   ZeconnectSession({
     required this.hello,
     required SecretStrings secrets,
@@ -168,7 +172,9 @@ class ZeconnectSession extends ChangeNotifier {
     this.keys = const SessionKeys(),
     bool Function()? libraryLoaded,
     http.Client Function()? httpClient,
-  })  : _secrets = secrets,
+    String? ohttpRelay,
+  })  : _ohttpRelay = ohttpRelay == null ? null : checkOwnRelay(ohttpRelay),
+        _secrets = secrets,
         _libraryLoaded = libraryLoaded ?? (() => zeconnectLoaded),
         _httpClient = httpClient,
         records = RecordStore(secrets, keys.records);
@@ -179,6 +185,7 @@ class ZeconnectSession extends ChangeNotifier {
   final SecretStrings _secrets;
   final bool Function() _libraryLoaded;
   final http.Client Function()? _httpClient;
+  final String? _ohttpRelay;
   final RecordStore records;
 
   WalletConnector? _connector;
@@ -302,6 +309,7 @@ class ZeconnectSession extends ChangeNotifier {
     final c = WalletConnector(
       wallet: h,
       httpClient: _httpClient?.call(),
+      ohttpRelay: _ohttpRelay,
       store: _SecretBlobStore(_secrets, keys.connector),
       requestStatus: h.queries ? _requestStatus : null,
       txStatus: h.queries ? _txStatus : null,

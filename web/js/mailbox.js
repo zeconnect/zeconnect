@@ -67,10 +67,29 @@ function equal(a, b) {
   return d === 0;
 }
 
-/** Mailbox operations for one route `{relay, ohttpRelay, keysHash}`. */
+// The client's own relay without a trailing "/": an https URL (http for a
+// loopback host) with no userinfo, query or fragment.
+function checkOwnRelay(relay) {
+  let u = null;
+  try {
+    u = new URL(relay);
+  } catch {}
+  const local = u?.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
+  if (!u || !(u.protocol === "https:" || local) || /[@?#\\\s]/.test(relay)) {
+    throw new TypeError("ohttpRelay must be an https URL of a relay");
+  }
+  return relay.replace(/\/$/, "");
+}
+
+/**
+ * Mailbox operations for one route `{relay, ohttpRelay, keysHash}`. With
+ * `options.ohttpRelay`, the client's own relay, operations go to
+ * `{options.ohttpRelay}/{relay}` and never to the route's `ohttpRelay` (§3.1).
+ */
 export class Mailbox {
-  constructor(route) {
+  constructor(route, { ohttpRelay } = {}) {
     this.route = route;
+    this.target = ohttpRelay === undefined ? route.ohttpRelay : `${checkOwnRelay(ohttpRelay)}/${route.relay}`;
     this.keys = null;
   }
 
@@ -97,7 +116,7 @@ export class Mailbox {
     let body;
     try {
       body = await fetchCapped(
-        this.route.ohttpRelay,
+        this.target,
         { method: "POST", headers: { "Content-Type": "message/ohttp-req" }, body: req.body },
         ENC_RESPONSE_LEN,
       );

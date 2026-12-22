@@ -242,6 +242,7 @@ class WalletConnector extends ChangeNotifier {
     required this.wallet,
     required this.store,
     http.Client? httpClient,
+    String? ohttpRelay,
     int Function()? clock,
     this.pollEvery = const Duration(seconds: 2),
     this.handshakeTimeout = const Duration(seconds: 300),
@@ -253,8 +254,10 @@ class WalletConnector extends ChangeNotifier {
     this.history,
     @visibleForTesting Mailbox Function(MailboxRoute route, http.Client client)? mailboxFactory,
   })  : _http = httpClient ?? http.Client(),
-        _newMailbox = mailboxFactory ?? ((route, client) => Mailbox(route, client: client)),
+        _newMailbox = mailboxFactory ??
+            ((route, client) => Mailbox(route, client: client, ohttpRelay: ohttpRelay)),
         _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch ~/ 1000) {
+    if (ohttpRelay != null) checkOwnRelay(ohttpRelay);
     if (wallet.queries && (requestStatus == null || txStatus == null)) {
       throw ArgumentError('a wallet that declares queries answers them: pass requestStatus and txStatus');
     }

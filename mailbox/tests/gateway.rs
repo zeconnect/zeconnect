@@ -101,3 +101,59 @@ fn other_paths_and_methods() {
         assert_eq!(handle_http(&s, &g, m, GATEWAY_PATH, REQ, &[], now, &mut OsEntropy).status, 405, "{m}");
     }
 }
+
+/// Reads a purposes list as payjoin-mailroom's relay does (rust-payjoin
+/// 7515d488, ohttp_relay/gateway_prober.rs `parse_alpn_encoded`): a u16
+/// count of entries, each a u8 length and its bytes, and nothing after.
+fn read_purposes(mut b: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let (n, rest) = b.split_first_chunk::<2>()?;
+    b = rest;
+    let mut out = Vec::new();
+    for _ in 0..u16::from_be_bytes(*n) {
+        let (len, rest) = b.split_first()?;
+        let (entry, rest) = rest.split_at_checked(usize::from(*len))?;
+        out.push(entry.to_vec());
+        b = rest;
+    }
+    b.is_empty().then_some(out)
+}
+
+#[test]
+fn the_purposes_answer_reads_as_deployed_relays_read_it() {
+    // the answer https://pj.bobspacebkk.com gives, as the reader's control
+    let bip77 = b"\x00\x01\x2aBIP77 454403bb-9f7b-4385-b31f-acd2dae20b7e";
+    assert_eq!(read_purposes(bip77).unwrap(), [b"BIP77 454403bb-9f7b-4385-b31f-acd2dae20b7e".to_vec()]);
+    // a list that opens with its length in bytes is refused by them
+    let mut by_bytes = bip77.to_vec();
+    by_bytes[1] = 43;
+    assert_eq!(read_purposes(&by_bytes), None);
+
+    let (s, g) = setup();
+    let url = format!("{GATEWAY_PATH}?allowed_purposes");
+    let a = handle_http(&s, &g, "GET", &url, None, &[], Instant::now(), &mut OsEntropy);
+    assert_eq!((a.status, a.content_type, a.body.len()), (200, "application/x-ohttp-allowed-purposes", 49));
+    assert_eq!(read_purposes(&a.body).unwrap(), [zeconnect_mailbox::PURPOSE.as_bytes().to_vec()]);
+    // only GET, and only that query
+    for (m, q) in [("POST", "?allowed_purposes"), ("GET", "?allowed_purposes="), ("GET", "?allowed_purposesx"), ("GET", "/?allowed_purposes")] {
+        let path = format!("{GATEWAY_PATH}{q}");
+        assert_eq!(handle_http(&s, &g, m, &path, REQ, &[], Instant::now(), &mut OsEntropy).status, 404, "{m} {q}");
+    }
+}
+
+#[test]
+fn a_gateway_that_admits_one_relay_does_not_open_itself_to_all() {
+    for (relay_key, purposes, post) in [(None, 200, 400), (Some([7u8; 32]), 404, 403)] {
+        let (s, g) = setup();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}{GATEWAY_PATH}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            zeconnect_mailbox::serve_admitting(l, zeconnect_mailbox::http::LIMITS, s.into(), g.into(), relay_key)
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let get = |u: &str| agent.get(u).call().unwrap().status().as_u16();
+        assert_eq!(get(&format!("{url}?allowed_purposes")), purposes);
+        assert_eq!(get(&url), 200, "the key configuration is answered to anybody");
+        let r = agent.post(&url).header("Content-Type", "message/ohttp-req").send(&b"x"[..]).unwrap();
+        assert_eq!(r.status().as_u16(), post);
+    }
+}

@@ -123,6 +123,28 @@ void main() {
     return (ev! as EventPaymentResult).result;
   }
 
+  test('a wallet with its own relay pairs through it, and the app through the offer\'s', () async {
+    final posts = <String>[];
+    final z = ZeconnectSession(
+      hello: hello,
+      secrets: Secrets(),
+      ledger: Ledger(),
+      httpClient: () => _OpenRelayClient(posts),
+      ohttpRelay: '$_ownRelay/',
+    );
+    final app = await paired(z);
+    expect(posts, isNotEmpty);
+    expect(posts.toSet(), {'$_ownRelay/${server.route.relay}'});
+    z.dispose();
+    app.close();
+  });
+
+  test('a session refuses a relay that is no https URL', () {
+    for (final bad in ['', 'ohttp.example', 'https://o.example/?a']) {
+      expect(() => ZeconnectSession(hello: hello, secrets: Secrets(), ohttpRelay: bad), throwsArgumentError, reason: bad);
+    }
+  });
+
   test('the mailbox traffic takes the route of the client the wallet makes, one client per connection', () async {
     final made = <_RouteClient>[];
     ZeconnectSession routed(Secrets s, {bool refuse = false}) => ZeconnectSession(
@@ -878,4 +900,28 @@ class _RouteClient extends http.BaseClient {
     closed = true;
     _inner.close();
   }
+}
+
+const _ownRelay = 'https://ohttp.wallet.example';
+
+/// A relay open to any gateway, at [_ownRelay]: POST /{origin} goes to that
+/// origin's gateway. Every POST's URL is kept in [posts].
+class _OpenRelayClient extends http.BaseClient {
+  _OpenRelayClient(this.posts);
+  final List<String> posts;
+  final _real = http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest r) {
+    if (r.method != 'POST') return _real.send(r);
+    posts.add('${r.url}');
+    final own = '${r.url}'.startsWith('$_ownRelay/');
+    final url = own ? Uri.parse('${'${r.url}'.substring(_ownRelay.length + 1)}/.well-known/ohttp-gateway') : r.url;
+    return _real.send(http.Request('POST', url)
+      ..headers.addAll(r.headers)
+      ..bodyBytes = (r as http.Request).bodyBytes);
+  }
+
+  @override
+  void close() => _real.close();
 }

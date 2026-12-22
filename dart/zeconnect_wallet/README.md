@@ -616,7 +616,13 @@ has one: pass `ZeconnectSession(httpClient: ...)` a function that makes an
 `http.Client` on that route (or `WalletConnector(httpClient: ...)` one
 client), which each connection closes when it ends. The key fetch goes
 to the directory from the wallet's address, and the relay sees every
-request's address and time. In development, an app pointing at
+request's address and time. The relay in the offer is the app's, so by
+default one relay sees both the app and the wallet; pass
+`ZeconnectSession(ohttpRelay: 'https://...')` a relay you chose to keep them
+apart. It must forward to any directory that opts in, at
+`{ohttpRelay}/{directory}`, and be run by neither the directory's operator nor
+the app's relay operator. The offer's relay is then never used, also when
+yours fails. In development, an app pointing at
 `http://127.0.0.1:…` works only for a wallet on the same machine or
 simulator; a wallet on a phone or another emulator needs addresses it can
 reach (a LAN address, or `adb reverse tcp:<port> tcp:<port>` for both the

@@ -26,7 +26,8 @@ export interface Route {
 
 /** Mailbox operations for one route. */
 export class Mailbox {
-  constructor(route: Route);
+  /** `options.ohttpRelay`: this client's own relay, used in place of the route's. */
+  constructor(route: Route, options?: { ohttpRelay?: string });
   readonly route: Route;
   /** Stores a 4096-byte frame at a 16-byte id. */
   put(id: Uint8Array, frame: Uint8Array): Promise<void>;

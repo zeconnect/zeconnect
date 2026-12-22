@@ -118,4 +118,62 @@ void main() {
     expect(() => m.put(Uint8List(16), Uint8List(frameLen - 1)), throwsArgumentError);
     m.close();
   });
+
+  group('the wallet\'s own relay', () {
+    // A relay open to any gateway: POST /{origin} goes to that origin's
+    // gateway path. Everything else a client sends reaches the real servers.
+    const own = 'https://ohttp.wallet.example';
+    late List<String> posts;
+    http.Client forwarding({bool down = false}) {
+      final real = http.Client();
+      return MockClient((r) async {
+        if (r.method == 'POST') posts.add('${r.url}');
+        if (!'${r.url}'.startsWith('$own/')) {
+          return http.Response.fromStream(await real.send(http.Request(r.method, r.url)
+            ..headers.addAll(r.headers)
+            ..bodyBytes = r.bodyBytes));
+        }
+        if (down) return http.Response('', 502);
+        final gateway = '${r.url}'.substring(own.length + 1);
+        return real.post(Uri.parse('$gateway$gatewayPath'),
+            headers: {'content-type': r.headers['content-type']!}, body: r.bodyBytes);
+      });
+    }
+
+    setUp(() => posts = []);
+
+    test('carries every operation and the offer\'s relay none', () async {
+      for (final (n, base) in [own, '$own/'].indexed) {
+        final m = Mailbox(server.route, client: forwarding(), ohttpRelay: base);
+        final id = Uint8List(16)..[0] = 0x70 + n;
+        final frame = Uint8List(frameLen)..fillRange(0, frameLen, 3);
+        await m.put(id, frame);
+        expect(await m.get(id), frame);
+        await m.delete(id);
+        m.close();
+      }
+      expect(posts, List.filled(6, '$own/${server.route.relay}'));
+    });
+
+    test('that fails is not replaced by the offer\'s relay', () async {
+      final m = Mailbox(server.route, client: forwarding(down: true), ohttpRelay: own);
+      await expectLater(m.get(Uint8List(16)..[0] = 0x72), lost('GET'));
+      expect(posts, ['$own/${server.route.relay}']);
+      m.close();
+    });
+
+    test('is absent: the offer\'s relay is used', () async {
+      final m = Mailbox(server.route, client: forwarding());
+      expect(await m.get(Uint8List(16)..[0] = 0x73), isNull);
+      expect(posts, [server.route.ohttpRelay]);
+      m.close();
+    });
+
+    test('is a URL a request can be appended to', () {
+      for (final bad in ['', 'ohttp.example', 'ftp://o.example', 'https://', 'https://u@o.example', 'https://o.example/?a', 'https://o.example/#f', 'https://o.example /']) {
+        expect(() => checkOwnRelay(bad), throwsArgumentError, reason: bad);
+      }
+      expect(checkOwnRelay('https://o.example:8443/base/'), 'https://o.example:8443/base');
+    });
+  });
 }

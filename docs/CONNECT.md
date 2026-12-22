@@ -231,7 +231,8 @@ host, an optional port of one to five digits in 1..=65535,
 no userinfo, and no backslash, whitespace or control character. `relay`
 is moreover an origin: no path, query or fragment, not even a lone `/`, so
 `{relay}/m/…` (§3) and `{relay}/.well-known/ohttp-gateway` (§3.1) join one
-way. `ohttp_relay` is the full URL a request is POSTed to. A version
+way. `ohttp_relay` is the full URL a request is POSTed to by a client
+that has no relay of its own (§3.1). A version
 other than 0x03 MUST be refused.
 
 The offer is shown as a QR code (cross device) or passed in a Universal Link
@@ -555,14 +556,42 @@ request (`message/ohttp-req`) and answers 200 with `message/ohttp-res`.
 **Keys.** A client fetches the key configuration once and keeps it for the
 pairing. It uses it only when `H("zeconnect/v1/ohttp-keys" || body)`
 equals the offer's `keys_hash`, which binds every client of one offer to
-one configuration (RFC 9540 §7.1). A body with any encoding error is
+one configuration (RFC 9540 §7.1). A's own copy of `keys_hash` comes from
+its configuration, never from a relay's answer: a relay that chose it could
+name its own key and read every mailbox id. A body with any encoding error is
 refused whole (RFC 9458 §3.2); otherwise the client uses the first
-configuration with KEM 0x647a that offers (0x0001, 0x0003). The fetch is a
-request from the client's address to the gateway: it carries no mailbox id
-and is the same for every client, and a client SHOULD send it over the
-same anonymising route as its other traffic (§8).
+configuration with KEM 0x647a that offers (0x0001, 0x0003). A client
+SHOULD fetch it by a route that does not show the directory its address: a
+tunnel its relay offers, or an anonymity network (§8). The hash decides
+whether the body is used, so that route is not trusted with it. A fetch
+made directly shows the directory the client's address next to its first
+request, which by timing links that address to mailbox ids without any
+relay's records (§8).
 
-**Requests.** A client POSTs each operation to `ohttp_relay` as
+**Relay choice.** Each client chooses its relay. A client configured with a
+relay of its own POSTs to `{base}/{relay}`, where `base` is that relay's URL
+without a trailing `/` and `{relay}` the offer's directory origin as written,
+for example `https://ohttp.example/https://mailbox.example`. A client with
+none POSTs to `ohttp_relay`.
+
+- A client with its own relay MUST NOT fall back to `ohttp_relay` when its
+  own fails; it retries, or tries another relay of its own. Otherwise a
+  directory that refuses W's relay moves both sides onto one relay.
+- W's relay SHOULD be run by neither the directory's operator nor the
+  operator of the relay A uses. W cannot check who runs a relay; a wallet
+  ships or lets the person set relays whose operators it knows.
+- A directory open to every relay answers GET
+  `{relay}/.well-known/ohttp-gateway?allowed_purposes` with 200, content type
+  `application/x-ohttp-allowed-purposes` and the list of purposes it accepts:
+  u16 number of entries, then each entry as u8 length and bytes. The list
+  holds the 46-byte purpose
+  `zeconnect 6b30e43e-cb0b-43c4-a904-02f6da7ea6f5`, so with no other entry the
+  body is 49 bytes. This is the opt-in of BIP 77 [^bip-0077] as its relays
+  read it: the first field counts entries, not bytes. The directory then
+  MUST accept requests from any relay. A directory that admits only relays
+  it knows answers 404, and only those relays reach it.
+
+**Requests.** A client POSTs each operation to its relay as
 `message/ohttp-req`; the relay forwards it to the gateway (RFC 9458 §5).
 The encapsulated request is the binary HTTP message (RFC 9292 [^rfc9292],
 known-length) for the operation of §3: method PUT, GET or DELETE, scheme
@@ -1307,9 +1336,20 @@ The limits of what §1–§7 protect:
   the directory once per pairing. The relay forwards none of the page's
   headers to the gateway.
   Requests from two addresses can still be linked by timing alone: one
-  side's PUT and the other's GET of the same frame follow each other, and
-  a relay that carries little other traffic offers few other requests to
-  hide them among. A client that can reach an anonymity network such as
+  side's PUT and the other's GET of the same frame follow each other. A
+  relay that carries both sides can do this by itself, and one that carries
+  little other traffic offers few other requests to hide them among; two
+  relays that carry one side each must pool their records. What each set of
+  operators links, given perfect timing (`model/relay.pv`):
+
+  | Records of | Links |
+  |---|---|
+  | one relay carrying one side, or the directory | nothing |
+  | one relay carrying one side, and the directory | that side's address and its mailbox ids |
+  | both relays, or one relay carrying both sides | the two addresses |
+  | the directory, when both sides fetch the keys directly | both addresses and their mailbox ids |
+
+  A client that can reach an anonymity network such as
   Tor SHOULD send all its Oblivious HTTP requests, the key configuration
   fetch included, over it; the relay then sees the network's exit, not
   the client.
@@ -1319,7 +1359,7 @@ The limits of what §1–§7 protect:
   session.
 - A client that fetches the key configuration directly shows its address
   to the directory once per pairing, shortly before its first oblivious
-  requests; the fetch names no id.
+  requests; the fetch names no id, and the timing links the address to one.
 - The offer channel (camera, OS intent, Universal Link) is trusted for
   pairing. The confirmation code exposes an offer seen by someone else
   first, and an offer replaced by someone who also pairs with A in W's
@@ -1533,7 +1573,8 @@ licensed under either the MIT or the Apache-2.0 license:
   offered by either side with the tie rule, the re-sent offer and the
   re-sent accept (§5.3), the first message each way of the new epoch, and
   a Revoke sealed on the previous epoch's chain (§5.4). `model/handoff.pv`
-  models §2.2 and `model/ohttp.pv` §3.1. `model/run.sh` runs them and
+  models §2.2, `model/ohttp.pv` §3.1 and `model/relay.pv` what the
+  operators of §3.1 link by pooling records (§8). `model/run.sh` runs them and
   weakened variants (a rule dropped, a secret leaked), each with the
   result it must give.
 

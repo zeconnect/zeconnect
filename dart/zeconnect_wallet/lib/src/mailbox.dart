@@ -4,6 +4,7 @@ library;
 
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:http/http.dart' as http;
 
 import 'ffi/zeconnect_ffi.dart';
@@ -30,14 +31,32 @@ class MailboxException implements Exception {
   String toString() => 'mailbox $what failed ($status)';
 }
 
+/// The wallet's own Oblivious HTTP relay, as [relay] without a trailing `/`:
+/// an https URL (http too outside release builds) with a host and no
+/// userinfo, query or fragment. Anything else is an [ArgumentError].
+String checkOwnRelay(String relay) {
+  final u = Uri.tryParse(relay);
+  final ok = u != null &&
+      (u.scheme == 'https' || (!kReleaseMode && u.scheme == 'http')) &&
+      u.host.isNotEmpty &&
+      !relay.contains(RegExp(r'[@?#\\\s]'));
+  if (!ok) throw ArgumentError.value(relay, 'ohttpRelay', 'must be an https URL of a relay');
+  return relay.endsWith('/') ? relay.substring(0, relay.length - 1) : relay;
+}
+
 /// Mailbox operations for one route. The gateway's key configuration is
 /// fetched once from `{relay}/.well-known/ohttp-gateway` and used only when
 /// its hash is the route's `keysHash`; each operation is then POSTed to the
-/// route's `ohttpRelay` as `message/ohttp-req`.
+/// client's own relay ([ohttpRelay]) at `{ohttpRelay}/{relay}`, or without
+/// one to the route's `ohttpRelay`, as `message/ohttp-req`. The route's relay
+/// is never used in place of an own relay that fails (§3.1).
 class Mailbox {
-  Mailbox(this.route, {http.Client? client}) : _client = client ?? http.Client();
+  Mailbox(this.route, {http.Client? client, String? ohttpRelay})
+      : _client = client ?? http.Client(),
+        _target = Uri.parse(ohttpRelay == null ? route.ohttpRelay : '${checkOwnRelay(ohttpRelay)}/${route.relay}');
 
   final MailboxRoute route;
+  final Uri _target;
   final http.Client _client;
   Uint8List? _keys;
 
@@ -79,7 +98,7 @@ class Mailbox {
     try {
       r = await sendCapped(
               _client,
-              http.Request('POST', Uri.parse(route.ohttpRelay))
+              http.Request('POST', _target)
                 ..headers['Content-Type'] = 'message/ohttp-req'
                 ..bodyBytes = req.body().bytes,
               encapsulatedAnswerLen)

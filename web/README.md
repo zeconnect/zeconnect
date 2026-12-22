@@ -52,7 +52,7 @@ throws an `Error` whose message names the core's error, for example
 | `session.requestSignIn(origin, nonce, issuedAt, expires, algs)` | `{id, outgoing}`; needs `signIn` granted |
 | `session.queryHistory(cursor)` | `{id, outgoing}`; `cursor` `0n` for the newest page; needs `appHistory` or `fullHistory` |
 | `session.rekeyDue(now)`, `session.startRekey(now)`, `session.revoke()` | rekey (§5.3) and revoke (§5.4) |
-| `new Mailbox({relay, ohttpRelay, keysHash})` | `put(id, frame)`, `get(id)` (null when empty), `delete(id)` |
+| `new Mailbox({relay, ohttpRelay, keysHash}, {ohttpRelay})`, the second your own relay (optional) | `put(id, frame)`, `get(id)` (null when empty), `delete(id)` |
 | `devRelay()` | true in a build that accepts `http://` relays; a deployed page refuses it |
 
 `kind` is `paymentResult` (`status`: `broadcast`, `declined`, `notBuilt`,
