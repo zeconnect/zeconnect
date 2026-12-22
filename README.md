@@ -18,8 +18,9 @@ never holds spending keys or a viewing key.
   loses nothing. A frame never deleted is dropped after the retention
   period (default 14 days). Clients reach it only through its Oblivious
   HTTP gateway (RFC 9458, X-Wing HPKE), by way of a relay that CONNECT §3
-  requires another party to run; every request and answer has one size.
-- Payload: ZIP 321 payment requests, shielded recipients only, one or more
+  requires another party to run; every mailbox operation and its answer has
+  one size.
+- Payload: ZIP 321 payment requests, Orchard recipients only, one or more
   payees in one transaction, each with an optional label; the wallet answers
   broadcast, declined, not built, or built and not sent (which may still
   land).
@@ -40,7 +41,7 @@ addresses, sign-in, history and view-only pairing:
 | `docs/SWAP.md` | swap payment extension (types 0x16, 0x17), draft |
 | `docs/ACCESS.md` | access modules (types 0x40..=0x47), draft |
 | `tools/zip-drafts.py` | writes `docs/CONNECT.md` and `docs/SWAP.md` into a zcash/zips checkout as draft ZIPs (`write ZIPS`), or checks the drafts there are current (`check ZIPS`) |
-| `model/` | ProVerif model of pairing, handshake with its confirmation code and hellos, request/result, a status query/answer, rekey from either side with the tie rule, and revocation; what relay and directory operators link by pooling records; a rekey that moves the mailbox (`model/run.sh`) |
+| `model/` | ProVerif model of pairing, handshake with its confirmation code and hellos, request/result, a status query/answer, rekey from either side with the tie rule, and revocation; what relay and directory operators link by pooling records; and, as a design study that is not in the protocol, a rekey that moves the mailbox (`model/run.sh`) |
 | `core/` | Rust implementation (crate `zeconnect`) |
 | `ffi/` | task-level uniffi binding (crate `zeconnect_ffi`) and `tools/build-native.sh` |
 | `mailbox/` | mailbox directory server (crate `zeconnect_mailbox`, binary `zeconnect-mailbox`) |

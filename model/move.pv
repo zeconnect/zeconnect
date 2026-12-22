@@ -1,5 +1,6 @@
 (* zeconnect: a rekey that carries the mailbox's location, for a new gateway
-   key (rotation) and for another directory (move).
+   key (rotation) and for another directory (move). A design study: the
+   RekeyOffer of CONNECT §5.3 carries no location.
 
    A location is (directory, keys_hash). An epoch has one location: the
    offer's for epoch 0, and for epoch e+1 the one in the RekeyOffer that

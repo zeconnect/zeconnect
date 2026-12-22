@@ -138,7 +138,8 @@ locked; an offer handed over meanwhile waits until it turns true. Open
 Connect an app from your own screens with
 `ZeconnectRequestSurfacer.openConnect(context)`. A wake from the app
 (§2.2), or the wallet coming to the front, reads the mailbox: the pairing
-in progress, or the paired app's requests.
+in progress, or the paired app's requests. `openForRequests()` also sends
+what waited while the wallet was offline, such as a disconnect.
 
 The screens draw only from the app's `Theme` (Material widgets, the
 `ColorScheme` and `TextTheme`) and bring no fonts, colours or assets.
@@ -255,9 +256,17 @@ dependencies:
       ref: zeconnect_wallet-v0.1.1
 ```
 
-This README describes `main`. Release v0.1.1 still carries the `canPay`
-access module (`AccessModule.canPay` and its `canPay` handler), which
-`main` removed; its saved sessions load on `main`.
+This README describes `main`, which differs from release v0.1.1:
+
+- v0.1.1 takes a payment to a Sapling address; `main` accepts only a Unified
+  Address with an Orchard receiver, as payee and as session address. A
+  request v0.1.1 saved with another payee is answered, not offered (§7).
+- v0.1.1 has the `canPay` access module (`AccessModule.canPay` and its
+  `canPay` handler); `main` does not.
+- v0.1.1 fetches the gateway's key configuration from the directory; `main`
+  fetches it through the relay, and has the `ohttpRelay` option.
+
+Sessions v0.1.1 saved load on `main`.
 
 That is the whole setup: no Rust, no NDK, no changes to the Xcode project
 or the Gradle files. Building the app fetches the zeconnect_ffi release
@@ -615,7 +624,9 @@ same URL. It never contacts the directory itself. Send these over the
 wallet's own anonymising route (Tor) if it has one: pass
 `ZeconnectSession(httpClient: ...)` a function that makes an `http.Client`
 on that route (or `WalletConnector(httpClient: ...)` one client), which each
-connection closes when it ends. The relay sees every request's address and
+connection closes when it ends. The client must not follow redirects: a
+3xx, or an answer that reports another final URL than the request's, is a
+lost answer. The relay sees every request's address and
 time. The relay in the offer is the app's, so by default one relay sees both
 the app and the wallet; pass `ZeconnectSession(ohttpRelay: 'https://...')` a
 relay you chose to keep them apart. It must forward to any directory that
@@ -700,6 +711,16 @@ the bytes whose hex a block explorer shows (CONNECT §6.3). librustzcash's
 `TxId::to_string()`. Each request is answered once; a second answer is
 `Refused`. Keep your record of every request you signed a transaction for:
 the app may ask about it later (section 8).
+
+### Requests saved by an earlier version
+
+`open()` checks every saved payment request against the current payee rules.
+One with a payee they refuse is never in `requests`; the next poll answers
+it. `ZeconnectSession` sends what your record says, or not built when there
+is no record, since it records a request before it signs. A `WalletConnector`
+of your own asks `refusedRequest(requestId)`; without that handler it uses
+`requestStatus`, and answers built-unsent (in doubt) for a request reported
+unknown. Return `NotBuilt` only when you know nothing was signed.
 
 ## 8. Answer status queries
 
@@ -797,7 +818,7 @@ import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
 /// What the wallet already has, for the modules it offers.
 abstract class MyAccessWallet {
-  /// A fresh shielded address of the account: used by no other session.
+  /// A fresh Unified Address of the account, with an Orchard receiver: used by no other session.
   Future<String> newShieldedAddress();
   Future<HistoryPage> history(HistoryScope scope);
   Future<Uint8List> seed();
@@ -843,10 +864,12 @@ Future<void> decide(WalletConnector c, MyAccessWallet wallet, {required bool Fun
   and you offer, on top of what the session holds; `0` declines.
   `fullHistory` needs the person's `since`.
 - `withdrawAccess(modules)`, from your settings, narrows the grant. The
-  session stays paired; `revoke()` ends it.
+  session stays paired; `revoke()` ends it. A module you stop offering
+  leaves the grant at the next answer.
 - `answerSignIn` with a seed signs with a key derived for that origin
   alone. Past the request's `expires` it is refused; answer it declined.
-- The session address is asked once and kept. `answerAddress` has no
+- The session address is asked once and kept, and asked again only when the
+  kept one is an address the core refuses. `answerAddress` has no
   unread answer: a handler that throws, or an address with a transparent
   receiver, leaves the query unanswered and the next one asks again.
 

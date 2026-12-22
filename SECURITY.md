@@ -43,11 +43,10 @@ site serves on every load. What follows holds in addition to CONNECT §8.
   storage (Chrome 159 writes its bytes to the origin's IndexedDB files),
   and any script in the origin can use it.
 - The browser sends an `Origin` header naming the site with every
-  cross-origin call: to the relay with each mailbox operation, and to the
-  directory with the fetch of the gateway's key configuration. The relay
-  sees the client address and the site together; the directory sees them
-  once per pairing (CONNECT §8). The relay forwards no header of the
-  page's to the gateway.
+  cross-origin call: to the relay, with each mailbox operation and with the
+  fetch of the gateway's key configuration. The relay sees the client
+  address and the site together; the directory sees neither, since the
+  relay forwards no header of the page's to the gateway (CONNECT §8).
 - Sites are advised to serve the page with a strict Content-Security-Policy
   (`script-src 'self'`, plus `'wasm-unsafe-eval'` for the module), to pin
   every script and the `.wasm` with Subresource Integrity, and to load no

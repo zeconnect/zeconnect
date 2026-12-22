@@ -202,6 +202,11 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    payment request does, and a RequestStatusQuery (CONNECT §6.4) asks about it as
    about any other; its txid is the deposit's.
 
+A request that fails rule 1, 2, 4 or 7, or whose `asset` or `recipient` breaks
+the grammar of rule 3, is dropped without a result, as CONNECT §6.3 says of a
+payment request. One that passes them and that the wallet cannot serve is
+answered status 2.
+
 **Result.** The CONNECT §6.3 status table, the in-doubt rule (a wallet in doubt
 reports 3) and the txid rules hold unchanged. A MUST refuse a SwapPaymentResult
 for a request that was not a SwapPaymentRequest, and a PaymentResult for one

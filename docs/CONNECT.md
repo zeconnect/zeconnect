@@ -117,8 +117,9 @@ a payment but cannot make one without the person's approval on the wallet.
   the relay (§3.1).
 - **Relay.** It sees each client's address, the time of each request and that
   the request is for this directory, but no mailbox id and no frame; every
-  request and answer has one size. A client in a web browser also names
-  its page's site in each request (`Origin`, §8). The gateway's key configuration has no
+  mailbox operation and its answer has one size, and the fetch of the key
+  configuration is a separate request the relay can tell apart. A client in a
+  web browser also names its page's site in each request (`Origin`, §8). The gateway's key configuration has no
   forward secrecy: a leaked gateway key, together with the relay's records,
   links client addresses to mailbox ids. Frames stay sealed by the session.
 - **Offer channel.** Whoever sees the offer before the wallet uses it can pair
@@ -158,7 +159,7 @@ Each goal names the sections that meet it.
   person copying anything between the two programs (§6.3, §6.4, §6.5).
 - One request pays several recipients in one shielded transaction, and such
   a request never travels as a plain `zcash:` URI (§6.2 rules 4, 5, 9 and 10).
-- Only shielded receivers are paid; transparent and TEX addresses are not,
+- Only Orchard receivers are paid; Sapling, transparent and TEX ones are not,
   decided by receiver typecode (§6.2 rules 1, 7 and 9).
 - Pairing takes one offer and no account, across devices by QR code or on one
   device by an operating-system handoff (§2, §2.1, §2.2).
@@ -232,7 +233,9 @@ no userinfo, and no backslash, whitespace or control character. `relay`
 is moreover an origin: no path, query or fragment, not even a lone `/`, so
 `{relay}/m/…` (§3) and `{relay}/.well-known/ohttp-gateway` (§3.1) join one
 way. `ohttp_relay` is the full URL a request is POSTed to by a client
-that has no relay of its own (§3.1). A version
+that has no relay of its own (§3.1); a fragment in it is not sent. `app_name`
+is what A calls itself before the handshake and is not compared with the
+`app_name` of the AppHello (§6.1), which has its own limit. A version
 other than 0x03 MUST be refused.
 
 The offer is shown as a QR code (cross device) or passed in a Universal Link
@@ -251,7 +254,8 @@ The offer is a one-time secret: whoever holds it can complete pairing until
 A accepts the first valid message 1 or the offer expires. A MUST accept at
 most one message 1 per offer. `expiry` MUST be 1..=300 s after creation. W
 MUST refuse an offer whose `expiry` is more than 600 s after its own clock
-(300 s of lifetime and 300 s by which A's clock may run ahead).
+(300 s of lifetime and 300 s by which A's clock may run ahead). After
+`expiry` by its own clock, A MUST refuse message 1, and W messages 0 and 2.
 
 ### 2.1 Same-device handoff
 
@@ -357,7 +361,12 @@ A pairing started by §2.1 MAY replace the comparison of §4.4 with an
 approval on W and a return to A that the operating system delivers only
 to A. A takes part only with a wallet whose registry entry (§2.1) says it
 takes this section; W takes part only when it set `handoffReturn` in its
-WalletHello (§6.1) and A then sent `return_link` in its AppHello.
+WalletHello (§6.1) and A then sent `return_link` in its AppHello. W MUST set
+`handoffReturn` only in a pairing whose offer arrived by §2.1 and, on
+Android, whose launching package is known (below); it leaves the bit clear
+for an offer it scanned. When the bit is clear, A sends no `return_link` in
+its AppHello and both sides show the code of §4.4, whatever message 0
+carried.
 `model/handoff.pv` models this section.
 
 ```
@@ -432,8 +441,8 @@ before the approval, as for the code of §4.4. W refuses an AppHello whose
   `ActivityOptions.setShareIdentityEnabled(true)` [^android-share-identity]. A sets it. W returns
   `ret_text` in the extra `zeconnect.extra.RETURN` of an explicit intent
   with action `zeconnect.action.RETURN` to that package. When the
-  launching package is null, W does not use this section, sends no wake,
-  and shows the code of §4.4.
+  launching package is null, W leaves `handoffReturn` clear, sends no wake,
+  and both sides show the code of §4.4.
 
 W MUST refuse every offer of §2.1 that arrives while another pairing of
 this section is in progress, from the arrival of its offer until the
@@ -485,7 +494,10 @@ save restores the earlier state, and a frame sealed again from it takes the
 same message key, nonce and id as the one that was lost: two plaintexts
 under one ChaCha20-Poly1305 key and nonce, and a second PUT to an id
 already used. Frames sealed from saved state that have not yet left are
-kept with that state and sent after a restore.
+kept with that state and sent after a restore. This holds for the frames of
+a session. The state of a handshake MUST NOT be saved: a side that stops
+before the pairing ends starts again with a new offer (§8), so no handshake
+frame is sealed twice from one state.
 
 **A reader may fetch a frame twice.** A reader that saved its state and
 stopped before its DELETE, or whose DELETE failed, can fetch or be handed
@@ -504,8 +516,8 @@ rekeys as §5.3 recommends offers one at most a day into an epoch; a peer
 away for less than R still finds the RekeyOffer and every frame sent
 before it. An
 offer still outstanding after R is sent again (§5.3).
-Handshake frames are needed only until the offer expires (at most 300 s,
-§2), but the directory cannot tell them from session frames (§8) and holds
+Handshake frames are needed only until the offer expires (at most 600 s by
+W's clock, §2), but the directory cannot tell them from session frames (§8) and holds
 them as long. Clients MUST assume that a frame not fetched within R of its
 PUT may be gone, and that a sender never learns whether or when a frame
 was read. A payment request whose frame is lost stays pending at A, never
@@ -553,9 +565,10 @@ Appendix A.12 `skRm` gives `pkRm` under X-Wing key generation); its
 `application/ohttp-keys` (RFC 9458 §3.2); POST takes an encapsulated
 request (`message/ohttp-req`) and answers 200 with `message/ohttp-res`.
 
-**Keys.** A client fetches the key configuration once and keeps it for the
-pairing. It uses it only when `H("zeconnect/v1/ohttp-keys" || body)` equals
-the offer's `keys_hash`, which binds every client of one offer to one
+**Keys.** A client fetches the key configuration before its first operation
+and MAY keep it for the life of the session; one that does not store it
+fetches it again after each start. It uses it only when
+`H("zeconnect/v1/ohttp-keys" || body)` equals the offer's `keys_hash`, which binds every client of one offer to one
 configuration (RFC 9540 §7.1). A's own copy of `keys_hash` comes from its
 configuration, never from a relay's answer: a relay that chose it could name
 its own key and read every mailbox id. A body with any encoding error is
@@ -563,11 +576,16 @@ refused whole (RFC 9458 §3.2); otherwise the client uses the first
 configuration with KEM 0x647a that offers (0x0001, 0x0003). A client fetches
 it with GET on the URL it POSTs requests to, and a relay MUST answer that
 GET with the gateway's key configuration. The hash decides whether the body
-is used, so the relay is not trusted with it. A client MUST NOT fetch it
+is used, so the relay is not trusted with it. An answer with a status other
+than 200 is a lost answer, not another configuration. A client MUST NOT fetch it
 from the directory, also when the relay fails or answers another body: a
 direct fetch shows the directory the client's address next to its first
 request, which by timing links that address to mailbox ids without any
 relay's records (§8).
+
+A client sends its requests to no URL but its relay's. It MUST NOT follow a
+redirect (3xx), which it treats as a lost answer (Errors, below): following
+one to the directory would show the directory the client's address.
 
 **Relay choice.** Each client chooses its relay. A client configured with a
 relay of its own POSTs to `{base}/{relay}`, where `base` is that relay's URL
@@ -664,7 +682,8 @@ link   = return_link of a pairing of §2.2 (the AppHello's, §6.1), else empty
 
 W decrypts, takes the first 1216 bytes as `pkA'` and the next 32 as `cA`,
 keeps `cA` for message 2, and MUST abort unless the other 2832 bytes are
-a `block` (§4.2) whose body is empty or a `link_prefix` of §2.1,
+a `block` (§4.2) whose body is empty or a `link_prefix` of §2.1 of
+11..=256 bytes,
 `H("zeconnect/v1/commit" || pkA') == commit` and `pkA'` decodes as an
 X-Wing public key (the ML-KEM part passes the FIPS 203 §7.2 [^fips203] modulus check).
 Message 0 only carries the key and `link`; it is not mixed into the
@@ -783,8 +802,8 @@ frame = AEAD(mk, 0, 0x01 || id, block(4080, u8(type) || body))
 The frame carries no header; the receiver knows `(e, n)` from the id it
 polled. A receiver polls the next expected id of each live epoch. It MAY
 derive and store message keys for up to `MAX_SKIP` = 64 ids ahead to accept
-out-of-order frames; a frame more than 64 ahead is not fetched. A receive chain
-holds at most `MAX_SKIP` stored keys: when storing more, the oldest are
+out-of-order frames, and then also polls the id of every stored key; a
+frame more than 64 ahead is not fetched. A receive chain holds at most `MAX_SKIP` stored keys: when storing more, the oldest are
 deleted, and a frame whose key was deleted MUST be refused. A frame
 the directory lost (retention, or a restart of its store, §3) leaves its id
 empty for good, so a receiver that polls only the next few ids stops
@@ -794,7 +813,10 @@ starts and at least every 30 minutes after. A frame this side has to send
 SHOULD NOT wait for that poll to finish; a poll stopped for one does not
 count, and the next poll reads those ids again. Each message
 key and chain key is deleted once used. A frame that fails to open is
-discarded and the expected counter does not advance.
+discarded and the expected counter does not advance. A frame whose AEAD
+opens is consumed and deleted whatever its body: a body that is refused does
+not bring the frame back. A type sent against its direction in §7, and a
+RekeyAccept with no RekeyOffer outstanding, MUST be refused.
 
 ### 5.3 Rekey
 
@@ -828,6 +850,9 @@ RekeyAccept (type 0x31): ctR [1120]         receiver: (ssR, ctR) = Encaps(pkR)
 R' = HKDF(salt = R, ikm = ssR, info = "zeconnect/v1/rekey", 32)
 ```
 
+The receiver validates `pkR` as `pkA'` in §4.1; an invalid one MUST be
+refused, and the epoch does not change.
+
 Both sides move to epoch e+1 with root `R'`. The accepter switches its
 sending direction after sending RekeyAccept; the offerer switches after
 receiving it. `skR` and `R` are deleted at the switch: each side derives
@@ -853,8 +878,8 @@ previous epoch is ignored, as above. The offerer, still in epoch e with
 `ssR`, derives the same `R'` and switches; a further copy or the original
 opens under its previous epoch and is ignored, or no longer opens. The
 first frame of epoch e+1 the accepter opens comes from an offerer that
-switched, so the accepter then deletes the send chain, `ctR` and the hash
-with the receive chain.
+switched, so the accepter then deletes the send chain, `ctR` and the hash;
+the receive chain stays until its next switch.
 
 An accept lost at the directory is thus recovered by the offerer's next
 re-sent offer: within `RESEND` of the offer. An accept that expired unread
@@ -886,7 +911,7 @@ requires a new offer.
 
 Encoding is strict and deterministic: fields in the order listed, no
 optional fields other than one whose presence a capability bit decides
-(§6.1 `max_payments`), `str16` = `u16 length || UTF-8`, lists = `u16 count ||
+(§6.1 `max_payments`), `str16` = `u16 length || UTF-8` (limits count bytes), lists = `u16 count ||
 items`. Trailing bytes, invalid UTF-8 and unknown types MUST be refused.
 
 ### 6.1 Hellos
@@ -917,8 +942,13 @@ accepts nothing after `max_zat` (no §2.2 return) or exactly one
 `return_link` that is a `link_prefix` and equals message 0's `link`
 (§4.1), and refuses anything else.
 
+The access extension is a separate document of the reference implementation
+[^zeconnect]. An implementation of this document alone treats bits 6 and 7 as
+unknown and refuses a WalletHello that sets one, and refuses a `max_zat` of 0
+and types 0x40..=0x4F.
+
 **Network.** A receiver MUST refuse any other `network` value. Each network
-has its own address encodings (zcash_address 0.14.0 `src/constants.rs` [^zcash_address],
+has its own address encodings (zcash_address 0.15.1 `src/constants.rs` [^zcash_address],
 modules `mainnet`, `testnet`, `regtest`):
 
 | | main | test | regtest |
@@ -932,16 +962,23 @@ modules `mainnet`, `testnet`, `regtest`):
 
 A Unified Address of either revision is decoded as ZIP 316 [^zip-0316] defines it:
 items in ascending typecode order without duplicates, receivers of their
-fixed lengths, no P2PKH with P2SH, and the 16-byte padding naming the HRP.
+fixed lengths, no P2PKH with P2SH, typecodes and lengths as canonical
+compactSize, and the 16-byte padding naming the HRP. An all-uppercase string
+is its lowercase form, and mixed case MUST be refused. A revision 0 address
+MUST hold a Sapling or Orchard receiver. Typecode `0x04` (ZIP 273 [^zip-0273],
+a draft) is a transparent receiver of 33 bytes; an address that holds it
+beside a P2PKH, P2SH or Sapling receiver MUST be refused.
 Metadata items (typecodes `0xC0..=0xFC`) are not receivers. A revision 0
 address holding a metadata item of typecode `0xE0` or above MUST be refused;
 a revision 2 address MUST be refused for an unrecognised one of `0xE2` and
 above, for an expiry height (`0xE0`) not of 4 bytes or an expiry time
 (`0xE1`) not of 8, and, under a `zu` HRP, for a transparent receiver.
 Expiry values are not evaluated here; the wallet, which builds the
-transaction, applies ZIP 316's expiry rules. The address is decoded in full
-before its network is compared, so a malformed address is refused as not
-shielded on any network.
+transaction, applies ZIP 316's expiry rules. Nor is a receiver checked to be
+a valid curve point or key: the wallet's own decoder does that, and a wallet
+that cannot pay a receiver refuses the request (§6.2 rule 9). The address is
+decoded in full before its network is compared, so a malformed address is
+refused as not shielded on any network.
 
 Regtest shares testnet's Base58Check prefixes, so a transparent address
 does not say which of the two it is for; it is refused by §6.2 rule 1 on
@@ -992,7 +1029,10 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    an input from outside the Sapling pool (ZIP 219 [^zip-0219]), so a payer
    holding Orchard or Ironwood funds cannot pay one. The decision is made by
    decoding the address and reading receiver typecodes, never by its string
-   prefix. The rule is the same on every network.
+   prefix. The rule is the same on every network. The URI carries the address
+   in lowercase, with the revision and prefix it was given in and nothing
+   beside it; the text before the URI's query MUST be ASCII letters and
+   digits only.
 2. **Network.** Every address MUST be for the network in WalletHello.
 3. **Amounts.** Every payment MUST carry an amount of at least 1 zatoshi;
    amounts are integer zatoshi and their sum MUST NOT exceed `max_zat` or
@@ -1193,10 +1233,10 @@ request exists. A wallet that cannot read its own record of the request
 answers 3 with an all-zero txid.
 
 State 6 is final. W answers 6 only for a request id this session never
-received; having answered it, W records the id as seen (§6.2 duplicate
+received, or whose request it dropped under §6.3; having answered it, W records the id as seen (§6.2 duplicate
 rule), so if the request arrives afterwards — it was still in the mailbox —
 it MUST be refused and never shown. A wallet that received the request and has
-since lost its record answers 3, not 6. W keeps its record of every request
+since lost its record of it answers 3, not 6. W keeps its record of every request
 it signed a transaction for as long as the session lives. A MAY therefore
 treat 6 as it treats 2: the request will never be paid by this wallet.
 This holds only for a request A sent in the session it asks over. A
@@ -1204,6 +1244,11 @@ request sent in an earlier session (before a revoke and a new pairing,
 or to another wallet) is not one this session could have received, so a 6
 for it says nothing about whether it was paid; A MUST NOT ask about it in
 a later session or read any answer there as 1, 2 or 6.
+
+Once a result or an answer named a txid for a request, a later 1, 2 or 6 for
+it contradicts a transaction the wallet said it signed. A MUST NOT ask for
+the payment again on it, and holds the request as status 3. A 5 (expired) is
+not such a contradiction.
 
 A keeps a record of the request ids it sent in the session, saved with the
 session, and MUST refuse to send a RequestStatusQuery for any other id. The
@@ -1307,15 +1352,15 @@ WalletHello and AppHello travel only inside handshake messages 1 and 2.
 **Capabilities, not versions, gate message types.** The version byte (§2)
 fixes the offer, the handshake and the frame format; message types inside
 a session are added under a WalletHello capability, as `multiRecipient`
-gates a request with several payments and `nu63` gates a class of payee;
+gates a request with several payments and `nu63` gates every payment request;
 `maxPayments` adds a WalletHello field and limits requests (§6.2 rule 10).
 A sends 0x16 only to a wallet that set `swaps`. A sends 0x12 and 0x14 only to a
 wallet that set `queries`, so a wallet
 that predates them never receives a type it cannot parse; a wallet that
 did not set `queries` MUST refuse them. A receiver MUST refuse a WalletHello with
 an unknown capability bit (§6.1), so a wallet that sets `queries` pairs
-only with an app that knows the bit. This version is a draft with no
-deployed peers; once there are some, a new bit is added only with a
+only with an app that knows the bit. This version is a draft that no
+released wallet or app uses; once one does, a new bit is added only with a
 version byte that tells the old app to expect it.
 
 ## 8. Privacy and Security Considerations
@@ -1341,7 +1386,8 @@ The limits of what §1–§7 protect:
   address. A frame stays at the directory between GET and DELETE, and up
   to R (§3) when the DELETE never comes.
 - The relay sees each client's address, the time of each request and
-  that it is for this directory; every request and answer has one size.
+  that it is for this directory; every mailbox operation and its answer has
+  one size.
   A browser sends an `Origin` header naming the page's site with every
   cross-origin request: the relay sees the client address and the site
   together. The relay forwards none of the page's
@@ -1350,14 +1396,15 @@ The limits of what §1–§7 protect:
   side's PUT and the other's GET of the same frame follow each other. A
   relay that carries both sides can do this by itself, and one that carries
   little other traffic offers few other requests to hide them among; two
-  relays that carry one side each must pool their records. What each set of
-  operators links, given perfect timing (`model/relay.pv`):
+  relays that carry one side each must pool their records. Which addresses
+  each set of operators links, given perfect timing (`model/relay.pv`):
 
     | Records of | Links |
     |---|---|
-    | one relay carrying one side, or the directory | nothing |
+    | one relay carrying one side, or the directory | no address |
     | one relay carrying one side, and the directory | that side's address and its mailbox ids |
     | both relays, or one relay carrying both sides | the two addresses |
+    | both relays, or one relay carrying both sides, and the directory | both addresses and their mailbox ids |
     | the directory, had both sides fetched the keys from it directly | both addresses and their mailbox ids |
 
     A client that can reach an anonymity network such as
@@ -1374,12 +1421,14 @@ The limits of what §1–§7 protect:
     The gateway's key configuration has no forward secrecy (RFC 9458
     §6.6 [^rfc9458]): a gateway key that leaks lets its holder, with the relay's
     records, link addresses to mailbox ids. Frames stay sealed by the
-    session.
+    session. The directory sees which relay carried a request, so a relay
+    with few users narrows whose it is.
 - The key configuration is fetched through the relay (§3.1). A direct fetch
   would show the directory the client's address shortly before its first
   oblivious request, and the timing would link that address to a mailbox id.
-  The relay learns nothing new: it sees one more request from an address
-  whose requests it already carries.
+  The relay can tell this fetch from the mailbox operations, so it learns
+  when a client begins to use a directory: at a pairing, and at each start of
+  a client that does not store the configuration.
 - The offer channel (camera, OS intent, Universal Link) is trusted for
   pairing. The confirmation code exposes an offer seen by someone else
   first, and an offer replaced by someone who also pairs with A in W's
@@ -1388,12 +1437,12 @@ The limits of what §1–§7 protect:
   installed under the wallet's id, where the wallet is not installed,
   receives the offer (§2.1). A that wants more checks the receiving
   package's signing certificate before starting the intent.
-- A pairing in progress has no saved form (§4): `skA`, `skE` and the
+- A pairing in progress has no saved form (§3): `skA`, `skE` and the
   offer secret stay in memory until they are deleted, and a restored
   copy could accept a second message 1 for one offer, which §2 forbids.
   An app or web page stopped before the pairing ends starts again with a
-  new offer, and the wallet drops the old one when it expires, at most
-  300 s after it was made. A paired session is saved and survives.
+  new offer, and the wallet drops the old one when it expires by its own
+  clock, at most 600 s after it was made (§2). A paired session is saved and survives.
 - An app that sends W the intent of §2.1 learns W's WalletHello once W
   starts the handshake, before the person confirms.
 - A pairing of §2.2 compares no code. A confirms only a session W approved
@@ -1430,16 +1479,19 @@ The limits of what §1–§7 protect:
 - A TxStatusQuery MAY name any txid (§6.5): a paired app learns, 90 txids
   per query, which are in the wallet's history and what each brought to
   the session's account. Pairing grants this; a payee app needs it for
-  transactions other people sent. A wallet that wants less disclosure
-  answers 4 (unread) beyond a limit it sets.
+  transactions other people sent. Transaction ids are public, so an app that
+  asks about all of them learns the receipts of that account, though no
+  other account, no memo and no sender. A wallet that wants less disclosure
+  answers 4 (unread) beyond a limit it sets, and can tell the person at
+  pairing what the app can learn.
 - The core accepts a RequestStatusQuery for any request id (§6.4). A
   wallet answers from what this session received: one that answers from a
   record shared across sessions tells a second app about a request the
   first app sent, given its 128-bit id.
 - PUTs carry no credential and no proof of work (§3). The reference
   directory holds at most `--max-frames` frames (100 000 by default) and
-  answers 503 when full, so clients that fill it block every party until
-  frames pass R. The relay sees requests only as encapsulations of one
+  answers 503 when full, so clients that fill it (about 530 MB of requests
+  at the default) block every party until frames pass R. The relay sees requests only as encapsulations of one
   size, so a rate it sets is per client address and over every operation:
   the reference front's `--upload-rate` holds an address to a byte rate,
   which bounds one address and not many. The reference directory and relay serve at most
@@ -1586,7 +1638,8 @@ licensed under either the MIT or the Apache-2.0 license:
 - `ffi/`: the task-level binding over `core` (uniffi), with its Dart
   binding in `dart/zeconnect_wallet`.
 - `mailbox/`: the directory and relay of §3 and §3.1, which answer
-  browsers' cross-origin requests.
+  browsers' cross-origin requests. The relay forwards to one configured
+  directory; it does not serve the `{base}/{relay}` form.
 - `web/`: the app side for web pages, the core compiled to WebAssembly
   with a `fetch` mailbox client.
 - `diff/`: a second implementation in Python, from this document.
@@ -1614,15 +1667,17 @@ Status of the implementation, which a reader should weigh:
   misreading of this document.
 - The author runs both the relay and the directory of the deployed route.
   The trust assumption that different parties operate them does not hold
-  there: that operator could link an app's address to its wallet's. A
-  wallet can name its own relay (§3.1).
+  there: that operator could link an app's address to its wallet's, and each
+  to its mailbox ids. The clients can be given a relay of their own (§3.1),
+  but that directory admits only the author's relay, so the separation is
+  not available there today.
 - One wallet integration exists, in the author's branch of Vizor; no
   wallet has released it.
 
 Rust dependencies are pinned exactly in `core/Cargo.toml`: `libcrux-kem`
 0.0.11, `libcrux-chacha20poly1305` 0.0.11, `libcrux-hkdf` 0.0.10,
 `libcrux-sha2` 0.0.10, `hpke-rs` 0.8.1, `bhttp` 0.8.0, `zcash_address`
-0.14.0, `zcash_protocol` 0.11.0 and `zip321` 0.10.0. The Python
+0.15.1, `zcash_protocol` 0.12.1 and `zip321` 0.11.0. The Python
 implementation uses `cryptography` 50.0.2 and `kyber-py` 1.2.0
 (`diff/requirements.txt`). These versions are properties of the
 implementations, not of the protocol.
@@ -1637,9 +1692,10 @@ In `core/tests/vectors/`:
 | `connect-v1.json` | offers, handshakes, confirmation codes and session frames from recorded random draws | generated by `core/examples/gen_vectors.rs` |
 | `ohttp-python.json` | Oblivious HTTP requests made by the Python implementation | `diff/ohttp_ref.py` |
 | `xwing-draft06.json` | X-Wing key generation, encapsulation, decapsulation | draft-connolly-cfrg-xwing-kem-06 [^xwing-06] Appendix C, unchanged in -11 |
-| `acvp-mlkem768.json` | ML-KEM-768 key generation and encapsulation | NIST ACVP-Server [^acvp], FIPS 203 [^fips203] |
+| `acvp-mlkem768.json` | ML-KEM-768 key generation, encapsulation, decapsulation and key checks | NIST ACVP-Server [^acvp], FIPS 203 [^fips203] |
 | `wycheproof-x25519.json`, `wycheproof-chacha20poly1305.json`, `wycheproof-hkdf-sha256.json` | edge cases of the primitives | C2SP Wycheproof [^wycheproof] |
-| `ua-revisions.json` | Unified Address revisions 0 and 2 and their outcomes under §6.1 | generated |
+| `ua-revisions.json` | Unified Address revisions 0 and 2 and the other address kinds, their outcomes under §6.1 and §6.2, the encoding a request carries, and their outcomes as a session address (access extension) | generated |
+| `offer-urls.json` | `relay` and `ohttp_relay` strings and their verdicts under the URL rule of §2 | written from §2 |
 | `txid-order.json` | txid byte order | `zcash_primitives` test data |
 | `link-prefix.json` | `link_prefix` and `return_link` strings and their verdicts under §2.1 and §6.1 | written from §2.1 |
 
@@ -1656,6 +1712,8 @@ In `core/tests/vectors/`:
 [^zip-0219]: [ZIP 219: Disabling Addition of New Value to the Sapling Chain Value Pool](https://zips.z.cash/zip-0219)
 
 [^zip-0244]: [ZIP 244: Transaction Identifier Non-Malleability](https://zips.z.cash/zip-0244)
+
+[^zip-0273]: [ZIP 273: Post-Quantum Transparent Protocol, draft](https://zips.z.cash/zip-0273)
 
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](https://zips.z.cash/zip-0316)
 
@@ -1701,7 +1759,7 @@ In `core/tests/vectors/`:
 
 [^noise]: [The Noise Protocol Framework, revision 34](https://noiseprotocol.org/noise.html)
 
-[^zcash_address]: [zcash_address 0.14.0, src/constants.rs](https://docs.rs/crate/zcash_address/0.14.0/source/src/constants.rs)
+[^zcash_address]: [zcash_address 0.15.1, src/constants.rs](https://docs.rs/crate/zcash_address/0.15.1/source/src/constants.rs)
 
 [^zcash_primitives-data]: [zcash_primitives 0.26.4, src/transaction/tests/data.rs](https://docs.rs/crate/zcash_primitives/0.26.4/source/src/transaction/tests/data.rs)
 

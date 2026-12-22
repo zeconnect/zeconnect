@@ -70,7 +70,8 @@ shows, and `page.save` stores the session; a frame is sent only after the
 change that sealed it is stored (CONNECT §3). A mailbox call that got no
 answer is made again (`retry`): on a phone the browser pauses the page
 while the wallet is open, and every mailbox operation is safe to repeat
-(§3). `web/e2e` runs this block
+(§3). A redirect, or an error page in place of the gateway's key
+configuration, is no answer either. `web/e2e` runs this block
 as it stands in a browser against a local mailbox and relay, with the
 wallet side played by the core.
 

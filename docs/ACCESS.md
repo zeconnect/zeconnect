@@ -181,9 +181,12 @@ AddressAnswer (0x43): query_id [16]
 receiver, encoded for the session's network (CONNECT §6.1); receivers of
 other types may be present. A Unified Address whose only shielded receiver
 is Sapling is refused, as it is as a payee (CONNECT §6.2 rule 1). Both
-sides refuse any other address. W MUST give each session an address that it
+sides refuse any other address. A receiver of typecode `0x04` is transparent
+(CONNECT §6.1). The string is exactly the address's encoding: lowercase, with
+nothing before or after it. W MUST give each session an address that it
 has given to no other session, and MUST give the same address for the life of
-the session. A receives payments to it as to any address; what arrives is
+the session, unless the kept address is one this section refuses, which W
+replaces once. A receives payments to it as to any address; what arrives is
 visible to A only through §6.
 
 ## 5. Module `signIn`
