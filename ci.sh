@@ -216,12 +216,14 @@ plane_wait
 # system temp folder reaches. An unviable mutant is one rustc refused ("could
 # not compile"); any other failure to build means the copies broke, not the
 # mutant, and fails the lane.
-# Arguments after OUT go to cargo mutants (a shard).
+# Arguments after OUT go to cargo mutants (a shard). tools/mutants_skips.py
+# first refuses an exclude_re entry that matches no mutant.
 MUTANTS_JOBS="${MUTANTS_JOBS:-4}"; MUTANTS_CORE_SHARDS="${MUTANTS_CORE_SHARDS:-4}"
 [[ "$MUTANTS_JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "MUTANTS_JOBS must be a positive integer" >&2; exit 2; }
 [[ "$MUTANTS_CORE_SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "MUTANTS_CORE_SHARDS must be a positive integer" >&2; exit 2; }
 export MUTANTS_JOBS
-mutate=(bash -c 'mkdir -p "$3/tmp" && cd "$1" &&
+mutate=(bash -c 'python3 tools/mutants_skips.py "$1" || exit 1
+  mkdir -p "$3/tmp" && cd "$1" &&
   { TMPDIR="$3/tmp" cargo mutants -j "$MUTANTS_JOBS" --timeout "$2" -o "$3" "${@:4}"; rc=$?; }
   m="$3/mutants.out"
   [ -s "$m/timeout.txt" ] && { echo "timed out (tests hang under the mutant):"; cat "$m/timeout.txt"; }
