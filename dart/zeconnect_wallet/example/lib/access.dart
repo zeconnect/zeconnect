@@ -4,7 +4,7 @@ import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
 /// What the wallet already has, for the modules it offers.
 abstract class MyAccessWallet {
-  /// A fresh shielded address of the account: used by no other session.
+  /// A fresh Unified Address of the account, with an Orchard receiver: used by no other session.
   Future<String> newShieldedAddress();
   Future<HistoryPage> history(HistoryScope scope);
   Future<Uint8List> seed();

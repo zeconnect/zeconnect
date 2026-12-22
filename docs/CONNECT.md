@@ -1491,7 +1491,8 @@ The limits of what §1–§7 protect:
 - PUTs carry no credential and no proof of work (§3). The reference
   directory holds at most `--max-frames` frames (100 000 by default) and
   answers 503 when full, so clients that fill it (about 530 MB of requests
-  at the default) block every party until frames pass R. The relay sees requests only as encapsulations of one
+  at the default) block every new frame until older ones pass R; frames
+  already held are still read. The relay sees requests only as encapsulations of one
   size, so a rate it sets is per client address and over every operation:
   the reference front's `--upload-rate` holds an address to a byte rate,
   which bounds one address and not many. The reference directory and relay serve at most
