@@ -3222,6 +3222,26 @@ fn a_version_8_state_loads_without_its_funds_check() {
 }
 
 #[test]
+fn the_fuzz_seeds_hold_the_current_state_version() {
+    // session_from_bytes starts from these: a seed written by an older
+    // version leaves the current layout to chance. Compiled in: these tests
+    // also run in a browser, which has no files.
+    macro_rules! seeds {
+        ($($name:literal),*) => { [$(($name, &include_bytes!(concat!("../fuzz/seeds/session_from_bytes/", $name))[..])),*] };
+    }
+    let (a, _) = access_pair(126);
+    let current = a.to_bytes().unwrap()[0];
+    for (name, seed) in seeds!["fresh", "accepter-prev", "offerer-outstanding", "access-app", "access-wallet"] {
+        assert_eq!(seed[0], current, "{name}: regenerate the seeds (README, Fuzz targets)");
+        assert_eq!(&Session::from_bytes(seed).unwrap().to_bytes().unwrap()[..], seed, "{name}");
+    }
+    // an older version's seeds load and save as the current one
+    for (name, seed) in seeds!["v7-fresh", "v7-accepter-prev", "v7-offerer-outstanding"] {
+        assert_eq!((seed[0], Session::from_bytes(seed).unwrap().to_bytes().unwrap()[0]), (7, current), "{name}");
+    }
+}
+
+#[test]
 fn view_only_pairs_only_with_a_wallet_that_takes_it() {
     let view = AppHello { max_zat: 0, ..ah() };
     let vw = WalletHello { caps: ACCESS_CAPS | CAP_VIEW_ONLY, ..wh() };

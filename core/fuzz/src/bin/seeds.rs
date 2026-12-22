@@ -6,6 +6,7 @@
 use std::fs;
 use zcash_address::ToAddress;
 use std::path::Path;
+use zeconnect::access::Modules;
 use zeconnect::codec::{Writer, block};
 use zeconnect::handshake::{MSG1_BLOCK, MSG2_BLOCK};
 use zeconnect::messages::*;
@@ -14,7 +15,7 @@ use zeconnect::session::{
     Session, T_PAYMENT_REQUEST, T_PAYMENT_RESULT, T_REKEY_OFFER, T_REQUEST_STATUS_ANSWER, T_REQUEST_STATUS_QUERY, T_REVOKE,
     T_TX_STATUS_ANSWER, T_TX_STATUS_QUERY,
 };
-use zeconnect_fuzz::{NOW, ah, offer, pair, wh};
+use zeconnect_fuzz::{NOW, ah, offer, pair, pair_with, wh};
 
 fn put(dir: &Path, target: &str, name: &str, bytes: &[u8]) {
     let d = dir.join(target);
@@ -142,4 +143,20 @@ fn main() {
     put(dir, "session_from_bytes", "offerer-outstanding", &sa.to_bytes().unwrap());
     put(dir, "ffi_entry", "state", &cat(&[&[0], &sw.to_bytes().unwrap()]));
     let _ = Session::from_bytes(&sw.to_bytes().unwrap()).unwrap();
+
+    // modules granted, a further request open on both sides, and the app's tx-status, address and history queries open
+    let (pa, pw) = pair_with(6, WalletHello { caps: wh().caps | CAP_ACCESS, ..wh() });
+    let (mut sa, mut sw) = (pa.session, pw.session);
+    let modules = Modules::ADDRESS.union(Modules::APP_HISTORY);
+    let (rid, f) = sa.request_access(modules, &mut rng).unwrap();
+    sw.receive(&f.id, &f.frame, &mut rng).unwrap();
+    let g = sw.grant_access(Some(rid), modules.union(Modules::SIGN_IN), modules, 0).unwrap();
+    sa.receive(&g.id, &g.frame, &mut rng).unwrap();
+    let (_, f) = sa.request_access(Modules::SIGN_IN, &mut rng).unwrap();
+    sw.receive(&f.id, &f.frame, &mut rng).unwrap();
+    sa.query_tx_status(&[[3; 32]], &mut rng).unwrap();
+    sa.query_address(&mut rng).unwrap();
+    sa.query_history(7, &mut rng).unwrap();
+    put(dir, "session_from_bytes", "access-app", &sa.to_bytes().unwrap());
+    put(dir, "session_from_bytes", "access-wallet", &sw.to_bytes().unwrap());
 }

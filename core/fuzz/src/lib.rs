@@ -43,7 +43,12 @@ pub fn offer_with(seed: u8, hello: WalletHello) -> (AppPairing, zeconnect::Outgo
 
 /// A completed honest pairing: (app side, wallet side).
 pub fn pair(seed: u8) -> (Paired<WalletHello>, Paired<AppHello>) {
-    let (mut app, m0, mut w, mut ra, mut rw) = offer(seed);
+    pair_with(seed, wh())
+}
+
+/// [`pair`] with a wallet that sends `hello`.
+pub fn pair_with(seed: u8, hello: WalletHello) -> (Paired<WalletHello>, Paired<AppHello>) {
+    let (mut app, m0, mut w, mut ra, mut rw) = offer_with(seed, hello);
     let m1 = w.on_msg0(&m0.frame, NOW, &mut rw).unwrap();
     let (pa, m2) = app.on_msg1(&m1.frame, NOW + 1, &mut ra).unwrap();
     let pw = w.on_msg2(&m2.frame, NOW).unwrap();
