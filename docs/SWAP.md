@@ -226,11 +226,19 @@ the chain's own network identifier and its own token standard, as the
 version of the protocol, also after a profile for one of these
 namespaces is published.
 
-| Namespace | Chain id | Asset namespace and reference | USDC |
-|---|---|---|---|
-| `near` | `near:` and the `chain_id` NEAR's RPC `status` method returns, `near:mainnet` on mainnet | `nep141:` and the token contract's account id (NEP-141 [^nep-141]) | `near:mainnet/nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1` |
-| `sui` | the registry's CAIP-2 profile: `sui:mainnet` | `coin:` and the coin type of the token's `sui::coin::Coin` [^sui-coin], each `:` written `%3A` | `sui:mainnet/coin:0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7%3A%3Ausdc%3A%3AUSDC` |
-| `aptos` | the registry's CAIP-2 profile: `aptos:1` on mainnet | `aip21:` and the address of the fungible asset's metadata object (AIP-21 [^aip-21]) | `aptos:1/aip21:0xbae207659db88bea0cbead6da0ed00aac12edcdda169e591cd41c94180b46f3b` |
+| Namespace | Chain id | Asset namespace and reference |
+|---|---|---|
+| `near` | `near:` and the `chain_id` NEAR's RPC `status` method returns, `near:mainnet` on mainnet | `nep141:` and the token contract's account id (NEP-141 [^nep-141]) |
+| `sui` | the registry's CAIP-2 profile: `sui:mainnet` | `coin:` and the coin type of the token's `sui::coin::Coin` [^sui-coin], each `:` written `%3A` |
+| `aptos` | the registry's CAIP-2 profile: `aptos:1` on mainnet | `aip21:` and the address of the fungible asset's metadata object (AIP-21 [^aip-21]) |
+
+USDC on each of these chains is:
+
+```
+near:mainnet/nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1
+sui:mainnet/coin:0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7%3A%3Ausdc%3A%3AUSDC
+aptos:1/aip21:0xbae207659db88bea0cbead6da0ed00aac12edcdda169e591cd41c94180b46f3b
+```
 
 ## 3. Privacy and Security Considerations
 

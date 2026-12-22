@@ -198,8 +198,8 @@ itself does not check; the message carrying it MUST be refused.
 No (key, nonce) pair is ever used twice: session and message-0 keys seal
 one message each with n = 0; handshake keys use the counter in §4.
 
-`||` is concatenation. `u16`, `u32`, `u64` are big-endian. `LABEL` strings are
-ASCII without a terminator.
+`u16`, `u32`, `u64` are big-endian. `LABEL` strings are ASCII without a
+terminator. `||` is concatenation.
 
 ## 2. Roles and the pairing offer
 
@@ -686,9 +686,9 @@ c1 = Seal(pkE || nW || block(1712, WalletHello))
 frame1 = ct1 || c1                          1120 + 2960 + 16 = 4096
 ```
 
-`block(n, body)` = `u16(len(body)) || body || zeros(n - 2 - len(body))`;
-`len(body) > n - 2` MUST be refused, and on receipt any non-zero padding byte
-MUST be refused.
+In these layouts `block(n, body)` is
+`u16(len(body)) || body || zeros(n - 2 - len(body))`; `len(body) > n - 2`
+MUST be refused, and on receipt any non-zero padding byte MUST be refused.
 
 A: splits `frame1`, decapsulates `ct1` with `skA`, mixes as above, opens
 `c1`, and MUST validate `pkE` as in §4.1. A then deletes `skA` and marks the
@@ -750,7 +750,7 @@ code on W and is not confirmed on A.
   code, and the person, finding none on W, does not confirm on A. The code
   also catches an attacker who controls the offer channel actively,
   handing W an offer of its own while pairing with A in W's place, except
-  with probability about 10^-6 per pairing: toward W it committed to its
+  with probability about 10⁻⁶ per pairing: toward W it committed to its
   nonce before W's `pkE` and `nW`, and toward A it sends `pkE` and `nW`
   before A reveals `nA`, so neither code can be steered to equal the
   other (§4.4).
@@ -908,7 +908,7 @@ AppHello:    app_name    str16 (1..=64)
                                  1..=2 100 000 000 000 000 (21 000 000 × 10^8);
                                  0 only to a W that set bit 7 (view only, access extension)
              return_link str16   (11..=256) optional: present only in a pairing of §2.2,
-                                 a `link_prefix` of §2.1
+                                 a link_prefix of §2.1
 ```
 
 A MUST NOT send `return_link` to a W whose WalletHello lacks bit 5. A W
@@ -996,7 +996,7 @@ Rules for the sender, re-checked by the receiver before it shows anything:
 2. **Network.** Every address MUST be for the network in WalletHello.
 3. **Amounts.** Every payment MUST carry an amount of at least 1 zatoshi;
    amounts are integer zatoshi and their sum MUST NOT exceed `max_zat` or
-   21 000 000 × 10^8.
+   21 000 000 × 10⁸.
 4. **Multiple payments** are sent only to a wallet whose WalletHello set
    `multiRecipient`. A wallet that set it MUST pay every payment of the
    request in one transaction or refuse the whole request.
@@ -1080,18 +1080,18 @@ rc   = sym[v >> 15 & 31] || sym[v >> 10 & 31] || sym[v >> 5 & 31] || sym[v & 31]
 ```
 
 `code` is the request code key of §4.4. The result is four symbols, 20
-bits: 32^4 = 1 048 576 codes. A shows `rc` beside the request it sent; W
+bits: 32⁴ = 1 048 576 codes. A shows `rc` beside the request it sent; W
 shows it on its approval screen for the request it received.
 
 What a match shows: the request on W's screen has the `request_id` of the
 request on A's screen, and arrived over this session. A different request
-gives the same code with probability 2^-20 (about 9.5 × 10^-7); with k
+gives the same code with probability 2⁻²⁰ (about 9.5 × 10⁻⁷); with k
 requests open at once, the chance that two of them share a code is about
-k(k-1)/2 × 2^-20, 1.1 × 10^-4 for k = 16. `code` is known only to the two
+k(k-1)/2 × 2⁻²⁰, 1.1 × 10⁻⁴ for k = 16. `code` is known only to the two
 ends of the session, so neither the directory nor the relay can compute
 the code of a request; a request from another session paired with the
 same wallet (another app) carries that session's code, which matches A's
-with probability 2^-20.
+with probability 2⁻²⁰.
 
 What it does not show: the payees, amounts and labels. Those are
 authenticated by the session itself (§5.2): a frame that opens came from
@@ -1263,7 +1263,7 @@ decide that money arrived: received means mined, not expired, and
 `received_zat` above zero. It is in the same answer rather than a separate
 query because every input to that decision is in it, read in one pass of
 the same history, so the parts cannot disagree. `received_zat` is at most
-21 000 000 × 10^8. The wallet reads all of this from its own scanned state;
+21 000 000 × 10⁸. The wallet reads all of this from its own scanned state;
 it MUST NOT look a queried txid up on a server.
 
 Bound: a session body holds 4096 − 16 (tag) − 2 (block length) − 1 (type)
@@ -1353,28 +1353,28 @@ The limits of what §1–§7 protect:
   relays that carry one side each must pool their records. What each set of
   operators links, given perfect timing (`model/relay.pv`):
 
-  | Records of | Links |
-  |---|---|
-  | one relay carrying one side, or the directory | nothing |
-  | one relay carrying one side, and the directory | that side's address and its mailbox ids |
-  | both relays, or one relay carrying both sides | the two addresses |
-  | the directory, had both sides fetched the keys from it directly | both addresses and their mailbox ids |
+    | Records of | Links |
+    |---|---|
+    | one relay carrying one side, or the directory | nothing |
+    | one relay carrying one side, and the directory | that side's address and its mailbox ids |
+    | both relays, or one relay carrying both sides | the two addresses |
+    | the directory, had both sides fetched the keys from it directly | both addresses and their mailbox ids |
 
-  A client that can reach an anonymity network such as
-  Tor SHOULD send all its Oblivious HTTP requests, the key configuration
-  fetch included, over it; the relay then sees the network's exit, not
-  the client.
-  Without one, the timing link stands while the relay has few users, and
-  no polling schedule removes it: a client that polls only while it is
-  open shows when it was opened, and a wallet is opened to answer a
-  request. Polling at a constant rate would hide only the moments within
-  that time. The two addresses are those of an app and the wallet paired
-  with it; no payee address, amount or txid is among what the relay or the
-  directory sees.
-  The gateway's key configuration has no forward secrecy (RFC 9458
-  §6.6 [^rfc9458]): a gateway key that leaks lets its holder, with the relay's
-  records, link addresses to mailbox ids. Frames stay sealed by the
-  session.
+    A client that can reach an anonymity network such as
+    Tor SHOULD send all its Oblivious HTTP requests, the key configuration
+    fetch included, over it; the relay then sees the network's exit, not
+    the client.
+    Without one, the timing link stands while the relay has few users, and
+    no polling schedule removes it: a client that polls only while it is
+    open shows when it was opened, and a wallet is opened to answer a
+    request. Polling at a constant rate would hide only the moments within
+    that time. The two addresses are those of an app and the wallet paired
+    with it; no payee address, amount or txid is among what the relay or the
+    directory sees.
+    The gateway's key configuration has no forward secrecy (RFC 9458
+    §6.6 [^rfc9458]): a gateway key that leaks lets its holder, with the relay's
+    records, link addresses to mailbox ids. Frames stay sealed by the
+    session.
 - The key configuration is fetched through the relay (§3.1). A direct fetch
   would show the directory the client's address shortly before its first
   oblivious request, and the timing would link that address to a mailbox id.
@@ -1383,7 +1383,7 @@ The limits of what §1–§7 protect:
 - The offer channel (camera, OS intent, Universal Link) is trusted for
   pairing. The confirmation code exposes an offer seen by someone else
   first, and an offer replaced by someone who also pairs with A in W's
-  place except one time in 10^6 (§4.5); it depends on the person
+  place except one time in 10⁶ (§4.5); it depends on the person
   comparing the two codes. On Android the application id is not authenticated: an app
   installed under the wallet's id, where the wallet is not installed,
   receives the offer (§2.1). A that wants more checks the receiving
@@ -1446,7 +1446,7 @@ The limits of what §1–§7 protect:
   1024 connections at once; a request head must arrive within 10 s in at
   most 16 KiB and 32 fields, a body within 10 s and at most one
   encapsulated request plus one byte, and a connection closes 120 s after
-  it opens (mailbox/src/http.rs).
+  it opens (`mailbox/src/http.rs`).
 
 
 # Rationale
