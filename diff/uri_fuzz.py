@@ -27,6 +27,11 @@ TOKENS = [
     "&memo=A", "&memo=AA==", "&memo=" + "A" * 684, "&memo=" + "A" * 688, "&memo=a+b", "&req-x=1", "&req-x",
     "&x-y=1", "&x", "&x=a%ZZ", "&x=a b", "&9x=1", "&=", "&&", "&", "#frag", "&%61mount=1", "&Amount=1",
     "&address=", "&address.1=", "&req-asset=AA", "&message.1=hi", "&memo.1=AA",
+    # rule 6: memos of each ZIP 302 form, in base64url
+    "&memo=aGk", "&memo=aGkAAA", "&memo=YQpi", "&memo=YQ1i", "&memo=YQBi", "&memo=YeKAi2I", "&memo=w6nwn5iA",
+    "&memo=9g", "&memo=9gA", "&memo=9gE", "&memo=9QA", "&memo=9wA", "&memo=_w", "&memo=w6k", "&memo=ww", "&memo=9JCAgA",
+    "&memo=7aCA", "&memo=" + "YWFh" * 170 + "YWE", "&memo=" + "YWFh" * 171, "&memo.1=_w", "&memo.1=YQ1i",
+    "&memo=aGl", "&memo=AB",                          # unused bits of the last character set
 ]
 FIELDS = ("uri", "network", "caps", "max_payments", "max_zat")
 
@@ -105,13 +110,15 @@ def make(vec_path, out_path, n):
 
 
 # connect_ref's refusals by their first word, as the core's error prints.
-# The core's Malformed texts name its own parsing step and are not compared.
+# The core's Malformed and Memo texts name its own parsing step and are not
+# compared.
 ERRORS = {
     "NotShielded": "NotShielded", "WrongNetwork": "WrongNetwork", "OrchardNeedsNu63": "OrchardNeedsNu63",
     "MultiRecipientUnsupported": "MultiRecipientUnsupported",
     "AmountMissing": 'Amount("missing amount")', "AmountZero": 'Amount("zero amount")',
     "AmountOverMax": 'Amount("total above limit")',
     "LabelLength": 'Label("length")', "LabelControl": 'Label("control character")',
+    "MemoForm": "Memo", "MemoUtf8": "Memo", "MemoControl": "Memo",
 }
 
 
@@ -136,7 +143,7 @@ def check(cases_path, rust_path):
     bad, seen = [], {}
     for c, r in zip(cases, rust):
         py, why = verdict(c)
-        rs = "Malformed" if r.startswith("Malformed(") else r
+        rs = r.split("(")[0] if r.startswith(("Malformed(", "Memo(")) else r
         seen[rs] = seen.get(rs, 0) + 1
         if py != rs:
             bad.append((c["uri"][-120:], "python %s: %s" % (py, why), "rust %s" % r))

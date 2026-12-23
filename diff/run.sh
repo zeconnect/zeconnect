@@ -13,6 +13,7 @@ n=${1:-64}
   "$root/core/tests/vectors/txid-order.json" "$root/core/tests/vectors/ua-revisions.json" \
   "$root/core/tests/vectors/link-prefix.json" "$root/core/tests/vectors/offer-urls.json"
 "$venv/bin/python" -I "$root/diff/connect_ref.py" "$root/core/tests/vectors/connect-v1.json"
+"$venv/bin/python" -I "$root/diff/test_connect_ref.py"
 # Oblivious HTTP (§3.1): Rust client and gateway against diff/ohttp_ref.py,
 # and the committed Python-made requests regenerate byte for byte.
 (cd "$root/core" && cargo run -q --example gen_ohttp_vectors -- "$n") > "$tmp/ohttp.json"
@@ -135,7 +136,7 @@ r.app_hello("Test App", 1); r.app_hello("Test App", r.MAX_MONEY_ZAT)
 r.app_hello("Test App", 0, view_only=True)       # ACCESS §3, to a viewOnly wallet
 refused(lambda: r.app_hello("Test App", r.MAX_MONEY_ZAT + 1, view_only=True), "Amount(max_zat)")
 r.wallet_hello("W", 0, r.CAP_ACCESS | r.CAP_VIEW_ONLY, 0)
-refused(lambda: r.wallet_hello("W", 0, 1 << 8, 0), "UnknownCap")
+refused(lambda: r.wallet_hello("W", 0, 1 << 9, 0), "UnknownCap")
 print("control: zero amount and max_zat out of range refused; bounds pass; view-only max_zat 0 passes")
 for bad in ["A\u202eB", "A\u2028B", "A\nB"]:
     refused(lambda: r.wallet_hello(bad, 0, 0, 0), "LabelControl")
@@ -255,11 +256,17 @@ step_control "label of 97 bytes" "s = find(0x10, $has_label); s['uri'] = s['uri'
 step_control "message with a line separator" "s = find(0x10); s['uri'] += '&message=a%E2%80%A8b'" LabelControl
 step_control "message with a zero-width space" "s = find(0x10); s['uri'] += '&message=a%E2%80%8Bb'" LabelControl
 step_control "message with a line feed" "s = find(0x10); s['uri'] += '&message=a%0Ab'" LabelControl
+# controls: §6.2 rule 6 — memos that are not text a wallet can show
+step_control "memo of arbitrary data" "s = find(0x10); s['uri'] += '&memo=_w'" "MemoForm 0xff"
+step_control "memo of a reserved form" "s = find(0x10); s['uri'] += '&memo=9gE'" "MemoForm 0xf6"
+step_control "memo that is not UTF-8" "s = find(0x10); s['uri'] += '&memo=ww'" MemoUtf8
+step_control "memo with a carriage return" "s = find(0x10); s['uri'] += '&memo=YQ1i'" "MemoControl 0xd"
+step_control "memo with a zero-width space" "s = find(0x10); s['uri'] += '&memo=YeKAi2I'" "MemoControl 0x200b"
 step_control "payment with no amount" "import re; s = find(0x10, lambda s: 'amount.1=' in s['uri']); s['uri'] = re.sub(r'&amount\\.1=[0-9.]+', '', s['uri'])" AmountMissing
 step_control "amounts over max_zat" "find(0x10); case()['inputs']['max_zat'] = 1" AmountOverMax
 step_control "amount with nine decimals" "import re; s = find(0x10); s['uri'] = re.sub(r'(amount=[0-9]+\\.[0-9]+)', r'\\g<1>0', s['uri'], count=1)" "ZIP321 amount"
-step_control "query to a wallet without queries" "find(0x12); case()['inputs']['caps'] &= ~4" QueriesUnsupported
-step_control "request state 7 on the wire" "set_byte(find(0x13), 32, 7)" UnknownRequestState
+step_control "query to a wallet without queries" "find(0x12, lambda s: not case()['inputs']['caps'] & 256); case()['inputs']['caps'] &= ~4" QueriesUnsupported
+step_control "request state 8 on the wire" "set_byte(find(0x13), 32, 8)" UnknownRequestState
 step_control "declined state with a txid" "s = find(0x13, lambda s: s['state'] == 1); s['txid'] = 'ab' * 32" TxidWithoutTransaction
 step_control "unknown state with a txid" "s = find(0x13, lambda s: s['state'] == 6); s['txid'] = 'ab' * 32" TxidWithoutTransaction
 step_control "mined state with no height" "s = find(0x13, lambda s: s['state'] == 4); s['height'] = 0" HeightRule
@@ -342,7 +349,7 @@ step_control "max_payments of 1" "find(0x10, $has_limit); case()['inputs']['max_
 step_control "max_payments without multiRecipient" "find(0x10, $has_limit); case()['inputs']['caps'] &= ~1" MaxPaymentsRule
 step_control "max_payments cap with no field" "find(0x10, $has_limit); case()['inputs']['max_payments'] = 0" MaxPaymentsField
 step_control "max_payments field with no cap" "find(0x10, lambda s: case()['inputs']['max_payments'] == 0 and len(s['labels']) > 1); case()['inputs']['max_payments'] = 5" MaxPaymentsField
-step_control "unknown capability bit 8" "find(0x10); case()['inputs']['caps'] |= 256" UnknownCap
+step_control "unknown capability bit 9" "find(0x10); case()['inputs']['caps'] |= 512" UnknownCap
 # controls: §2.2 return and the return_link of §6.1
 handoff='lambda s: case()["outputs"]["handoff_return"]'
 step_control "altered handoff return" "find(0x10, $handoff); o = case()['outputs']; o['handoff_return'] = o['handoff_return'][:-1] + ('A' if o['handoff_return'][-1] != 'A' else 'B')" handoff_return
@@ -367,6 +374,35 @@ step_control "swap recipient whose escapes are not UTF-8" "s = find(0x16); s['re
 step_control "broadcast swap result with no provider" "s = find(0x17, lambda s: s['status'] == 0); s['provider'] = ''" "Swap(provider)"
 step_control "request code one symbol off" "s = find(0x10); s['code'] = s['code'][:3] + ('A' if s['code'][3] != 'A' else 'B')" RequestCode
 step_control "request code of the next request id" "s = find(0x10); rid = bytes.fromhex(s['request_id']); s['request_id'] = (rid[:15] + bytes([rid[15] ^ 1])).hex()" RequestCode
+# controls: §6.7 request lifecycle, of a payment request and a swap request
+lifecycle="lambda s: case()['inputs']['caps'] & 256"
+plain="lambda s: not case()['inputs']['caps'] & 256"
+for ty in 0x10 0x16; do
+  step_control "expires of 0 on type $ty" "find($ty, $lifecycle)['expires'] = 0" ExpiresZero
+  step_control "type $ty with no expires to a wallet with lifecycle" "find($ty, $lifecycle).pop('expires')" ExpiresField
+  step_control "type $ty with expires to a wallet without lifecycle" "find($ty, $plain)['expires'] = 1" ExpiresField
+  asked="lambda s: any(x['type'] == $ty and x['request_id'] == s['request_id'] and x.get('delivered', True) for x in case()['session'])"
+  owed="lambda s: ($asked)(s) and s['outcome'] == 'withdraw' and not s.get('signing')"
+  step_control "a withdrawn request of type $ty answered as built" "s = find(0x18, $owed); ss = case()['session']; x = next(x for x in ss[ss.index(s):] if x['type'] in (0x11, 0x17) and x['request_id'] == s['request_id']); x['status'] = 3; set_byte(x, 16, 3)" WithdrawnStatus
+done
+# a case with every trace of the capability taken out but one
+without="i = case()['inputs']; i['caps'] &= ~256; [s.pop(k, None) for s in case()['session'] for k in ('expires', 'owed', 'quoted')]"
+step_control "withdrawal to a wallet without lifecycle" "find(0x18); $without; ss = case()['session']; ss[:] = [s for s in ss if s['type'] != 0x19]" LifecycleUnsupported
+step_control "pairing confirmed by a wallet without lifecycle" "find(0x19); $without; ss = case()['session']; ss[:] = [s for s in ss if s['type'] != 0x18]" LifecycleUnsupported
+step_control "lifecycle without queries" "find(0x10, $lifecycle); case()['inputs']['caps'] &= ~4" LifecycleNeedsQueries
+step_control "withdrawal of a request never sent" "s = find(0x18); s['request_id'] = 'ee' * 16; s['body'] = 'ee' * 16" UnknownRequest
+step_control "withdrawal with bytes after the request id" "s = find(0x18); s['body'] += '00'" "withdraw length"
+step_control "withdrawal sent by the wallet" "find(0x18)['from'] = 'wallet'" WrongDirection
+step_control "withdrawal of an unseen request recorded as handed to the host" "s = find(0x18, lambda s: s.get('outcome') == 'ignored'); s['outcome'] = 'withdraw'" WithdrawOutcome
+step_control "pairing confirmed with a body" "find(0x19)['body'] = '00'" "confirmed length"
+step_control "pairing confirmed by the app" "find(0x19)['from'] = 'app'" WrongDirection
+step_control "a payment asked for before the pairing is confirmed" "find(0x19, lambda s: case()['outputs']['handoff_return'] is None)['delivered'] = False" NotConfirmed
+step_control "waiting from a wallet without lifecycle" "s = find(0x13, lambda s: not case()['inputs']['caps'] & 256 and s['state'] in (1, 2, 6)); s['state'] = 7; s['body'] = s['body'][:64] + '07' + s['body'][66:]" WaitingWithoutLifecycle
+step_control "waiting for a request already answered" "s = find(0x13, lambda s: case()['inputs']['caps'] & 256 and s['state'] in (1, 2)); s['state'] = 7; s['body'] = s['body'][:64] + '07' + s['body'][66:]" WaitingNotPending
+step_control "swap details for a payment request" "s = find(0x13, lambda s: case()['inputs']['caps'] & 256 and not s['provider']); s['provider'] = s['deposit_address'] = 'x'" DetailsWithoutDeposit
+step_control "owed with a leading zero" "find(0x16, $lifecycle)['owed'] = '00.1'" "Swap(owed)"
+step_control "quoted of zero" "find(0x17, lambda s: case()['inputs']['caps'] & 256 and s['status'] == 0)['quoted'] = '0.0'" "Swap(quoted)"
+step_control "quoted on a swap not built" "find(0x17, lambda s: case()['inputs']['caps'] & 256 and s['status'] == 2)['quoted'] = '1'" SwapDetailsWithoutDeposit
 # controls: §6.1 network — a regtest request checked as test, and network 3
 step_control "regtest payee to a test wallet" "find(0x10, lambda s: case()['inputs']['network'] == 2); case()['inputs']['network'] = 1" WrongNetwork
 step_control "test payee to a regtest wallet" "find(0x10, lambda s: case()['inputs']['network'] == 1); case()['inputs']['network'] = 2" WrongNetwork
@@ -462,6 +498,30 @@ case "$out" in
   *"Crypto here, request in the core"*) echo "control: changed session outcome refused" ;;
   *) echo "control FAILED: session run refused for another reason: $out"; exit 1 ;;
 esac
+# control: §5.4 — the session deleted at once, with a frame of the current epoch unread
+python3 - "$tmp/sess.json" "$tmp/sess-bad.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+def early(r):
+    """The run with its end moved to just behind the Revoke, if a result came between."""
+    ss = r["steps"]
+    for k, s in enumerate(ss):
+        if s.get("outcome") == "ending":
+            end = next((j for j in range(k, len(ss)) if ss[j]["op"] == "end" and ss[j]["side"] == s["side"]), None)
+            if end and any(x.get("outcome") == "result" and x["side"] == s["side"] for x in ss[k:end]):
+                return ss[:k + 1] + [ss[end]]
+r = next(r for r in d["runs"] if early(r))
+r["steps"] = early(r)
+d["runs"] = [r]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+if out=$("$venv/bin/python" -I "$root/diff/session_ref.py" "$tmp/sess-bad.json" 2>&1); then
+  echo "control FAILED: a session deleted with a result unread was accepted"; exit 1
+fi
+case "$out" in
+  *EndedEarly*) echo "control: session deleted with a result unread refused" ;;
+  *) echo "control FAILED: early end refused for another reason: $out"; exit 1 ;;
+esac
 # ZIP 321 (§6.2): mutated request URIs, decided by diff/connect_ref.py's own
 # grammar and by the core's check_request, must get the same verdict and error
 "$venv/bin/python" -I "$root/diff/uri_fuzz.py" make "$root/core/tests/vectors/connect-v1.json" "$tmp/uris.jsonl" $((n * 200))
@@ -496,3 +556,32 @@ case "$out" in
   *"disagreements 1"*) echo "control: changed URI error refused" ;;
   *) echo "control FAILED: URI check failed for another reason: $out"; exit 1 ;;
 esac
+# Request bodies (§6.2, §6.7, SWAP §2): generated and broken bodies of 0x10,
+# 0x13 and 0x16..=0x19, decided by both sides as their receiver would; the
+# fields read from an accepted one, each payment's label, message and memo
+# among them, are the same
+"$venv/bin/python" -I "$root/diff/request_fuzz.py" make "$tmp/requests.jsonl" $((n * 50))
+(cd "$root/core" && cargo run -q --example check_requests) < "$tmp/requests.jsonl" > "$tmp/requests-rust.txt"
+"$venv/bin/python" -I "$root/diff/request_fuzz.py" check "$tmp/requests.jsonl" "$tmp/requests-rust.txt"
+request_control() { # name python-edit-of-v
+  python3 - "$tmp/requests-rust.txt" "$tmp/requests-bad.txt" "$2" <<'PY'
+import json, sys
+v = open(sys.argv[1]).read().split("\n")
+def edit(pred, f):
+    k = next(k for k, x in enumerate(v) if x.startswith("ok ") and pred(json.loads(x[3:])))
+    d = json.loads(v[k][3:]); f(d); v[k] = "ok " + json.dumps(d)
+exec(sys.argv[3])
+open(sys.argv[2], "w").write("\n".join(v))
+PY
+  if out=$("$venv/bin/python" -I "$root/diff/request_fuzz.py" check "$tmp/requests.jsonl" "$tmp/requests-bad.txt" 2>&1); then
+    echo "control FAILED: $1 accepted"; exit 1
+  fi
+  case "$out" in
+    *"disagreements 1"*) echo "control: $1 refused" ;;
+    *) echo "control FAILED: $1 refused for another reason: $out"; exit 1 ;;
+  esac
+}
+request_control "an expires one second off" 'edit(lambda d: d.get("expires"), lambda d: d.update(expires=d["expires"] - 1))'
+request_control "an owed not reported" 'edit(lambda d: d.get("owed"), lambda d: d.update(owed=None))'
+request_control "a memo not reported" 'edit(lambda d: d.get("payments") and d["payments"][0]["memo"], lambda d: d["payments"][0].update(memo=None))'
+request_control "a refused body recorded as accepted" 'v[next(k for k, x in enumerate(v) if not x.startswith("ok "))] = "ok {}"'

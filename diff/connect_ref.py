@@ -1,12 +1,16 @@
 """Second implementation of zeconnect v1, written from docs/CONNECT.md and
 draft-connolly-cfrg-xwing-kem-06 only. Test-only: it recomputes every byte of
 the Rust core's vectors from their recorded inputs, applies the receiver
-rules of §6.2 (rules 1, 3, 7 and 8) to every payment request, the §6.3 rules
+rules of §6.2 (rules 1, 3, 6, 7 and 8) to every payment request, the §6.3 rules
 to every payment result, and the §6.4 / §6.5 rules to every query and
 answer, which must match the query it names. A request status query names
 a request the app sent in the same session; an unknown (6) answer names
 one the wallet never received (a step with "delivered": false was sealed
-by the app and lost in the mailbox). Every payment request carries the
+by the app and lost in the mailbox). A wallet that set `lifecycle` confirms
+the pairing before the app asks for a payment, four bodies carry the fields
+of §6.7, and a RequestWithdraw does what §6.7 says for what the wallet has
+done with the request; judging `expires` against a clock is the host's part
+and is not done here. Every payment request carries the
 request code (§6.2.1) both sides show, recomputed here from the handshake
 split; a payment request holds no more payments than a declared
 max_payments (§6.1); a rekey offer sent while one is outstanding carries
@@ -23,6 +27,7 @@ usage: python -I connect_ref.py <vectors.json> [<xwing-draft06.json>] [<txid-ord
 """
 
 import base64
+import collections
 import hashlib
 import hmac
 import json
@@ -169,7 +174,8 @@ def wallet_hello(name, network, caps, max_payments):               # §6.1
     shown_text_rules(name)
     assert network in NETWORKS, "UnknownNetwork %d" % network
     assert caps & ~(CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS
-                    | CAP_HANDOFF_RETURN | CAP_ACCESS | CAP_VIEW_ONLY) == 0, "UnknownCap"
+                    | CAP_HANDOFF_RETURN | CAP_ACCESS | CAP_VIEW_ONLY | CAP_LIFECYCLE) == 0, "UnknownCap"
+    assert not caps & CAP_LIFECYCLE or caps & CAP_QUERIES, "LifecycleNeedsQueries"
     declared = bool(caps & CAP_MAX_PAYMENTS)
     assert declared == (max_payments != 0), "MaxPaymentsField"
     if not declared:
@@ -207,6 +213,7 @@ def handoff_return(sas):                                           # §2.2
 CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_MAX_PAYMENTS, CAP_SWAPS = 1 << 0, 1 << 1, 1 << 2, 1 << 3, 1 << 4
 CAP_HANDOFF_RETURN = 1 << 5
 CAP_ACCESS, CAP_VIEW_ONLY = 1 << 6, 1 << 7                          # ACCESS §1
+CAP_LIFECYCLE = 1 << 8                                              # §6.7
 BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32_CONST, BECH32M_CONST = 1, 0x2BC830A3
 
@@ -524,6 +531,8 @@ def zip321_parse(uri):
         elif name == "memo":
             need(all(c in B64URL for c in v) and len(v) % 4 != 1, "memo %r" % v)
             m = base64.urlsafe_b64decode(v + "=" * (-len(v) % 4))
+            # §6.2 rule 6: the unused bits of the last character are zero
+            need(base64.urlsafe_b64encode(m).decode().rstrip("=") == v, "memo pad bits")
             need(len(m) <= 512, "memo over 512 bytes")
             pay["memo"] = m
         else:
@@ -555,25 +564,47 @@ HIDDEN = ({0x00AD, 0x180E, 0x200B, 0xFEFF}
           | set(range(0x2066, 0x206A)) | set(range(0xFFF9, 0xFFFC))
           | set(range(0xE0000, 0xE0080)))
 
-def shown_text_rules(text):
+def shown_text_rules(text, also="", refusal="LabelControl"):
     """§6.2 rule 8's characters: no Cc (C0, DEL, C1), no line or paragraph
     separator, no bidi embedding, override or isolate, no invisible
-    character; bidi marks and U+200C, U+200D are allowed."""
+    character; bidi marks and U+200C, U+200D are allowed. `also` names
+    characters allowed beside these."""
     for ch in text:
         c = ord(ch)
-        assert not (c < 0x20 or 0x7F <= c <= 0x9F or c in HIDDEN), "LabelControl %#x" % c
+        assert ch in also or not (c < 0x20 or 0x7F <= c <= 0x9F or c in HIDDEN), "%s %#x" % (refusal, c)
 
 def label_rules(label):
     """§6.2 rule 8: 1..=96 bytes of UTF-8 and shown_text_rules."""
     assert 1 <= len(label.encode("utf-8")) <= MAX_LABEL, "LabelLength"
     shown_text_rules(label)
 
+def memo_text(memo):
+    """§6.2 rule 6: the text of a decoded `memo` parameter, None for no memo.
+    ZIP 321 fills it with zero bytes to 512, and ZIP 302 reads the result: a
+    first byte of 0xF4 or below is UTF-8 text once trailing zero bytes are
+    stripped, 0xF6 then 511 zero bytes is no memo, and every other form is
+    not text. The text holds rule 8's characters and U+000A."""
+    assert len(memo) <= 512
+    field = memo.ljust(512, b"\x00")
+    if field == b"\xf6" + bytes(511):
+        return None
+    assert field[0] <= 0xF4, "MemoForm %#x" % field[0]
+    try:
+        text = field.rstrip(b"\x00").decode("utf-8")
+    except UnicodeDecodeError:
+        raise AssertionError("MemoUtf8")
+    shown_text_rules(text, also="\n", refusal="MemoControl")
+    return text or None
+
 MAX_MONEY_ZAT = 21_000_000 * 10**8
+
+# One checked payment: `label` is None where the URI has none, `message` also
+# where it is empty (§6.2 rule 6), `memo` where memo_text finds none.
+Payment = collections.namedtuple("Payment", "address zat label message memo")
 
 def request_rules(uri, network, caps, max_payments, max_zat):
     """Every rule of §6.2 a receiver applies to a PaymentRequest URI; the
-    payments as [(address, zat, label)] in paramindex order, each address in
-    its lowercase encoding."""
+    Payments in paramindex order, each address in its lowercase encoding."""
     pays = zip321_parse(uri)
     assert pays, "no payments"
     assert len(pays) == 1 or caps & CAP_MULTI_RECIPIENT, "MultiRecipientUnsupported"
@@ -589,10 +620,71 @@ def request_rules(uri, network, caps, max_payments, max_zat):
             label_rules(p["label"])
         if "message" in p:
             shown_text_rules(p["message"])
+        memo = memo_text(p["memo"]) if "memo" in p else None
         total += p["amount"]
-        out.append((p["address"].lower(), p["amount"], p.get("label")))
+        out.append(Payment(p["address"].lower(), p["amount"], p.get("label"), p.get("message") or None, memo))
     assert total <= max_zat and total <= MAX_MONEY_ZAT, "AmountOverMax %d > %d" % (total, max_zat)
     return out
+
+# ---------------------------------------------------------------- payment request body (§6.2, §6.7)
+
+def expires_field(caps, expires):
+    """`expires` of a 0x10 or 0x16 body: u64 unix seconds above 0 to a wallet
+    that set `lifecycle`, nothing (None) to one that did not."""
+    assert (expires is not None) == bool(caps & CAP_LIFECYCLE), "ExpiresField"
+    if expires is None:
+        return b""
+    assert expires != 0, "ExpiresZero"
+    return u64(expires)
+
+def read_expires(body, at, caps):
+    """(expires or None, next index)."""
+    if not caps & CAP_LIFECYCLE:
+        return None, at
+    assert len(body) >= at + 8, "ExpiresField"
+    expires = struct.unpack(">Q", body[at:at + 8])[0]
+    assert expires != 0, "ExpiresZero"
+    return expires, at + 8
+
+def lifecycle_texts(caps, *texts):
+    """The str16 fields a body ends with when W set `lifecycle`; each None
+    when it did not."""
+    for t in texts:
+        assert (t is not None) == bool(caps & CAP_LIFECYCLE), "LifecycleField"
+    return b"".join(str16(t) for t in texts if t is not None)
+
+def read_lifecycle_texts(body, at, caps, n):
+    """([text or None] * n, next index)."""
+    if not caps & CAP_LIFECYCLE:
+        return [None] * n, at
+    out = []
+    for _ in range(n):
+        t, at = read_str16(body, at)
+        out.append(t)
+    return out, at
+
+def payment_request(request_id, uri, caps, expires=None):
+    return request_id + str16(uri, 0, MAX_URI, "Uri") + expires_field(caps, expires)
+
+def parse_payment_request(body, caps):
+    assert len(body) >= 18, "short request"
+    uri, at = read_str16(body, 16)
+    expires, at = read_expires(body, at, caps)
+    assert at == len(body), "request length"
+    return body[:16], uri, expires
+
+def request_withdraw(request_id):                                  # §6.7
+    assert len(request_id) == 16
+    return request_id
+
+def parse_request_withdraw(body, caps):
+    assert caps & CAP_LIFECYCLE, "LifecycleUnsupported"
+    assert len(body) == 16, "withdraw length"
+    return body
+
+def parse_pairing_confirmed(body, caps):                           # §6.7
+    assert caps & CAP_LIFECYCLE, "LifecycleUnsupported"
+    assert body == b"", "confirmed length"
 
 # ---------------------------------------------------------------- payment result (§6.3)
 
@@ -628,6 +720,7 @@ def printable_ascii(text, lo, hi, what):
     assert lo <= len(raw) <= hi and all(0x21 <= c <= 0x7E for c in raw), "Swap(%s)" % what
 
 def read_str16(body, at):
+    assert at + 2 <= len(body), "short str16"
     n = struct.unpack(">H", body[at:at + 2])[0]
     assert at + 2 + n <= len(body), "short str16"
     return body[at + 2:at + 2 + n].decode("utf-8"), at + 2 + n
@@ -662,6 +755,17 @@ def caip_reference_ok(ref):
         return False
     return True
 
+_DECIMAL = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+
+def decimal_rules(text, what):
+    """`owed` and `quoted`: empty, or at most 40 bytes of digits with no
+    leading zero before another digit, then optionally "." and digits, not
+    all of them zero."""
+    if text is None or text == "":
+        return
+    assert len(text.encode("utf-8")) <= 40, "Swap(%s length)" % what
+    assert _DECIMAL.fullmatch(text) and text.strip("0.") != "", "Swap(%s)" % what
+
 def swap_request_rules(zat, asset, recipient, label, max_zat):
     assert 1 <= zat <= max_zat and zat <= MAX_MONEY_ZAT, "Amount(swap zat)"
     assert _CAIP19_ASSET_TYPE.fullmatch(asset) and caip_reference_ok(asset.split(":", 2)[2]), "Swap(asset)"
@@ -669,47 +773,58 @@ def swap_request_rules(zat, asset, recipient, label, max_zat):
     if label != "":
         label_rules(label)
 
-def swap_request(request_id, zat, asset, recipient, label, max_zat):
+def swap_request(request_id, zat, asset, recipient, label, max_zat, caps, expires=None, owed=None):
     swap_request_rules(zat, asset, recipient, label, max_zat)
-    return request_id + u64(zat) + str16(asset) + str16(recipient) + str16(label)
+    decimal_rules(owed, "owed")
+    return (request_id + u64(zat) + str16(asset) + str16(recipient) + str16(label)
+            + expires_field(caps, expires) + lifecycle_texts(caps, owed))
 
-def parse_swap_request(body, max_zat):
+def parse_swap_request(body, max_zat, caps):
     assert len(body) >= 24, "short swap request"
     request_id, zat = body[:16], struct.unpack(">Q", body[16:24])[0]
     at, fields = 24, []
     for _ in range(3):
         v, at = read_str16(body, at)
         fields.append(v)
+    expires, at = read_expires(body, at, caps)
+    (owed,), at = read_lifecycle_texts(body, at, caps, 1)
     assert at == len(body), "swap request length"
     swap_request_rules(zat, *fields, max_zat)
-    return (request_id, zat, *fields)
+    decimal_rules(owed, "owed")
+    return (request_id, zat, *fields, expires, owed)
 
-def swap_result_rules(status, txid, provider, deposit_address, deposit_memo, reference, reason):
+def swap_detail_rules(provider, deposit_address, deposit_memo, reference, quoted):
+    """What a built deposit is followed by."""
+    printable_ascii(provider, 1, 64, "provider")
+    printable_ascii(deposit_address, 1, 128, "deposit address")
+    printable_ascii(deposit_memo, 0, 128, "deposit memo")
+    printable_ascii(reference, 0, 128, "reference")
+    decimal_rules(quoted, "quoted")
+
+def swap_result_rules(status, txid, provider, deposit_address, deposit_memo, reference, reason, quoted):
     result_rules(status, txid, reason)
     if status in (0, 3):
-        printable_ascii(provider, 1, 64, "provider")
-        printable_ascii(deposit_address, 1, 128, "deposit address")
-        printable_ascii(deposit_memo, 0, 128, "deposit memo")
-        printable_ascii(reference, 0, 128, "reference")
+        swap_detail_rules(provider, deposit_address, deposit_memo, reference, quoted)
     else:
-        assert (provider, deposit_address, deposit_memo, reference) == ("", "", "", ""), "SwapDetailsWithoutDeposit"
+        assert (provider, deposit_address, deposit_memo, reference, quoted or "") == ("",) * 5, "SwapDetailsWithoutDeposit"
 
-def swap_result(request_id, status, txid, provider, deposit_address, deposit_memo, reference, reason):
-    swap_result_rules(status, txid, provider, deposit_address, deposit_memo, reference, reason)
+def swap_result(request_id, status, txid, provider, deposit_address, deposit_memo, reference, reason, caps, quoted=None):
+    swap_result_rules(status, txid, provider, deposit_address, deposit_memo, reference, reason, quoted)
     return (request_id + bytes([status]) + txid + str16(provider) + str16(deposit_address)
-            + str16(deposit_memo) + str16(reference) + str16(reason))
+            + str16(deposit_memo) + str16(reference) + str16(reason) + lifecycle_texts(caps, quoted))
 
-def parse_swap_result(body):
+def parse_swap_result(body, caps):
     assert len(body) >= 49, "short swap result"
     request_id, status, txid = body[:16], body[16], body[17:49]
     at, fields = 49, []
     for _ in range(5):
         v, at = read_str16(body, at)
         fields.append(v)
+    (quoted,), at = read_lifecycle_texts(body, at, caps, 1)
     assert at == len(body), "swap result length"
     assert len(fields[4].encode("utf-8")) <= 200, "reason length"
-    swap_result_rules(status, txid, *fields)
-    return (request_id, status, txid, *fields)
+    swap_result_rules(status, txid, *fields, quoted)
+    return (request_id, status, txid, *fields, quoted)
 
 # ---------------------------------------------------------------- queries (§6.4, §6.5)
 
@@ -728,6 +843,7 @@ class SentRecord:
 
     def __init__(self):
         self.pending, self.recent = [], []
+        self.settled = set()        # ids with a result, or a txid from an answer
 
     def send(self, request_id):
         assert len(self.pending) < self.CAP, "PendingLimit"
@@ -739,12 +855,102 @@ class SentRecord:
     def answered(self, request_id):
         assert request_id in self.pending, "UnknownRequest"
         self.pending.remove(request_id)
+        self.settled.add(request_id)
+
+    def told(self, request_id, state, txid):
+        """Takes a RequestStatusAnswer; False for one A ignores: a 7 (§6.7),
+        true only when W sealed it, about a request A holds a result or a
+        txid for."""
+        if state == 7 and request_id in self.settled:
+            return False
+        if txid != bytes(32):
+            self.settled.add(request_id)
+        return True
 
     def may_query(self, request_id):
         return request_id in self.pending or request_id in self.recent
 
+    def withdraw(self, request_id):
+        """§6.7: a withdrawal names a request without a result. The request
+        stays pending."""
+        assert request_id in self.pending, "UnknownRequest"
 
-REQUEST_STATES = range(7)  # broadcast, declined, not built, built not sent, mined, expired, unknown
+
+class WalletRequests:
+    """W's record of a session's requests, 0x10 and 0x16 together: the last
+    1024 ids it received or recorded as seen and which of them it never
+    received (§6.2 rule 11), the pending ones (rule 12), and what a
+    RequestWithdraw does to each (§6.7). A request the re-check of §6.2 drops
+    is not entered: its withdrawal finds an id never received."""
+    CAP = 1024
+
+    def __init__(self):
+        self.recent = []            # newest last
+        self.pending = {}           # id -> "held", "signing" or "withdrawn"
+        self.unseen = set()         # ids in `recent` that were never received
+        self.revoked = False        # a Revoke was sent or received (§5.4)
+
+    def record(self, request_id):
+        self.recent.append(request_id)
+        if len(self.recent) > self.CAP:
+            self.unseen.discard(self.recent.pop(0))
+
+    def receive(self, request_id):
+        assert request_id not in self.recent and request_id not in self.pending, "DuplicateRequest"
+        assert len(self.pending) < self.CAP, "PendingLimit"
+        self.record(request_id)
+        self.pending[request_id] = "held"
+
+    def sign(self, request_id):
+        """Signing begins: from here a withdrawal changes nothing."""
+        assert request_id in self.pending, "UnknownRequest"
+        assert self.pending[request_id] != "withdrawn", "SignedAfterWithdraw"
+        assert not self.revoked, "SignedAfterRevoke"
+        self.pending[request_id] = "signing"
+
+    def withdraw(self, request_id):
+        """What the request was: "withdrawn" (held, now off the approval
+        screen and owed a status 2, or 1 when the person had declined it
+        already), "signing", "answered" or "unseen"."""
+        if request_id in self.pending:
+            if self.pending[request_id] == "held":
+                self.pending[request_id] = "withdrawn"
+            return self.pending[request_id]
+        if request_id in self.recent:
+            return "unseen" if request_id in self.unseen else "answered"
+        self.see(request_id)
+        return "unseen"
+
+    def see(self, request_id):
+        """Records an id never received: withdrawn, or answered 6 (§6.4)."""
+        if request_id not in self.recent:
+            self.record(request_id)
+            self.unseen.add(request_id)
+
+    def answer(self, request_id, status):
+        assert request_id in self.pending, "UnknownRequest"
+        assert self.pending[request_id] != "withdrawn" or status in (1, 2), "WithdrawnStatus %d" % status
+        del self.pending[request_id]
+
+    def revoke(self, sent):
+        """§5.4: W answers every request before it sends a Revoke; once one is
+        sent or received it begins to sign nothing."""
+        assert not sent or not self.pending, "RevokeWithPending"
+        self.revoked = True
+
+    def state_rules(self, request_id, state):
+        """§6.4, §6.7: 6 is answered for a request never received, and only 6
+        for one withdrawn before it was received; 7 only for one still
+        waiting; only 2, or 1 when declined already, for one withdrawn before
+        signing began, also before its result."""
+        held = self.pending.get(request_id)
+        assert held != "withdrawn" or state in (1, 2), "StateForWithdrawn"
+        assert state != 7 or held == "held", "WaitingNotPending"
+        assert state != 6 or request_id not in self.recent or request_id in self.unseen, "UnknownForReceived"
+        assert state == 6 or request_id not in self.unseen, "StateForUnseen"
+
+
+REQUEST_STATES = range(8)  # broadcast, declined, not built, built not sent, mined, expired, unknown, waiting
 TX_STATES = range(5)       # mined, waiting, expired, absent, unread
 
 def request_state_rules(state, txid, height):
@@ -752,24 +958,49 @@ def request_state_rules(state, txid, height):
     zero = txid == bytes(32)
     if state in (0, 4, 5):
         assert not zero, "StateNeedsTxid"
-    elif state in (1, 2, 6):
+    elif state in (1, 2, 6, 7):
         assert zero, "TxidWithoutTransaction"
     assert (height > 0) == (state == 4), "HeightRule"
+
+DETAILS = ("provider", "deposit_address", "deposit_memo", "reference", "quoted")
+NO_DETAILS = (None,) * 5
+
+def same_details(a, b):
+    """Two readings of one swap's details: the texts equal, `quoted` as a
+    number (SWAP §2)."""
+    def number(t):
+        whole, dot, part = (t or "").partition(".")
+        return whole, part.rstrip("0")
+    return a[:4] == b[:4] and number(a[4]) == number(b[4])
+
+def answer_detail_rules(is_swap, state, details, caps):
+    """§6.7, SWAP §2: state 7 and the five added fields come only from a W
+    that set `lifecycle`. The fields are a SwapPaymentResult's for a swap in
+    state 0, 3, 4 or 5, or all empty; empty in every other case."""
+    assert state != 7 or caps & CAP_LIFECYCLE, "WaitingWithoutLifecycle"
+    if not any(details):
+        return
+    assert is_swap and state in (0, 3, 4, 5), "DetailsWithoutDeposit"
+    swap_detail_rules(*details)
 
 def request_status_query(query_id, request_id):
     assert len(query_id) == 16 and len(request_id) == 16
     return query_id + request_id
 
-def request_status_answer(query_id, request_id, state, txid, height):
+def request_status_answer(query_id, request_id, state, txid, height, is_swap, caps, details=NO_DETAILS):
     request_state_rules(state, txid, height)
-    return query_id + request_id + bytes([state]) + txid + u32(height)
+    answer_detail_rules(is_swap, state, details, caps)
+    return query_id + request_id + bytes([state]) + txid + u32(height) + lifecycle_texts(caps, *details)
 
-def parse_request_status_answer(body):
-    assert len(body) == 16 + 16 + 1 + 32 + 4, "answer length"
+def parse_request_status_answer(body, is_swap, caps):
+    assert len(body) >= 16 + 16 + 1 + 32 + 4, "answer length"
     q, r, state, txid = body[:16], body[16:32], body[32], body[33:65]
     height = struct.unpack(">I", body[65:69])[0]
+    details, at = read_lifecycle_texts(body, 69, caps, 5)
+    assert at == len(body), "answer length"
     request_state_rules(state, txid, height)
-    return q, r, state, txid, height
+    answer_detail_rules(is_swap, state, details, caps)
+    return q, r, state, txid, height, tuple(details)
 
 def txid_list_rules(txids):
     assert 1 <= len(txids) <= MAX_TXIDS, "TooManyTxids %d" % len(txids)
@@ -921,20 +1152,40 @@ def check_requests(steps):
         if state in (0, 3, 4, 5) and s["txid"] != "00" * 32:
             assert named.setdefault(rid, s["txid"]) == s["txid"], "SecondTxid"
 
-def check_case(c):
-    i, o = c["inputs"], c["outputs"]
-    b = bytes.fromhex
-    wh = wallet_hello(i["wallet_name"], i["network"], i["caps"], i["max_payments"])
-    check_requests(c["session"])
-    for s in c["session"]:
+FROM_APP = {0x10, 0x12, 0x14, 0x16, 0x18}                          # §7
+FROM_WALLET = {0x11, 0x13, 0x15, 0x17, 0x19}
+
+def direction_rules(ty, sender):
+    assert ty not in (FROM_WALLET if sender == "app" else FROM_APP), "WrongDirection %#x" % ty
+
+# What the wallet's session does with a RequestWithdraw: hands it to the host,
+# which knows whether signing began, or nothing more than recording the id.
+WITHDRAW_OUTCOME = {"withdrawn": "withdraw", "signing": "withdraw", "answered": "ignored", "unseen": "ignored"}
+
+def check_step_rules(i, steps):
+    """Each step on its own: its direction, the capability it needs, and the
+    rules of a payment request."""
+    for s in steps:
+        direction_rules(s["type"], s["from"])
+        if s["type"] in (0x10, 0x16):
+            expires_field(i["caps"], s.get("expires"))
+        if s["type"] in (0x18, 0x19):
+            assert i["caps"] & CAP_LIFECYCLE, "LifecycleUnsupported"
         if s["type"] == 0x10:
-            for address, _, _ in request_rules(s["uri"], i["network"], i["caps"], i["max_payments"], i["max_zat"]):
-                assert orchard_receiver_valid(address), "OrchardReceiver"
+            for p in request_rules(s["uri"], i["network"], i["caps"], i["max_payments"], i["max_zat"]):
+                assert orchard_receiver_valid(p.address), "OrchardReceiver"
             assert uri_labels(s["uri"]) == s["labels"], "labels"
         if s["type"] in (0x12, 0x14):
             assert i["caps"] & CAP_QUERIES, "QueriesUnsupported"
         if s["type"] == 0x16:
             assert i["caps"] & CAP_SWAPS, "SwapsUnsupported"
+
+def check_case(c):
+    i, o = c["inputs"], c["outputs"]
+    b = bytes.fromhex
+    wh = wallet_hello(i["wallet_name"], i["network"], i["caps"], i["max_payments"])
+    check_requests(c["session"])
+    check_step_rules(i, c["session"])
     psk, ska = b(i["psk"]), b(i["ska_seed"])
     pk_a = xwing_public(ska)
     commit = H(b"zeconnect/v1/commit", pk_a)
@@ -993,18 +1244,28 @@ def check_case(c):
     sas = H(b"zeconnect/v1/sas", pk_a, pk_e, n_a, n_w)
     assert "%06d" % (struct.unpack(">I", sas[:4])[0] % 1000000) == o["code"], "code"
     assert o["handoff_return"] == (handoff_return(sas) if sent_link else None), "handoff_return"
+    check_session(i, root, code_key, c["session"], o["handoff_return"] is not None)
 
-    # session
+def check_session(i, root, code_key, steps, returned=False):
+    """Every frame of the session (§5) and what each side may say in it, from
+    the root and the request code key of §4.4. `returned`: A took W's return
+    (§2.2), which confirms the pairing as a frame from W does (§6.7)."""
+    b = bytes.fromhex
+    lifecycle = bool(i["caps"] & CAP_LIFECYCLE)
+    confirmed = returned or not lifecycle   # A may ask for a payment
+    first = lifecycle               # W has sent no frame yet
+    details_of = {}                 # swap request id -> the details its result gave
     e, ep, rekey_sk = 0, epoch(root), None
     lost_accept = None              # (eseed, ss, ct) of an accept that did not arrive
     prev_step = None
     prev = None                     # (e, chains) of the epoch before the last switch
     holder = None                   # the accepter, until the offerer's first frame of e+1
     open_queries = {}
-    sent, received = set(), set()   # request ids: sealed by A; delivered to W
+    sent = set()                    # request ids sealed by A
     record = SentRecord()           # what A may still ask about (§6.4)
+    wallet = WalletRequests()       # what W received and answered
     swap_sent = set()               # the ids in `sent` that are swap requests (SWAP §2)
-    for s in c["session"]:
+    for s in steps:
         ty = s["type"]
         if holder is not None and s["from"] != holder:
             holder = None           # the offerer has switched and sent in e+1
@@ -1013,31 +1274,51 @@ def check_case(c):
         se, sep = prev if ty == 0x20 and holder == s["from"] else (e, ep)
         d = sep["aw"] if s["from"] == "app" else sep["wa"]
         mid, mk = d.next(se)
+        if s["from"] == "wallet":
+            assert not first or ty in (0x19, 0x20), "ConfirmFirst"
+            first = False
+            confirmed = confirmed or s.get("delivered", True)
+        assert ty not in (0x10, 0x16) or confirmed, "NotConfirmed"
         if ty == 0x10:
-            body = b(s["request_id"]) + str16(s["uri"])
+            body = payment_request(b(s["request_id"]), s["uri"], i["caps"], s.get("expires"))
+            assert parse_payment_request(body, i["caps"]) == (b(s["request_id"]), s["uri"], s.get("expires")), "request fields"
             assert request_code(code_key, b(s["request_id"])) == s["code"], "RequestCode"
             record.send(s["request_id"])
             sent.add(s["request_id"])
             if s.get("delivered", True):
-                received.add(s["request_id"])
+                wallet.receive(s["request_id"])
         elif ty == 0x16:
             assert s["request_id"] not in sent, "DuplicateRequest"
             fields = (b(s["request_id"]), s["zat"], s["asset"], s["recipient"], s["label"])
-            body = swap_request(*fields, i["max_zat"])
-            assert parse_swap_request(body, i["max_zat"]) == fields, "swap request fields"
+            end = (s.get("expires"), s.get("owed"))
+            body = swap_request(*fields, i["max_zat"], i["caps"], *end)
+            assert parse_swap_request(body, i["max_zat"], i["caps"]) == (*fields, *end), "swap request fields"
             assert body.hex() == s["body"], "swap request body"
             record.send(s["request_id"])
             sent.add(s["request_id"])
             swap_sent.add(s["request_id"])
-            received.add(s["request_id"])
+            if s.get("delivered", True):
+                wallet.receive(s["request_id"])
+        elif ty == 0x18:
+            body = request_withdraw(b(s["request_id"]))
+            assert parse_request_withdraw(b(s["body"]), i["caps"]) == body, "withdraw body"
+            record.withdraw(s["request_id"])
+            if s.get("signing"):
+                wallet.sign(s["request_id"])
+            if s.get("delivered", True):
+                got = WITHDRAW_OUTCOME[wallet.withdraw(s["request_id"])]
+                assert got == s["outcome"], "WithdrawOutcome %s here, %s in the core" % (got, s["outcome"])
         elif ty == 0x17:
             assert s["request_id"] in swap_sent, "ResultKind"
             fields = (b(s["request_id"]), s["status"], b(s["txid"]), s["provider"], s["deposit_address"],
                       s["deposit_memo"], s["reference"], s["reason"])
-            body = swap_result(*fields)
-            assert parse_swap_result(b(s["body"])) == fields, "swap result fields"
+            body = swap_result(*fields, i["caps"], s.get("quoted"))
+            assert parse_swap_result(b(s["body"]), i["caps"]) == (*fields, s.get("quoted")), "swap result fields"
+            details_of[s["request_id"]] = tuple(s.get(k) for k in DETAILS)
             assert body.hex() == s["body"], "swap result body"
-            record.answered(s["request_id"])
+            wallet.answer(s["request_id"], s["status"])
+            if s.get("delivered", True):
+                record.answered(s["request_id"])
         elif ty == 0x11:
             assert s["request_id"] not in swap_sent, "ResultKind"
             fields = (b(s["request_id"]), s["status"], b(s["txid"]), s["reason"])
@@ -1045,7 +1326,9 @@ def check_case(c):
             body = payment_result(*fields)
             assert parsed == fields, "result fields"
             assert body.hex() == s["body"], "result body"
-            record.answered(s["request_id"])
+            wallet.answer(s["request_id"], s["status"])
+            if s.get("delivered", True):
+                record.answered(s["request_id"])
         elif ty == 0x12:
             assert record.may_query(s["request_id"]), "UnknownRequest"
             body = request_status_query(b(s["query_id"]), b(s["request_id"]))
@@ -1054,10 +1337,14 @@ def check_case(c):
             open_queries[s["query_id"]] = ("request", s["request_id"])
         elif ty == 0x13:
             fields = (b(s["query_id"]), b(s["request_id"]), s["state"], b(s["txid"]), s["height"])
-            assert s["state"] != 6 or s["request_id"] not in received, "UnknownForReceived"
-            parsed = parse_request_status_answer(b(s["body"]))
-            body = request_status_answer(*fields)
-            assert parsed == fields, "answer fields"
+            is_swap, details = s["request_id"] in swap_sent, tuple(s.get(k) for k in DETAILS)
+            parsed = parse_request_status_answer(b(s["body"]), is_swap, i["caps"])
+            body = request_status_answer(*fields, is_swap, i["caps"], details)
+            assert parsed == (*fields, details), "answer fields"
+            assert not any(details) or same_details(details_of.get(s["request_id"], details), details), "SecondDetails"
+            wallet.state_rules(s["request_id"], s["state"])
+            if s["state"] == 6:
+                wallet.see(s["request_id"])
             assert body.hex() == s["body"], "answer body"
             assert open_queries.pop(s["query_id"], None) == ("request", s["request_id"]), "AnswerMismatch"
         elif ty == 0x14:
@@ -1094,7 +1381,12 @@ def check_case(c):
             assert xwing_decaps(body, rekey_sk) == ss
             if not s.get("delivered", True):
                 lost_accept = (b(s["eseed"]), ss, body)
+        elif ty == 0x19:
+            parse_pairing_confirmed(b(s["body"]), i["caps"])
+            body = b""
         else:
+            if s["from"] == "wallet":
+                wallet.revoke(sent=True)
             body = b""
         f = session_frame(mk, mid, ty, body)
         assert (mid.hex(), f.hex()) == (s["id"], s["frame"]), "session step type %#x" % ty

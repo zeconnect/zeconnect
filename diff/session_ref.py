@@ -5,7 +5,14 @@ epoch has a send chain and a receive chain with its stored skipped keys.
 Replays a run written by core/examples/gen_session.rs: every frame a side
 sends is derived here from the side's own send chain and compared, and
 every delivery is decided here (opened in which epoch, or refused, and
-what it does) and compared with the outcome the core reported.
+what it does) and compared with the outcome the core reported. In a run
+whose wallet set `lifecycle` (its `caps`) the wallet confirms the pairing
+before the app asks for a payment, and the app withdraws requests that are
+pending, answered and not yet received (§6.7): the wallet's record of
+requests decides what each does and whether a request that arrives later is
+refused. A Revoke that opens under the previous epoch leaves the session
+readable until an "end" step, which may come only once no frame waits under
+the current epoch's next 65 ids; the side sends nothing more (§5.4).
 
 python -I session_ref.py runs.json
 """
@@ -24,7 +31,12 @@ H, HKDF, hkdf_expand, aead, aead_open = ref.H, ref.HKDF, ref.hkdf_expand, ref.ae
 u32, u64, block, unblock, FRAME = ref.u32, ref.u64, ref.block, ref.unblock, ref.FRAME
 
 MAX_SKIP = 64                       # §5.2
-SEEN = {"skipped ahead": 0, "opened from store": 0, "store full": 0, "beyond window": 0}
+SEEN = {"skipped ahead": 0, "opened from store": 0, "store full": 0, "beyond window": 0,
+        "withdrawn while pending": 0, "withdrawn once answered": 0, "withdrawn before received": 0,
+        "refused after its withdrawal": 0, "pairing confirmed": 0,
+        "revoked in the previous epoch": 0, "result read before the end": 0}
+WITHDRAWN = {"withdrawn": "withdrawn while pending", "answered": "withdrawn once answered",
+             "unseen": "withdrawn before received"}
 
 
 def frame_id(mb, e, n):             # §5.2
@@ -96,8 +108,15 @@ class Epoch:
 
 
 class Side:
-    def __init__(self, role, root):
-        self.role, self.root = role, root
+    def __init__(self, role, root, caps):
+        self.role, self.root, self.caps = role, root, caps
+        self.sent, self.requests = ref.SentRecord(), ref.WalletRequests()   # the app's; the wallet's
+        self.lifecycle = bool(caps & ref.CAP_LIFECYCLE)
+        self.confirmed = not self.lifecycle     # the app: a frame of the wallet's opened
+        self.told = False                       # the app: a PairingConfirmed opened
+        self.first = self.lifecycle             # the wallet: no frame sent yet
+        self.ending = False                     # a Revoke opened under the previous epoch
+        self.queries = {}                       # open queries: query id -> request id (§6.4)
         self.cur, self.prev = Epoch(0, root, role), None
         self.revoked = False
         self.rekey_seed = None      # the outstanding RekeyOffer's key seed
@@ -119,7 +138,12 @@ class Side:
 
     def send(self, s):
         assert not self.revoked
+        assert not self.ending, "SendWhileEnding"
         ty, draws = s["type"], [bytes.fromhex(d) for d in s["draws"]]
+        ref.direction_rules(ty, self.role)
+        if self.role == "wallet":
+            assert not self.first or ty in (0x19, 0x20), "ConfirmFirst"
+            self.first = False
         if ty == 0x30:
             if self.rekey_seed is None:
                 assert [len(d) for d in draws] == [32], "offer draws"
@@ -127,7 +151,12 @@ class Side:
             else:
                 assert draws == [], "a re-sent offer draws nothing"
             body = ref.xwing_public(self.rekey_seed)
+        elif ty == 0x19:
+            ref.parse_pairing_confirmed(b"", self.caps)
+            body = b""
         elif ty == 0x20:
+            if self.role == "wallet":
+                self.requests.revoke(sent=True)
             body = b""
         else:
             body = None
@@ -142,8 +171,53 @@ class Side:
             assert mid.hex() == s["id"], "id of type %#x" % ty
             pt = try_open(mk, mid, bytes.fromhex(s["frame"]))
             assert pt is not None and unblock(pt)[0] == ty, "frame of type %#x" % ty
+            self.sent_body(ty, unblock(pt)[1:])
         if ty == 0x20:
             self.wipe()
+
+    def sent_body(self, ty, body):
+        """The rules a request, a withdrawal or a result keeps when sent."""
+        if ty == 0x10:
+            assert self.confirmed, "NotConfirmed"
+            self.sent.send(ref.parse_payment_request(body, self.caps)[0])
+        elif ty == 0x18:
+            self.sent.withdraw(ref.parse_request_withdraw(body, self.caps))
+        elif ty == 0x11:
+            request_id, status, _, _ = ref.parse_payment_result(body)
+            self.requests.answer(request_id, status)
+        elif ty == 0x12:
+            assert self.caps & ref.CAP_QUERIES, "QueriesUnsupported"
+            assert self.sent.may_query(body[16:]), "UnknownRequest"
+            self.open_query(body)
+        elif ty == 0x13:
+            query_id, request_id, state = ref.parse_request_status_answer(body, False, self.caps)[:3]
+            assert self.queries.pop(query_id, None) == request_id, "AnswerMismatch"
+            self.requests.state_rules(request_id, state)
+            if state == 6:
+                self.requests.see(request_id)
+
+    def open_query(self, body):
+        """§6.4: at most 16 open queries; another forgets the oldest."""
+        assert len(body) == 32 and body[:16] not in self.queries, "DuplicateQuery"
+        self.queries[body[:16]] = body[16:]
+        if len(self.queries) > 16:
+            del self.queries[next(iter(self.queries))]
+
+    def received_request(self, ty, body):
+        """The wallet's outcome for a 0x10 or 0x18 body (§6.2 rule 11, §6.7)."""
+        if ty == 0x10:
+            request_id = ref.parse_payment_request(body, self.caps)[0]
+            unseen = request_id in self.requests.unseen
+            try:
+                self.requests.receive(request_id)
+            except AssertionError as e:
+                assert str(e) == "DuplicateRequest"
+                SEEN["refused after its withdrawal"] += unseen
+                return "Malformed"
+            return "request"
+        what = self.requests.withdraw(ref.parse_request_withdraw(body, self.caps))
+        SEEN[WITHDRAWN[what]] += 1
+        return ref.WITHDRAW_OUTCOME[what]
 
     def receive(self, s):
         """(outcome as the core names it, reply frame or None)."""
@@ -162,21 +236,57 @@ class Side:
             self.sent_accept = None
         body = unblock(pt)
         ty, body = body[0], body[1:]
+        self.confirmed = True
         if ty == 0x20:
             assert body == b""
+            self.requests.revoke(sent=False)
+            if in_prev:
+                self.ending = True
+                SEEN["revoked in the previous epoch"] += 1
+                return "ending", None
             self.wipe()
             return "revoked", None
+        if ty == 0x19:
+            if self.role == "wallet":
+                return "WrongDirection", None
+            ref.parse_pairing_confirmed(body, self.caps)
+            again, self.told = self.told, True
+            SEEN["pairing confirmed"] += not again
+            return ("ignored" if again else "confirmed"), None
+        if ty == 0x30 and self.ending:
+            return "ignored", None                # §5.4: it has no answer
         if in_prev and ty == 0x30:
             if self.sent_accept is not None and H(body) == self.sent_accept[0]:
                 return "rekeyed %d reply" % self.cur.e, self.seal_in(self.prev, 0x31, self.sent_accept[1])
             return "ignored", None
         if in_prev and ty == 0x31:
             return "ignored", None
-        if ty == 0x10:
-            return ("request" if self.role == "wallet" else "WrongDirection"), None
+        if ty in (0x10, 0x12, 0x18):
+            if self.role == "app":
+                return "WrongDirection", None
+            if ty == 0x12:
+                assert self.caps & ref.CAP_QUERIES, "QueriesUnsupported"
+                self.open_query(body)
+                got = "other"
+            else:
+                got = self.received_request(ty, body)
+            # §5.4 has W answer and sign nothing now, and does not say whether
+            # the host still hears of what it read
+            return (got + "|ignored" if self.ending else got), None
         if ty == 0x11:
-            return ("result" if self.role == "app" else "WrongDirection"), None
+            if self.role == "wallet":
+                return "WrongDirection", None
+            self.sent.answered(ref.parse_payment_result(body)[0])
+            SEEN["result read before the end"] += self.ending
+            return "result", None
+        if ty == 0x13:
+            if self.role == "wallet":
+                return "WrongDirection", None
+            query_id, request_id, state, txid = ref.parse_request_status_answer(body, False, self.caps)[:4]
+            assert self.queries.pop(query_id, None) == request_id, "AnswerMismatch"
+            return ("other" if self.sent.told(request_id, state, txid) else "ignored"), None
         if ty == 0x30:
+            assert self.role == "app" or not self.first, "ConfirmFirst"
             if self.role == "wallet" and self.rekey_seed is not None:
                 return "ignored", None            # the wallet wins the tie
             draws = [bytes.fromhex(d) for d in s["draws"]]
@@ -192,20 +302,37 @@ class Side:
             return "rekeyed %d -" % self.cur.e, None
         return "Malformed", None
 
+    def end(self, waiting):
+        """§5.4: the deletion a Revoke under the previous epoch asks for, once
+        the current epoch's next MAX_SKIP + 1 ids are empty."""
+        assert self.ending and not self.revoked, "EndWithoutRevoke"
+        chain = self.cur.recv
+        ids = {frame_id(chain.mb, chain.e, chain.n + k).hex() for k in range(MAX_SKIP + 1)}
+        assert not ids & waiting, "EndedEarly"
+        self.wipe()
+
 
 def check_run(r):
-    root = bytes.fromhex(r["root"])
-    sides = {"app": Side("app", root), "wallet": Side("wallet", root)}
+    root, caps = bytes.fromhex(r["root"]), r["caps"]
+    sides = {"app": Side("app", root, caps), "wallet": Side("wallet", root, caps)}
+    waiting = set()                 # ids of frames at the mailbox
     for n, s in enumerate(r["steps"]):
         side = sides[s["side"]]
         if s["op"] == "send":
             side.send(s)
+            waiting.add(s["id"])
+        elif s["op"] == "lost":
+            waiting.discard(s["id"])
+        elif s["op"] == "end":
+            side.end(waiting)
         elif s["op"] == "deliver":
             got, reply = side.receive(s)
-            assert got == s["outcome"], "step %d: %s here, %s in the core" % (n, got, s["outcome"])
+            assert s["outcome"] in got.split("|"), "step %d: %s here, %s in the core" % (n, got, s["outcome"])
             want = s.get("reply")
             have = None if reply is None else {"id": reply[0].hex(), "frame": reply[1].hex()}
             assert have == want, "step %d: reply differs" % n
+            if have is not None:
+                waiting.add(have["id"])
 
 
 def main():
