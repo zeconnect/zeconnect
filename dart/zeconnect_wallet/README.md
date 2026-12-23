@@ -268,8 +268,24 @@ Coming from v0.1.1:
   own, and `ZeconnectSession` takes your HTTP client.
 - Sessions v0.1.1 saved load; v0.1.1 cannot load what this version saves.
 
-That is the whole setup: no Rust, no NDK, no changes to the Xcode project
-or the Gradle files. Building the app fetches the zeconnect_ffi release
+The iOS app targets iOS 15 or later: set `IPHONEOS_DEPLOYMENT_TARGET` to
+15.0 in the Xcode project and, with CocoaPods, `platform :ios, '15.0'` in
+`ios/Podfile`. An Xcode that builds for iOS 15 and later only also refuses
+a pod with a lower target; set the pods' target in the Podfile:
+
+```ruby
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    flutter_additional_ios_build_settings(target)
+    target.build_configurations.each do |config|
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+    end
+  end
+end
+```
+
+That is the whole setup: no Rust, no NDK, no changes to the Gradle files.
+Building the app fetches the zeconnect_ffi release
 library for the package's version from the GitHub release
 `zeconnect_wallet-v<version>`, and accepts it only when its SHA-256 is the
 one [`native/SHA256SUMS`](native/SHA256SUMS) pins: other bytes fail the
