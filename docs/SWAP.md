@@ -133,6 +133,8 @@ SwapPaymentRequest (0x16): request_id [16]  random
                            recipient  str16  1..=128  the recipient's address on that chain, a CAIP-10
                                                       account_address
                            label      str16  0..=96   who is paid; empty for none
+                           expires    u64    present exactly when W set `withdraw`: unix seconds,
+                                             above 0 (CONNECT §6.7)
 SwapPaymentResult (0x17):  request_id      [16]
                            status          u8     as CONNECT §6.3: 0 broadcast, 1 declined, 2 not built, 3 built, not sent
                            txid            [32]   as CONNECT §6.3, explorer byte order
@@ -200,7 +202,8 @@ Rules for the sender, re-checked by the receiver before it shows anything:
 7. **Request ids** are shared with CONNECT §6.2: one id space, one duplicate rule,
    one pending limit. A swap request has a request code (CONNECT §6.2.1) as a
    payment request does, and a RequestStatusQuery (CONNECT §6.4) asks about it as
-   about any other; its txid is the deposit's.
+   about any other; its txid is the deposit's. It expires and is withdrawn
+   as a payment request is (CONNECT §6.7); W answers with a SwapPaymentResult.
 
 A request that fails rule 1, 2, 4 or 7, or whose `asset` or `recipient` breaks
 the grammar of rule 3, is dropped without a result, as CONNECT §6.3 says of a

@@ -108,7 +108,10 @@ a payment but cannot make one without the person's approval on the wallet.
 
 - **Directory.** It sees fixed-size frames under ids that are used once and
   derived from secrets of the session, so it cannot link two frames of a
-  session by their ids or tell message types apart by size. It sees the
+  session by their ids or tell message types apart by size. By timing it
+  can: a reader asks for up to 65 coming ids of one direction at once when it
+  starts (§5.2), and a directory that groups those requests links the frames
+  later stored under them (§8). It sees the
   timing of each PUT, GET and DELETE, which shows when a reader saved a
   frame, and it can tell a handshake message-1 frame from other frames,
   because X25519 points and ML-KEM ciphertexts are not encoded to look
@@ -137,7 +140,11 @@ a payment but cannot make one without the person's approval on the wallet.
   statements, not proofs about the chain.
 - **The chain.** Every payment goes to an Orchard receiver, paid into the
   Ironwood pool (§6.2);
-  how the wallet funds the transaction is its own choice. The optional swap
+  how the wallet funds the transaction is its own choice. A transaction's
+  number of Actions is public, and one that pays n recipients has at least n
+  outputs, so the chain shows an upper bound on how many people a request
+  paid. Each payee sees the same transaction, and so learns that bound too.
+  The optional swap
   extension [^draft-keerthi-chandan-zeconnect-swaps] is the one path on which
   a paired wallet pays a transparent output; a wallet that does not implement
   it carries no swap.
@@ -494,7 +501,18 @@ save restores the earlier state, and a frame sealed again from it takes the
 same message key, nonce and id as the one that was lost: two plaintexts
 under one ChaCha20-Poly1305 key and nonce, and a second PUT to an id
 already used. Frames sealed from saved state that have not yet left are
-kept with that state and sent after a restore. This holds for the frames of
+kept with that state and sent after a restore.
+
+The same holds for an older copy of the state from anywhere else. A device
+backup, a copied device or a synced keychain that brings back a session as it
+was before its last sealed frame makes the session reuse that frame's key,
+nonce and id. A side MUST keep the session state out of backups and out of
+storage that moves to another device, and MUST NOT run one session from two
+copies. On iOS that is a Keychain item with a `ThisDeviceOnly` accessibility;
+on Android, storage excluded from backup and device transfer. A person who
+restores a device pairs again.
+
+This holds for the frames of
 a session. The state of a handshake MUST NOT be saved: a side that stops
 before the pairing ends starts again with a new offer (§8), so no handshake
 frame is sealed twice from one state.
@@ -539,7 +557,11 @@ Clients reach the directory only through its Oblivious HTTP gateway,
 by way of a relay operated by a party other than the directory's (§3.1),
 so that no single server sees both the client's IP address and its
 mailbox ids. A directory serves no other HTTP route to the operations
-above. Clients MUST NOT send a push notification per message.
+above. Clients MUST NOT send a push notification per message, which would
+show its sender and the push service when each message was sent. A wallet
+therefore learns of a request only when it next reads the mailbox: an app
+that sent one SHOULD tell the person to open the wallet, and shows the
+request as waiting until it is answered.
 
 Handshake ids are derived from the offer secret:
 
@@ -811,7 +833,11 @@ seeing frames once that many in a row are lost. A receiver therefore polls
 the next `MAX_SKIP` + 1 ids of each live epoch on its first poll after it
 starts and at least every 30 minutes after. A frame this side has to send
 SHOULD NOT wait for that poll to finish; a poll stopped for one does not
-count, and the next poll reads those ids again. Each message
+count, and the next poll reads those ids again. Between those polls a
+receiver reads the next id, and after a frame the one that follows. Every
+read costs 9511 bytes, so it SHOULD read often only while an answer is
+likely (a pairing, or the minutes after a frame was sent or received or the
+program came to the front) and less often otherwise. Each message
 key and chain key is deleted once used. A frame that fails to open is
 discarded and the expected counter does not advance. A frame whose AEAD
 opens is consumed and deleted whatever its body: a body that is refused does
@@ -910,8 +936,8 @@ requires a new offer.
 ## 6. Bodies
 
 Encoding is strict and deterministic: fields in the order listed, no
-optional fields other than one whose presence a capability bit decides
-(§6.1 `max_payments`), `str16` = `u16 length || UTF-8` (limits count bytes), lists = `u16 count ||
+optional fields other than those whose presence a capability bit decides
+(§6.1 `max_payments`, §6.2 and SWAP §2 `expires`), `str16` = `u16 length || UTF-8` (limits count bytes), lists = `u16 count ||
 items`. Trailing bytes, invalid UTF-8 and unknown types MUST be refused.
 
 ### 6.1 Hellos
@@ -925,6 +951,7 @@ WalletHello: wallet_name str16 (1..=64)
                                  bit 4 swaps (takes swap payment requests, §6.6),
                                  bit 5 handoffReturn (takes the return of §2.2),
                                  bits 6 and 7 reserved for the access extension (zeconnect docs/ACCESS.md),
+                                 bit 8 withdraw (requests carry `expires` and can be withdrawn, §6.7),
                                  other bits MUST be zero
              max_payments u16    present exactly when bit 3 is set: the most payments
                                  W takes in one request (§6.2 rule 10), 2..=65535
@@ -1008,6 +1035,7 @@ there is no declared limit beyond the protocol's own: rule 4, the
 ```
 request_id [16]  random
 uri        str16  a ZIP 321 URI, at most 3800 bytes
+expires    u64    present exactly when W set `withdraw`: unix seconds, above 0 (§6.7)
 ```
 
 The URI carries one or more payments (ZIP 321 [^zip-0321] `address.N`, `amount.N`,
@@ -1044,7 +1072,11 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    a request with more than one payment to a wallet as a plain `zcash:` URI
    or QR code.
 6. **Memos.** Nothing depends on a memo arriving; payments are matched by
-   txid and amount.
+   txid and amount. A payment's `memo` MUST be text the wallet can show: the
+   UTF-8 text form of ZIP 302 [^zip-0302], held to the characters of rule 8
+   with U+000A (line feed) also allowed. A memo of any other form, or one that
+   breaks this, MUST be refused with the whole request. The ZIP 302 "no memo"
+   encoding and an empty text are no memo.
 7. **Orchard receivers need `nu63`.** A request MUST NOT include a payee
    whose address has an Orchard receiver (typecode `0x03`) unless the
    wallet's WalletHello set `nu63`. Every address rule 1 accepts has one, so
@@ -1080,7 +1112,9 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    pool and never to its Sapling or transparent receiver, as one output per
    payment, with no payment merged with another,
    split, re-routed or changed in amount, and no output added other than
-   change to the wallet's own account and the fee. A wallet that cannot
+   change to the wallet's own account and the zero-value outputs that pad a
+   shielded bundle, which pay nobody. Beyond that it spends only the fee. A
+   wallet that cannot
    build that transaction — a fee rule, a missing pool, too many outputs —
    MUST refuse the whole request (§6.3 status 2) and builds nothing else in its
    place.
@@ -1102,6 +1136,13 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    pending — sent or received without a result. A MUST refuse to send a
    request while 1024 of its own are pending, and W MUST refuse a request
    received while 1024 are pending; the refused request is never shown.
+13. **Shown before approval.** The wallet's approval screen MUST show, for
+   every payment, the amount, the address (shortened only where the whole
+   address can be opened from the same screen), the label as A's name for the
+   payee, and the whole memo and ZIP 321 `message`; and for the request, the
+   total, the fee, and `app_name` as a name the app gave itself. A wallet that
+   sends the payee a memo MUST have shown that memo. A wallet that cannot show
+   a part of the request MUST refuse the whole request (status 2).
 
 A plain single-payee `zcash:` URI (rule 5) goes to a wallet that declared
 no capabilities, so rule 7 does not apply to it; ZIP 326 binds that wallet
@@ -1155,7 +1196,7 @@ reason     str16  0..=200 bytes; empty when status 0
 |---|---|---|---|
 | 0 broadcast | handed to the network | yes | record it as sent (by txid) |
 | 1 declined | the person declined on the wallet's approval screen | no | ask again |
-| 2 not built | refused before any transaction was built (funds, a policy of the wallet's own, an error) | no | ask again |
+| 2 not built | refused before any transaction was built (funds, a policy of the wallet's own, an error), or expired or withdrawn before it was signed (§6.7) | no | ask again |
 | 3 built, not sent | built and signed, not known to have reached the network | yes | neither |
 
 A request that decrypts but fails the receiver's re-check of §6.2 is
@@ -1330,6 +1371,46 @@ them, are specified by the optional swap extension
 [^draft-keerthi-chandan-zeconnect-swaps]. A wallet that does
 not implement it leaves `swaps` unset and MUST refuse type 0x16 (§7).
 
+### 6.7 Expiry and withdrawal (A → W type 0x18)
+
+A request waits at the mailbox and on the wallet until the person answers
+it. By then its amount may be out of date, or the debt settled another way.
+A wallet that set `withdraw` takes both an end time with each request and a
+withdrawal of one already sent.
+
+```
+RequestWithdraw (0x18): request_id [16]  a request A sent, without a result
+```
+
+**Expiry.** To a W that set `withdraw`, every request (0x10 and 0x16) ends
+with `expires`; to one that did not, a request carries no `expires`. A SHOULD
+set it no later than the amount stays right, and at most 14 days (R, §3)
+ahead. A receiver MUST refuse a request whose `expires` is 0. Once its own
+clock is past `expires`, W MUST NOT offer the request for approval or begin
+to sign it, and answers it with status 2.
+
+**Withdrawal.** A MAY send RequestWithdraw for a request that has no result
+yet, to a W that set `withdraw`; it MAY send it again. W acts on it by what
+it has done with the request:
+
+- Pending, and nothing signed for it: W MUST take it off its approval screen,
+  MUST NOT sign it afterwards, and answers it with status 2.
+- Signing begun, or a transaction signed: the withdrawal changes nothing. W
+  answers the request as it would have (§6.3), under the in-doubt rule.
+- Answered already: ignored.
+- Never received in this session: W records the id as seen (§6.2 rule 11),
+  so the request is refused if it arrives later, and sends no answer. A
+  RequestStatusQuery (§6.4) is answered 6.
+
+W MUST refuse a RequestWithdraw when it did not set `withdraw`.
+
+**Neither ends a request by itself.** `expires` is judged by W's clock, and a
+withdrawal can cross the person's approval. A MUST NOT record a request as
+unpaid, or ask for the payment again, because its `expires` passed or it sent
+a withdrawal: the request stays pending until a result of status 1 or 2, or
+an answer of 1, 2, 5 or 6 (§6.4), says so. A withdrawn request that comes
+back with status 0 was paid.
+
 ## 7. Type registry
 
 | Type | Name | Direction |
@@ -1342,6 +1423,7 @@ not implement it leaves `swaps` unset and MUST refuse type 0x16 (§7).
 | 0x15 | TxStatusAnswer | W → A |
 | 0x16 | SwapPaymentRequest | A → W, only if W set `swaps` (§6.6) |
 | 0x17 | SwapPaymentResult | W → A (§6.6) |
+| 0x18 | RequestWithdraw | A → W, only if W set `withdraw` (§6.7) |
 | 0x20 | Revoke | either |
 | 0x30 | RekeyOffer | either |
 | 0x31 | RekeyAccept | either |
@@ -1354,6 +1436,7 @@ fixes the offer, the handshake and the frame format; message types inside
 a session are added under a WalletHello capability, as `multiRecipient`
 gates a request with several payments and `nu63` gates every payment request;
 `maxPayments` adds a WalletHello field and limits requests (§6.2 rule 10).
+`withdraw` adds `expires` to both requests and gates 0x18 (§6.7).
 A sends 0x16 only to a wallet that set `swaps`. A sends 0x12 and 0x14 only to a
 wallet that set `queries`, so a wallet
 that predates them never receives a type it cannot parse; a wallet that
@@ -1374,11 +1457,18 @@ The limits of what §1–§7 protect:
   directory links the two requests to each other, and learns that some
   writer and some reader share a session. It cannot tell who either is
   (it sees no client address), nor link that id to another of the session
-  by the ids alone; GETs a poll sends together (§5.2) can be linked by
-  their timing.
-  Letting frames expire in place of DELETE would not change this: the GET
-  names the id already. It would hide only when a frame was saved, at the
-  cost of the directory holding every frame for R.
+  by the ids alone.
+- GETs a poll sends together can be linked by their timing. The poll a
+  receiver makes when it starts, and at least every 30 minutes, names the
+  next 65 ids of each live epoch (§5.2). A directory that groups those
+  requests can link up to 65 coming frames of that direction to each other,
+  until ids beyond them are used. It learns that they belong to one session,
+  not whose. The ids of the other direction are asked for by the other side.
+  The poll is what finds frames after a gap; spreading it out would leave a
+  wallet that is open for seconds at a time never finishing it.
+- Letting frames expire in place of DELETE would not hide which reader took
+  a frame: the GET names the id already. It would hide only when a frame was
+  saved, at the cost of the directory holding every frame for R.
 - Timing of PUT, GET and DELETE is visible to the directory. A DELETE
   follows the reader's GET of the same id once the frame is saved, so the
   directory learns that the caller of that GET kept the frame and how long
@@ -1443,6 +1533,11 @@ The limits of what §1–§7 protect:
   An app or web page stopped before the pairing ends starts again with a
   new offer, and the wallet drops the old one when it expires by its own
   clock, at most 600 s after it was made (§2). A paired session is saved and survives.
+- `app_name` is not authenticated: any program can call itself by another's
+  name in its offer and its AppHello. The confirmation code shows that W is
+  paired with the program that showed the offer, not who made it. W shows the
+  name as the app's own claim (§6.2 rule 13), and the person's approval of
+  each payment is what limits a false one.
 - An app that sends W the intent of §2.1 learns W's WalletHello once W
   starts the handshake, before the person confirms.
 - A pairing of §2.2 compares no code. A confirms only a session W approved
@@ -1488,6 +1583,9 @@ The limits of what §1–§7 protect:
   wallet answers from what this session received: one that answers from a
   record shared across sessions tells a second app about a request the
   first app sent, given its 128-bit id.
+- A request not yet answered can be approved for as long as W holds it. With
+  a W that set `withdraw`, its `expires` ends that and A can take it back
+  (§6.7); with one that did not, only Revoke does.
 - PUTs carry no credential and no proof of work (§3). The reference
   directory holds at most `--max-frames` frames (100 000 by default) and
   answers 503 when full, so clients that fill it (about 530 MB of requests
@@ -1596,8 +1694,11 @@ Each design is described at the revision named in [References].
   method, and the message size, which is not padded. Account ids follow
   CAIP-10 [^caip-10], at most 128 characters, so a Unified Address with
   Orchard, Sapling and transparent receivers (213 characters) is not an
-  account id. A Zcash profile over it [^noir] requires a balance method and
-  signs messages with a transparent secp256k1 key.
+  account id. A Zcash profile over it [^noir] returns the transaction id of a
+  payment to the app. It requires a balance method and signs messages with a
+  transparent secp256k1 key. Its own status table lists no wallet verified
+  over WalletConnect; the adapter's other route is a provider a browser
+  extension injects.
 - **Nostr Wallet Connect** [^nip-47] puts the client's secret key in the
   connection URI and encrypts with NIP-44 between static keys; NIP-44
   lists no forward secrecy and no post-quantum security among its
@@ -1716,6 +1817,8 @@ In `core/tests/vectors/`:
 
 [^zip-0273]: [ZIP 273: Post-Quantum Transparent Protocol, draft](https://zips.z.cash/zip-0273)
 
+[^zip-0302]: [ZIP 302: Standardized Memo Field Format](https://zips.z.cash/zip-0302)
+
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](https://zips.z.cash/zip-0316)
 
 [^zip-0320]: [ZIP 320: Defining an Address Type to which funds can only be sent from Transparent Addresses](https://zips.z.cash/zip-0320)
@@ -1798,7 +1901,7 @@ In `core/tests/vectors/`:
 
 [^caip-10]: [CAIP-10: Account ID Specification](https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-10.md)
 
-[^noir]: [Zcash wallet adapter, NoirWallet/zcash-wallet-adapter at d4bb371](https://github.com/NoirWallet/zcash-wallet-adapter/tree/d4bb371)
+[^noir]: [Zcash wallet adapter, NoirWallet/zcash-wallet-adapter at 4ee626c](https://github.com/NoirWallet/zcash-wallet-adapter/tree/4ee626c)
 
 [^nip-47]: [NIP-47: Nostr Wallet Connect](https://github.com/nostr-protocol/nips/blob/master/47.md)
 
