@@ -27,6 +27,10 @@ class MailboxException implements Exception {
   final int status;
   final String what;
 
+  /// A PUT refused because other bytes hold its id (§3): the frame can
+  /// never be stored, however often it is sent.
+  bool get idTaken => status == 409;
+
   @override
   String toString() => 'mailbox $what failed ($status)';
 }

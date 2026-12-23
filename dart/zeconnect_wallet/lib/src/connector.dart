@@ -1005,12 +1005,20 @@ class WalletConnector extends ChangeNotifier {
   }
 
   /// Sends the outbox in order. Frames no completed save holds are saved
-  /// first; a save that fails sends nothing.
+  /// first; a save that fails sends nothing. A frame whose id other bytes
+  /// hold ([MailboxException.idTaken]) is dropped, with [lastError] set, and
+  /// the frames after it are sent: the app misses it as it misses a frame
+  /// the directory lost, and asks what became of a request (§6.4).
   Future<void> _flush() async {
     if (_outbox.any((f) => !_durable.contains(f))) await _save();
     while (_outbox.isNotEmpty) {
       final f = _outbox.first;
-      await _mailbox(f.relay).put(f.id, f.frame);
+      try {
+        await _mailbox(f.relay).put(f.id, f.frame);
+      } on MailboxException catch (e) {
+        if (!e.idTaken) rethrow;
+        lastError = e;
+      }
       _outbox.removeAt(0);
       await _save();
     }

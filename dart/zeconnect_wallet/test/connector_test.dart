@@ -386,6 +386,34 @@ void main() {
     expect(ev.result.status, ResultStatus.declined);
   });
 
+  test('an answer whose id other bytes hold is dropped; the answers after it are sent', () async {
+    final (w, app, st) = await paired();
+    final first = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 7, label: null)]);
+    await nextRequest(w);
+    // Another sender's frame at the id the wallet's next answer goes to: the
+    // first one the app polls.
+    final taken = app.session!.pollIds(4).ids.first;
+    final mb = Mailbox(server.route);
+    await mb.put(taken, Uint8List(frameLen));
+    expect(await w.answer(first, const Declined()), isA<Done<void>>());
+    expect(w.outboxLength, 0);
+    expect((w.lastError as MailboxException).idTaken, isTrue);
+    expect(WalletState.decode((await st.read())!).outbox, isEmpty);
+    // The next answer still reaches the app, past the lost one.
+    final second = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 8, label: null)]);
+    await nextRequest(w);
+    expect(await w.answer(second, const Declined('no')), isA<Done<void>>());
+    final past = app.session!.pollIds(4).ids[1];
+    final ev = app.session!.receive(Fetched(id: past, frame: (await mb.get(past))!)) as EventPaymentResult;
+    expect((hexOf(ev.result.requestId), ev.result.reason), (hexOf(second), 'no'));
+    // An earlier attempt of the same frame at its id counts as stored.
+    final same = Uint8List(frameLen)..[0] = 1;
+    final id = Uint8List.fromList(List.filled(16, 9));
+    await mb.put(id, same);
+    await mb.put(id, same);
+    mb.close();
+  });
+
   test('each answer reaches the app: broadcast, declined, not built, built unsent', () async {
     final (w, app, _) = await paired();
     final txid = Uint8List.fromList(List.filled(32, 0xab));
