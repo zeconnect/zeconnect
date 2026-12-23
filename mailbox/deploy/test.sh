@@ -112,8 +112,12 @@ mailbox_lane() {
   check "$v mailbox runs as its user" "$(docker exec $c ps -o user:32= -C zeconnect-mailbox | tr -d ' \n')" "zeconnect-mailbox"
   check "$v front runs as its user" "$(docker exec $c ps -o user:32= -C zeconnect-tls-front | tr -d ' \n')" "zeconnect-front"
   check "$v front reserves the relay's slots" "$(docker exec $c grep -c -- ' --reserve 192.0.2.10$' /etc/systemd/system/zeconnect-tls-front.service)" 1
-  for bad in relay.example 192.0.2.10:8443 192.0.2.0/24 "192.0.2.10 --upload-rate 1" "2001:DB8::1"; do
-    check "$v relay address $bad refused" "$(code $c /root/kit/install.sh mailbox mailbox.example.org "$bad")" 2
+  # A refused address leaves the unit file and the running front as they were.
+  front_state() { docker exec $c sh -c 'systemctl show -p MainPID --value zeconnect-tls-front; md5sum < /etc/systemd/system/zeconnect-tls-front.service'; }
+  local front; front="$(front_state)"
+  for bad in relay.example 192.0.2.10:8443 192.0.2.0/24 "192.0.2.10 --upload-rate 1" "2001:DB8::1" 999.0.2.10 192.0.2.010 1:2 2001:db8:::7; do
+    check "$v relay address $bad refused" "$(docker exec $c /root/kit/install.sh mailbox mailbox.example.org "$bad" 2>&1 | head -1)" "not an IP address: $bad"
+    check "$v relay address $bad changes nothing" "$(front_state)" "$front"
   done
   check "$v front runs with the reserve" "$(docker exec $c sh -c 'tr "\0" " " < /proc/$(systemctl show -p MainPID --value zeconnect-tls-front)/cmdline' | grep -c -- '--reserve 192.0.2.10')" 1
   check "$v IPv6 relay address taken" "$(code $c /root/kit/install.sh mailbox mailbox.example.org 2001:db8::7)" 0
@@ -129,7 +133,7 @@ mailbox_lane() {
   check "$v units added" "$(docker exec $c sh -c 'ls /etc/systemd/system | grep -vxF -f /root/units | tr "\n" " "')" \
     "zeconnect-cert.service zeconnect-cert.timer zeconnect-mailbox.service zeconnect-tls-front.service "
   check "$v mailbox front has no upload budget" "$(docker exec $c sh -c 'grep "^ExecStart=" /etc/systemd/system/zeconnect-tls-front.service')" \
-    "ExecStart=/opt/zeconnect/bin/zeconnect-tls-front 0.0.0.0:8443 127.0.0.1:8787 --cert /opt/zeconnect/var/tls/cert.pem --key /opt/zeconnect/var/tls/key.pem"
+    "ExecStart=/opt/zeconnect/bin/zeconnect-tls-front 0.0.0.0:8443 127.0.0.1:8787 --cert /opt/zeconnect/var/tls/cert.pem --key /opt/zeconnect/var/tls/key.pem --reserve 2001:db8::7"
   # Owner and mode of each secret and of the directories holding them.
   own() { docker exec $c stat -c '%a %U %G' "$1"; }
   check "$v /opt/zeconnect" "$(own /opt/zeconnect)" "755 root root"

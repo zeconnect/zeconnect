@@ -66,6 +66,13 @@ for f in "$app" zeconnect-tls-front lego zeconnect-cert-deploy; do
   [ -x "$here/$f" ] || die "$here/$f not found or not executable"
 done
 command -v curl >/dev/null || die "curl is not installed"
+# The front's own parser decides what an address is, before anything on the
+# host changes: given --reserve alone it answers its usage for an address it
+# takes, and names the address otherwise.
+if [ "$role" = mailbox ]; then
+  answer="$("$here/zeconnect-tls-front" --reserve "$3" 2>&1 || true)"
+  [[ "$answer" == usage:* ]] || die "not an IP address: $3"
+fi
 
 O=/opt/zeconnect
 units="$app.service zeconnect-tls-front.service zeconnect-cert.service zeconnect-cert.timer"
