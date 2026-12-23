@@ -253,8 +253,17 @@ dependencies:
     git:
       url: https://github.com/zeconnect/zeconnect.git
       path: dart/zeconnect_wallet
-      ref: zeconnect_wallet-v0.2.0
+      ref: zeconnect_wallet-v0.2.1
 ```
+
+Coming from v0.2.0:
+
+- A frame whose mailbox id other bytes hold is dropped and reported in
+  `lastError`; the frames after it are sent. v0.2.0 stopped at it.
+- A saved swap request the rules refuse has `refused` set in `swapRequests`
+  and is never for the person to approve (section 7). A wallet that lists
+  `swapRequests` itself leaves those out.
+- Sessions v0.2.0 saved load, and v0.2.0 loads what this version saves.
 
 Coming from v0.1.1:
 
