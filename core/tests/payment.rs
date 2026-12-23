@@ -91,8 +91,8 @@ fn single_and_multi_recipient() {
     let uri = build_request(&two, Network::Test, 1_000_000, true, true, 0).unwrap();
     let got = check_request(&uri, Network::Test, 1_000_000, true, true, 0).unwrap();
     assert_eq!(got, vec![
-        CheckedPayment { address: a.clone(), amount_zat: 150_000, label: None },
-        CheckedPayment { address: b.clone(), amount_zat: 250_000, label: None },
+        CheckedPayment { address: a.clone(), amount_zat: 150_000, label: None, memo: None, message: None },
+        CheckedPayment { address: b.clone(), amount_zat: 250_000, label: None, memo: None, message: None },
     ]);
     // the receiver refuses the same combined URI when it did not declare support
     assert_eq!(check_request(&uri, Network::Test, 1_000_000, false, true, 0).err(), Some(Error::MultiRecipientUnsupported));
@@ -473,4 +473,146 @@ fn uri_address_is_letters_and_digits() {
     assert!(check(&format!("zcash:?address={a}&amount=1")).is_ok());
     // a pasted address is sent without the whitespace around it
     assert_eq!(check_address(&format!(" {a}\n"), Network::Test).unwrap().encode(), a);
+}
+
+/// `memo` as the base64url value of a ZIP 321 memo parameter.
+fn b64(memo: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(memo)
+}
+
+fn memo_check(memo: &[u8]) -> Result<Option<String>, Error> {
+    Ok(form_check(&format!("amount=1&memo={}", b64(memo)))?.remove(0).memo)
+}
+
+/// §6.2 rule 6: a memo is ZIP 302 text of rule 8's characters and U+000A.
+#[test]
+fn memo_is_text_the_wallet_can_show() {
+    // honest: text, with line feeds, of every length up to 512 bytes, with
+    // the zero padding written out, and the characters rule 8 allows
+    let longest = "é".repeat(256);
+    for m in ["Thanks!", "Dinner\nTaxi\n", "\n", "Zoë ✓ 東京", "x\u{200F}\u{200D}y", longest.as_str()] {
+        assert_eq!(memo_check(m.as_bytes()), Ok(Some(m.to_string())), "{m:?}");
+    }
+    assert_eq!(memo_check(b"hi\0\0\0"), Ok(Some("hi".into())));
+    // no memo: absent, "no memo" (0xF6, then zeros) short and at full length, and empty text
+    assert_eq!(form_check("amount=1").unwrap()[0].memo, None);
+    let mut no_memo = [0u8; 512];
+    for m in [&[0xF6][..], &[], &[0], &no_memo.clone()] {
+        assert_eq!(memo_check(m), Ok(None), "{m:?}");
+    }
+    no_memo[0] = 0xF6;
+    assert_eq!(memo_check(&no_memo), Ok(None));
+    // refused, not text: 0xF6 with a byte after it, reserved leads, arbitrary
+    // bytes, and text that is not UTF-8
+    no_memo[511] = 1;
+    for m in [&no_memo[..], &[0xF5], &[0xF6, 1], &[0xF7], &[0xFE, b'a'], &[0xFF], b"\xFFhi", b"a\xC3", b"\xC0\xAF"] {
+        assert_eq!(memo_check(m), Err(Error::Memo("not text")), "{m:?}");
+    }
+    // refused, text that breaks rule 8: what a wallet could not show whole
+    for m in ["a\0b", "\0a", "a\r\nb", "a\tb", "a\u{7F}", "a\u{85}", "a\u{2028}b", "a\u{202E}b", "\u{2066}", "\u{200B}", "\u{FEFF}a", "a\u{E0041}"] {
+        assert_eq!(memo_check(m.as_bytes()), Err(Error::Memo("control character")), "{m:?}");
+    }
+    // longer than a memo field, or not base64url: no ZIP 321 URI
+    for q in [format!("amount=1&memo={}", b64(&[b'a'; 513])), "amount=1&memo=a+b".into(), "amount=1&memo=YQ==".into()] {
+        assert_eq!(form_check(&q).err(), Some(Error::Malformed("ZIP 321 URI")), "{q}");
+    }
+    // unused bits that are not zero, after one byte and after two
+    for (memo, spelt, others) in [("a", "YQ", ["YR", "YX", "Yf"]), ("ab", "YWI", ["YWJ", "YWK", "YWL"])] {
+        assert_eq!(form_check(&format!("amount=1&memo={spelt}")).unwrap()[0].memo.as_deref(), Some(memo));
+        for x in others {
+            assert_eq!(form_check(&format!("amount=1&memo={x}")).err(), Some(Error::Malformed("ZIP 321 URI")), "{x}");
+        }
+    }
+}
+
+/// A memo that breaks rule 6 refuses the whole request, whichever payee it
+/// is for; honest memos reach the payee they name.
+#[test]
+fn a_bad_memo_refuses_the_whole_request() {
+    let (a, b) = (both(T, 1), both(T, 2));
+    let check = |m0: &[u8], m1: &[u8]| {
+        let uri = format!("zcash:?address={a}&amount=1&memo={}&address.1={b}&amount.1=1&memo.1={}", b64(m0), b64(m1));
+        check_request(&uri, Network::Test, MAX_MONEY_ZAT, true, true, 0)
+    };
+    let got = check(b"one", b"two").unwrap();
+    assert_eq!((got[0].memo.as_deref(), got[1].memo.as_deref()), (Some("one"), Some("two")));
+    assert_eq!(check(&[0xFF, 1], b"two").err(), Some(Error::Memo("not text")));
+    assert_eq!(check(b"one", &[0xFF, 1]).err(), Some(Error::Memo("not text")));
+    assert_eq!(check(b"one", "tw\u{202E}o".as_bytes()).err(), Some(Error::Memo("control character")));
+}
+
+#[test]
+fn message_is_returned_whole() {
+    let get = |q: &str| form_check(q).unwrap().remove(0).message;
+    assert_eq!(get("amount=1&message=Dinner%20split").as_deref(), Some("Dinner split"));
+    assert_eq!(get("amount=1&message="), None);
+    assert_eq!(get("amount=1"), None);
+    let long = "m".repeat(3000);
+    assert_eq!(get(&format!("amount=1&message={long}")), Some(long));
+    // a line feed is a memo's only
+    assert_eq!(form_check("amount=1&message=a%0Ab").err(), Some(Error::Label("control character")));
+}
+
+/// Every parameter of ZIP 321 ("Query Keys", and the `otherparam` and
+/// `reqparam` productions), with what [`check_request`] does with it: the
+/// field that returns it, refusal, or, for an optional parameter ZIP 321 does
+/// not define, no effect on anything returned. A parameter that says
+/// something of the payment and is not returned is refused.
+#[test]
+fn every_zip321_parameter_is_returned_refused_or_without_effect() {
+    enum Fate {
+        Returned(fn(&CheckedPayment) -> Option<&str>),
+        Refused(Error),
+        NoEffect,
+    }
+    use Fate::*;
+    let (a, b) = (both(T, 1), both(T, 2));
+    let check = |q: &str| check_request(&format!("zcash:?{q}"), Network::Test, MAX_MONEY_ZAT, true, true, 0);
+    // names every field: one added to CheckedPayment needs a line here
+    let fields = |p: &CheckedPayment| {
+        let CheckedPayment { address, amount_zat, label, memo, message } = p.clone();
+        (address, amount_zat, label, memo, message)
+    };
+    let base = format!("address={a}&amount=1");
+    let plain = check(&base).unwrap();
+    assert_eq!(fields(&plain[0]), (a.clone(), 100_000_000, None, None, None));
+
+    // address and amount: every payment has both, so another value shows as another payment
+    assert_eq!(fields(&check(&format!("address={b}&amount=1")).unwrap()[0]), (b.clone(), 100_000_000, None, None, None));
+    assert_eq!(fields(&check(&format!("address={a}&amount=1.00000001")).unwrap()[0]), (a.clone(), 100_000_001, None, None, None));
+
+    let optional: [(&str, String, Fate); 9] = [
+        ("label", "Ana".into(), Returned(|p| p.label.as_deref())),
+        ("message", "Ana".into(), Returned(|p| p.message.as_deref())),
+        ("memo", b64(b"Ana"), Returned(|p| p.memo.as_deref())),
+        ("memo", b64(&[0xFF, 1]), Refused(Error::Memo("not text"))),
+        ("req-expiry", "1".into(), Refused(Error::Malformed("ZIP 321 URI"))),
+        ("req-memo", b64(b"Ana"), Refused(Error::Malformed("ZIP 321 URI"))),
+        ("x-note", "Ana".into(), NoEffect),
+        ("expiry", "1".into(), NoEffect),
+        ("Memo", b64(b"Ana"), NoEffect), // keys are case-sensitive
+    ];
+    for (key, value, fate) in &optional {
+        // on the only payment, and on the second of two
+        let one = check(&format!("{base}&{key}={value}"));
+        let two = check(&format!("{base}&address.1={b}&amount.1=2&{key}.1={value}"));
+        let two_plain = check(&format!("{base}&address.1={b}&amount.1=2")).unwrap();
+        match fate {
+            Returned(field) => {
+                let (one, two) = (one.unwrap(), two.unwrap());
+                assert_eq!(field(&one[0]), Some("Ana"), "{key}");
+                assert_eq!((field(&two[0]), field(&two[1])), (None, Some("Ana")), "{key}.1");
+                assert_eq!((&one[0].address, one[0].amount_zat), (&a, 100_000_000), "{key}");
+            }
+            Refused(e) => {
+                assert_eq!(one.as_ref(), Err(e), "{key}");
+                assert_eq!(two.as_ref(), Err(e), "{key}.1");
+            }
+            NoEffect => {
+                assert_eq!(one.unwrap(), plain, "{key}");
+                assert_eq!(two.unwrap(), two_plain, "{key}.1");
+            }
+        }
+    }
 }

@@ -2,16 +2,20 @@
 //! type and body sealed by the peer, raw frames at polled ids, held and
 //! late frames, rekeys and restores. Every message decoder behind
 //! `Session::receive` runs on the bodies: PaymentRequest (check_request),
-//! PaymentResult, Request/TxStatus Query and Answer, RekeyOffer,
-//! RekeyAccept and Revoke.
+//! PaymentResult, Request/TxStatus Query and Answer, SwapPaymentRequest and
+//! Result, RequestWithdraw, PairingConfirmed, RekeyOffer, RekeyAccept and
+//! Revoke. Each script runs on a pairing without `lifecycle` and on one with
+//! it and `swaps`.
 //!
-//! Checked: no panic; a frame refused as Crypto changes nothing; saved
-//! bytes restore to the same bytes.
+//! Checked: no panic; a frame refused as Crypto, and a Revoke that
+//! stays unread, change nothing; saved bytes restore to the same bytes;
+//! `poll_lists` holds the ids of `poll_ids`.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use zeconnect::Error;
-use zeconnect::session::Session;
-use zeconnect_fuzz::{Input, NOW, Seeded, pair};
+use zeconnect::messages::WalletHello;
+use zeconnect::session::{Event, Session};
+use zeconnect_fuzz::{Input, NOW, Seeded, lifecycle_wh, pair_with, wh};
 
 fn restore(s: &Session) -> Session {
     let b = s.to_bytes().unwrap();
@@ -24,12 +28,19 @@ fn deliver(to: &mut Session, id: &[u8; 16], frame: &[u8], rng: &mut Seeded) {
     let before = to.to_bytes().unwrap();
     match to.receive(id, frame, rng) {
         Err(Error::Crypto) => assert_eq!(to.to_bytes().unwrap(), before, "a frame that fails to open changes nothing"),
+        Ok(Event::RevokeBehind) => assert_eq!(to.to_bytes().unwrap(), before, "a Revoke behind stays unread"),
         _ => {}
     }
 }
 
 fuzz_target!(|data: &[u8]| {
-    let (pa, pw) = pair(4);
+    for hello in [wh(), lifecycle_wh()] {
+        drive(hello, data);
+    }
+});
+
+fn drive(hello: WalletHello, data: &[u8]) {
+    let (pa, pw) = pair_with(4, hello);
     let (mut s, mut rng) = ([pa.session, pw.session], Seeded([9; 32], 0));
     let mut held: Vec<(usize, zeconnect::Outgoing)> = Vec::new();
     let mut inp = Input(data);
@@ -79,10 +90,16 @@ fuzz_target!(|data: &[u8]| {
             }
             6 => {
                 let _ = s[from].rekey_due(now);
-                let _ = s[from].poll_ids(u64::from(inp.u8().unwrap_or(0)));
+                let window = u64::from(inp.u8().unwrap_or(0));
+                let l = s[from].poll_lists(window);
+                let n = l.current.len() + l.previous.len() + l.stored.len();
+                assert_eq!(n, s[from].poll_ids(window).len());
             }
             _ => {
-                if let Ok(out) = s[from].revoke() {
+                // the peer's Revoke when one waits, else this side's own
+                if s[from].accept_revoke().is_ok() {
+                    assert!(s[from].is_revoked());
+                } else if let Ok(out) = s[from].revoke() {
                     held.push((to, out));
                 }
             }
@@ -91,4 +108,4 @@ fuzz_target!(|data: &[u8]| {
     for x in &s {
         restore(x);
     }
-});
+}

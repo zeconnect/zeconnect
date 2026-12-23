@@ -34,12 +34,16 @@ serde_json = "1"
 
 [features]
 dev-relay = []
-# Entry points for core/fuzz and examples/gen_session only: sealing arbitrary bodies, handshake
-# blocks and the session root. Never enabled by the ffi crate.
+# Entry points for core/fuzz, examples/gen_session and examples/check_requests only: sealing
+# arbitrary bodies, handshake blocks and the session root. Never enabled by the ffi crate.
 fuzzing = []
 
 [[example]]
 name = "gen_session"
+required-features = ["fuzzing"]
+
+[[example]]
+name = "check_requests"
 required-features = ["fuzzing"]
 
 # A browser (wasm32-unknown-unknown) draws randomness from crypto.getRandomValues.

@@ -88,7 +88,7 @@ fn lost_get_answer_loses_nothing_and_a_second_copy_is_refused() {
     let (mut a, mut w) = pair(&net);
     let mut rng = OsEntropy;
     let (rid, f) = a
-        .request_payment(&[PaymentSpec { address: orchard(1), amount_zat: 7, label: None }], &mut rng)
+        .request_payment(&[PaymentSpec { address: orchard(1), amount_zat: 7, label: None }], 0, &mut rng)
         .unwrap();
     net.put(&f.id, &f.frame);
     assert!(w.poll_ids(4).contains(&f.id));
@@ -149,7 +149,7 @@ fn pair_pay_rekey_revoke_over_http() {
     };
     let (rid, f) = a
         .request_payment(&[PaymentSpec { address: ua(1), amount_zat: 1_250_000, label: Some("Ana".into()) },
-            PaymentSpec { address: ua(2), amount_zat: 3_000_000, label: None }], &mut rng)
+            PaymentSpec { address: ua(2), amount_zat: 3_000_000, label: None }], 0, &mut rng)
         .unwrap();
     net.put(&f.id, &f.frame);
     let (id, frame) = net.poll(&w).unwrap();
@@ -173,6 +173,11 @@ fn pair_pay_rekey_revoke_over_http() {
     let rv = a.revoke().unwrap();
     net.put(&rv.id, &rv.frame);
     let (id, frame) = net.poll(&w).unwrap();
-    assert_eq!(w.receive(&id, &frame, &mut rng).unwrap(), Event::Revoked);
+    // sealed in epoch 0: the wallet reads what may wait in epoch 1, then ends (§5.4)
+    assert_eq!(w.receive(&id, &frame, &mut rng).unwrap(), Event::RevokeBehind);
+    let waiting = w.poll_lists(65);
+    assert_eq!(waiting.current.len(), 65);
+    assert!(waiting.current.iter().chain(&waiting.stored).all(|id| net.get(id).is_none()));
+    w.accept_revoke().unwrap();
     assert!(net.poll(&w).is_none() && net.poll(&a).is_none());
 }

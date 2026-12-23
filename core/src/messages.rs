@@ -18,6 +18,10 @@ pub const CAP_HANDOFF_RETURN: u32 = 1 << 5;
 pub const CAP_ACCESS: u32 = 1 << 6;
 /// Takes an AppHello with `max_zat` = 0, a view-only pairing (ACCESS §3).
 pub const CAP_VIEW_ONLY: u32 = 1 << 7;
+/// Confirms the pairing, takes an end time with each request and its
+/// withdrawal, and answers a status query about one still waiting (§6.7).
+/// Adds fields to four bodies. Set only with `CAP_QUERIES`.
+pub const CAP_LIFECYCLE: u32 = 1 << 8;
 const CAPS_KNOWN: u32 = CAP_MULTI_RECIPIENT
     | CAP_NU63
     | CAP_QUERIES
@@ -25,7 +29,8 @@ const CAPS_KNOWN: u32 = CAP_MULTI_RECIPIENT
     | CAP_SWAPS
     | CAP_HANDOFF_RETURN
     | CAP_ACCESS
-    | CAP_VIEW_ONLY;
+    | CAP_VIEW_ONLY
+    | CAP_LIFECYCLE;
 
 /// Bounds of `return_link` in bytes (§6.1).
 pub const RETURN_LINK_MIN: usize = 11;
@@ -94,6 +99,9 @@ impl WalletHello {
     pub fn view_only(&self) -> bool {
         self.caps & CAP_VIEW_ONLY != 0
     }
+    pub fn lifecycle(&self) -> bool {
+        self.caps & CAP_LIFECYCLE != 0
+    }
     /// The declared limit on payments per request, or 0 for none.
     pub fn max_payments(&self) -> u16 {
         self.max_payments
@@ -108,6 +116,9 @@ impl WalletHello {
         }
         if declared && (!self.multi_recipient() || self.max_payments < 2) {
             return Err(Error::Malformed("max_payments needs multiRecipient and a limit of at least 2"));
+        }
+        if self.lifecycle() && !self.queries() {
+            return Err(Error::Malformed("lifecycle needs queries"));
         }
         Ok(())
     }
@@ -354,6 +365,9 @@ pub enum RequestState {
     /// 6: no record of the request: never received, or forgotten. The
     /// wallet will never act on it (§6.4).
     Unknown,
+    /// 7: received and not decided, nothing signed. Only from a wallet that
+    /// declared `lifecycle` (§6.7).
+    Waiting,
 }
 
 impl RequestState {
@@ -366,9 +380,10 @@ impl RequestState {
             RequestState::Mined => 4,
             RequestState::Expired => 5,
             RequestState::Unknown => 6,
+            RequestState::Waiting => 7,
         }
     }
-    fn from_u8(v: u8) -> Result<Self, Error> {
+    fn from_u8(v: u8, lifecycle: bool) -> Result<Self, Error> {
         Ok(match v {
             0 => RequestState::Broadcast,
             1 => RequestState::Declined,
@@ -377,8 +392,59 @@ impl RequestState {
             4 => RequestState::Mined,
             5 => RequestState::Expired,
             6 => RequestState::Unknown,
+            7 if lifecycle => RequestState::Waiting,
             _ => return Err(Error::Malformed("request state")),
         })
+    }
+}
+
+/// What a wallet holds of the swap that carries a payment (SWAP §2):
+/// the fields a SwapPaymentResult has, in the answer to a status query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwapDetails {
+    /// Not empty.
+    pub provider: String,
+    /// Not empty.
+    pub deposit_address: String,
+    /// Empty for none.
+    pub deposit_memo: String,
+    /// The provider's id for the swap; empty when the deposit address is it.
+    pub reference: String,
+    /// The amount of `asset` the quote delivers, a decimal in whole units;
+    /// empty when unknown.
+    pub quoted: String,
+}
+
+impl SwapDetails {
+    fn check(&self) -> Result<(), Error> {
+        check_ascii(&self.provider, 1, MAX_SWAP_PROVIDER_LEN, "provider")?;
+        check_ascii(&self.deposit_address, 1, MAX_SWAP_FIELD_LEN, "deposit address")?;
+        check_ascii(&self.deposit_memo, 0, MAX_SWAP_FIELD_LEN, "deposit memo")?;
+        check_ascii(&self.reference, 0, MAX_SWAP_FIELD_LEN, "reference")?;
+        check_asset_amount(&self.quoted, "quoted")
+    }
+    /// Five strings, all empty for None.
+    fn write(details: Option<&Self>, w: &mut Writer) -> Result<(), Error> {
+        let fields = match details {
+            Some(d) => [&d.provider, &d.deposit_address, &d.deposit_memo, &d.reference, &d.quoted].map(String::as_str),
+            None => [""; 5],
+        };
+        for (s, max) in fields.into_iter().zip(SWAP_DETAIL_MAX) {
+            w.str16(s, 0, max)?;
+        }
+        Ok(())
+    }
+    fn read(r: &mut Reader) -> Result<Option<Self>, Error> {
+        let [a, b, c, d, e] = SWAP_DETAIL_MAX;
+        let d = SwapDetails {
+            provider: r.str16(0, a)?,
+            deposit_address: r.str16(0, b)?,
+            deposit_memo: r.str16(0, c)?,
+            reference: r.str16(0, d)?,
+            quoted: r.str16(0, e)?,
+        };
+        let empty = [&d.provider, &d.deposit_address, &d.deposit_memo, &d.reference, &d.quoted].iter().all(|s| s.is_empty());
+        Ok(if empty { None } else { Some(d) })
     }
 }
 
@@ -390,10 +456,15 @@ pub struct RequestStatusAnswer {
     pub state: RequestState,
     /// Explorer byte order (§6.3). Non-zero for Broadcast, Mined, Expired;
     /// the built transaction's id or all zero for BuiltUnsent; all zero for
-    /// Declined, NotBuilt, Unknown.
+    /// Declined, NotBuilt, Unknown, Waiting.
     pub txid: [u8; 32],
     /// Block height for Mined (above zero); zero otherwise.
     pub height: u32,
+    /// The swap of a swap payment request in state Broadcast, BuiltUnsent,
+    /// Mined or Expired. None when the wallet no longer holds it, in any
+    /// other state, for a payment request, and from a wallet that did not
+    /// declare `lifecycle` (SWAP §2).
+    pub swap: Option<SwapDetails>,
 }
 
 impl RequestStatusAnswer {
@@ -404,10 +475,17 @@ impl RequestStatusAnswer {
             S::Broadcast | S::Mined | S::Expired if zero => {
                 return Err(Error::Malformed("request state needs a txid"));
             }
-            S::Declined | S::NotBuilt | S::Unknown if !zero => {
+            S::Declined | S::NotBuilt | S::Unknown | S::Waiting if !zero => {
                 return Err(Error::Malformed("txid on a request state where nothing was built"));
             }
             _ => {}
+        }
+        match (&self.swap, self.state) {
+            (None, _) => {}
+            (Some(d), S::Broadcast | S::BuiltUnsent | S::Mined | S::Expired) => d.check()?,
+            (Some(_), _) => {
+                return Err(Error::Malformed("swap details on a request state where nothing was built"));
+            }
         }
         match (self.state, self.height) {
             (S::Mined, 0) => Err(Error::Malformed("mined needs a height")),
@@ -415,20 +493,29 @@ impl RequestStatusAnswer {
             _ => Err(Error::Malformed("height on a state that is not mined")),
         }
     }
-    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+    /// `lifecycle` is whether the wallet declared it: the body then ends with
+    /// the swap's fields, and without it neither they nor Waiting are sent.
+    pub fn encode(&self, lifecycle: bool) -> Result<Vec<u8>, Error> {
         self.check()?;
+        if !lifecycle && (self.swap.is_some() || self.state == RequestState::Waiting) {
+            return Err(Error::LifecycleUnsupported);
+        }
         let mut w = Writer::default();
         w.bytes(&self.query_id).bytes(&self.request_id).u8(self.state.to_u8()).bytes(&self.txid).u32(self.height);
+        if lifecycle {
+            SwapDetails::write(self.swap.as_ref(), &mut w)?;
+        }
         Ok(w.0)
     }
-    pub fn decode(b: &[u8]) -> Result<Self, Error> {
+    pub fn decode(b: &[u8], lifecycle: bool) -> Result<Self, Error> {
         let mut r = Reader::new(b);
         let a = RequestStatusAnswer {
             query_id: r.array()?,
             request_id: r.array()?,
-            state: RequestState::from_u8(r.u8()?)?,
+            state: RequestState::from_u8(r.u8()?, lifecycle)?,
             txid: r.array()?,
             height: r.u32()?,
+            swap: if lifecycle { SwapDetails::read(&mut r)? } else { None },
         };
         r.finish()?;
         a.check()?;
@@ -606,10 +693,31 @@ pub const MAX_SWAP_RECIPIENT_LEN: usize = 128;
 /// and `reference` 0..=128.
 pub const MAX_SWAP_PROVIDER_LEN: usize = 64;
 pub const MAX_SWAP_FIELD_LEN: usize = 128;
+/// `owed` and `quoted` (SWAP §2): 0..=40 bytes.
+pub const MAX_ASSET_AMOUNT_LEN: usize = 40;
+/// Longest `provider`, `deposit_address`, `deposit_memo`, `reference`, `quoted`.
+const SWAP_DETAIL_MAX: [usize; 5] =
+    [MAX_SWAP_PROVIDER_LEN, MAX_SWAP_FIELD_LEN, MAX_SWAP_FIELD_LEN, MAX_SWAP_FIELD_LEN, MAX_ASSET_AMOUNT_LEN];
 
 /// Printable ASCII, `0x21..=0x7E`, of `min..=max` bytes (SWAP §2, Result).
 fn check_ascii(s: &str, min: usize, max: usize, what: &'static str) -> Result<(), Error> {
     if s.len() < min || s.len() > max || !s.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+        return Err(Error::Swap(what));
+    }
+    Ok(())
+}
+
+/// An amount in whole units of an asset, or empty (SWAP §2 `owed`, `quoted`):
+/// digits with no leading zero before another digit, then optionally `.` and
+/// digits; not zero.
+fn check_asset_amount(s: &str, what: &'static str) -> Result<(), Error> {
+    if s.is_empty() {
+        return Ok(());
+    }
+    let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
+    let (whole, part) = s.split_once('.').map_or((s, None), |(w, p)| (w, Some(p)));
+    let canonical = digits(whole) && (whole.len() == 1 || !whole.starts_with('0')) && part.is_none_or(digits);
+    if s.len() > MAX_ASSET_AMOUNT_LEN || !canonical || !s.bytes().any(|b| (b'1'..=b'9').contains(&b)) {
         return Err(Error::Swap(what));
     }
     Ok(())
@@ -686,6 +794,31 @@ pub struct SwapPaymentRequest {
     pub recipient: String,
     /// Who is paid, held to §6.2 rule 8; empty for none.
     pub label: String,
+    /// Unix seconds after which the wallet does not begin to sign it (§6.7);
+    /// 0 for none, exactly when the wallet did not declare `lifecycle`.
+    pub expires: u64,
+    /// The amount of `asset` the debt comes to, the app's figure: a decimal
+    /// in whole units, 1..=40 bytes, or empty for none. Always empty to a
+    /// wallet that did not declare `lifecycle`.
+    pub owed: String,
+}
+
+/// What `expires` must be (§6.7): above 0 to a wallet that declared
+/// `lifecycle`, 0 (absent on the wire) to one that did not.
+pub(crate) fn check_expires(expires: u64, lifecycle: bool) -> Result<(), Error> {
+    match (lifecycle, expires) {
+        (true, 0) => Err(Error::Malformed("expires")),
+        (false, 1..) => Err(Error::LifecycleUnsupported),
+        _ => Ok(()),
+    }
+}
+
+/// The `expires` that ends a request body, when `lifecycle` says it has one;
+/// 0 otherwise. A 0 on the wire is refused.
+pub(crate) fn read_expires(r: &mut Reader, lifecycle: bool) -> Result<u64, Error> {
+    let expires = if lifecycle { r.u64()? } else { 0 };
+    check_expires(expires, lifecycle)?;
+    Ok(expires)
 }
 
 impl SwapPaymentRequest {
@@ -703,18 +836,27 @@ impl SwapPaymentRequest {
         if !self.label.is_empty() {
             crate::payment::check_label(&self.label)?;
         }
-        Ok(())
+        check_asset_amount(&self.owed, "owed")
     }
-    pub fn encode(&self, max_zat: u64) -> Result<Vec<u8>, Error> {
+    /// `lifecycle` is whether the wallet declared it: `expires`, above 0, and
+    /// `owed` are written exactly then.
+    pub fn encode(&self, max_zat: u64, lifecycle: bool) -> Result<Vec<u8>, Error> {
         self.check(max_zat)?;
+        check_expires(self.expires, lifecycle)?;
+        if !lifecycle && !self.owed.is_empty() {
+            return Err(Error::LifecycleUnsupported);
+        }
         let mut w = Writer::default();
         w.bytes(&self.request_id).u64(self.zat);
         w.str16(&self.asset, 1, MAX_SWAP_ASSET_LEN)?;
         w.str16(&self.recipient, 1, MAX_SWAP_RECIPIENT_LEN)?;
         w.str16(&self.label, 0, crate::payment::MAX_LABEL_LEN)?;
+        if lifecycle {
+            w.u64(self.expires).str16(&self.owed, 0, MAX_ASSET_AMOUNT_LEN)?;
+        }
         Ok(w.0)
     }
-    pub fn decode(b: &[u8], max_zat: u64) -> Result<Self, Error> {
+    pub fn decode(b: &[u8], max_zat: u64, lifecycle: bool) -> Result<Self, Error> {
         let mut r = Reader::new(b);
         let req = SwapPaymentRequest {
             request_id: r.array()?,
@@ -722,6 +864,8 @@ impl SwapPaymentRequest {
             asset: r.str16(1, MAX_SWAP_ASSET_LEN)?,
             recipient: r.str16(1, MAX_SWAP_RECIPIENT_LEN)?,
             label: r.str16(0, crate::payment::MAX_LABEL_LEN)?,
+            expires: read_expires(&mut r, lifecycle)?,
+            owed: if lifecycle { r.str16(0, MAX_ASSET_AMOUNT_LEN)? } else { String::new() },
         };
         r.finish()?;
         req.check(max_zat)?;
@@ -745,6 +889,10 @@ pub struct SwapPaymentResult {
     /// The provider's id for the swap; empty when the deposit address is it.
     pub reference: String,
     pub reason: String,
+    /// The amount of `asset` the quote delivers to the recipient, a decimal
+    /// in whole units; empty when unknown, for status 1 and 2, and from a
+    /// wallet that did not declare `lifecycle`.
+    pub quoted: String,
 }
 
 impl SwapPaymentResult {
@@ -758,21 +906,31 @@ impl SwapPaymentResult {
         .check()?;
         let built = matches!(self.status, ResultStatus::Broadcast | ResultStatus::BuiltUnsent);
         if built {
-            check_ascii(&self.provider, 1, MAX_SWAP_PROVIDER_LEN, "provider")?;
-            check_ascii(&self.deposit_address, 1, MAX_SWAP_FIELD_LEN, "deposit address")?;
-            check_ascii(&self.deposit_memo, 0, MAX_SWAP_FIELD_LEN, "deposit memo")?;
-            check_ascii(&self.reference, 0, MAX_SWAP_FIELD_LEN, "reference")?;
+            SwapDetails {
+                provider: self.provider.clone(),
+                deposit_address: self.deposit_address.clone(),
+                deposit_memo: self.deposit_memo.clone(),
+                reference: self.reference.clone(),
+                quoted: self.quoted.clone(),
+            }
+            .check()?;
         } else if !(self.provider.is_empty()
             && self.deposit_address.is_empty()
             && self.deposit_memo.is_empty()
-            && self.reference.is_empty())
+            && self.reference.is_empty()
+            && self.quoted.is_empty())
         {
             return Err(Error::Malformed("swap details on a result where nothing was built"));
         }
         Ok(())
     }
-    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+    /// `lifecycle` is whether the wallet declared it: `quoted` is written, and
+    /// may be other than empty, exactly then.
+    pub fn encode(&self, lifecycle: bool) -> Result<Vec<u8>, Error> {
         self.check()?;
+        if !lifecycle && !self.quoted.is_empty() {
+            return Err(Error::LifecycleUnsupported);
+        }
         let mut w = Writer::default();
         w.bytes(&self.request_id).u8(self.status.to_u8()).bytes(&self.txid);
         w.str16(&self.provider, 0, MAX_SWAP_PROVIDER_LEN)?;
@@ -781,9 +939,12 @@ impl SwapPaymentResult {
         w.str16(&self.reference, 0, MAX_SWAP_FIELD_LEN)?;
         crate::payment::check_shown_text(&self.reason)?;
         w.str16(&self.reason, 0, 200)?;
+        if lifecycle {
+            w.str16(&self.quoted, 0, MAX_ASSET_AMOUNT_LEN)?;
+        }
         Ok(w.0)
     }
-    pub fn decode(b: &[u8]) -> Result<Self, Error> {
+    pub fn decode(b: &[u8], lifecycle: bool) -> Result<Self, Error> {
         let mut r = Reader::new(b);
         let res = SwapPaymentResult {
             request_id: r.array()?,
@@ -794,6 +955,7 @@ impl SwapPaymentResult {
             deposit_memo: r.str16(0, MAX_SWAP_FIELD_LEN)?,
             reference: r.str16(0, MAX_SWAP_FIELD_LEN)?,
             reason: r.str16(0, 200)?,
+            quoted: if lifecycle { r.str16(0, MAX_ASSET_AMOUNT_LEN)? } else { String::new() },
         };
         r.finish()?;
         crate::payment::check_shown_text(&res.reason)?;

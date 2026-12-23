@@ -1,10 +1,12 @@
 //! The PaymentRequest URI check (§6.2 check_request) with fuzzed wallet
 //! declarations. Checked: an accepted request rebuilds, through
-//! build_request, to a URI with the same payments.
+//! build_request, to a URI with the same payments but for the memo and the
+//! message, which build_request does not write; and those hold no character
+//! a wallet cannot show.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use zeconnect::messages::Network;
-use zeconnect::payment::{PaymentSpec, build_request, check_request};
+use zeconnect::payment::{PaymentSpec, build_request, check_request, check_shown_text};
 use zeconnect_fuzz::Input;
 
 fuzz_target!(|data: &[u8]| {
@@ -21,5 +23,11 @@ fuzz_target!(|data: &[u8]| {
         .map(|p| PaymentSpec { address: p.address.clone(), amount_zat: p.amount_zat, label: p.label.clone() })
         .collect();
     let rebuilt = build_request(&specs, network, max_zat, multi, nu63, maxp).expect("accepted payments rebuild");
+    let mut payments = payments;
+    for p in &mut payments {
+        let (memo, message) = (p.memo.take(), p.message.take());
+        assert!(memo.is_none_or(|m| !m.is_empty() && m.len() <= 512 && check_shown_text(&m.replace('\n', "")).is_ok()));
+        assert!(message.is_none_or(|m| !m.is_empty() && check_shown_text(&m).is_ok()));
+    }
     assert_eq!(check_request(&rebuilt, network, max_zat, multi, nu63, maxp).unwrap(), payments);
 });

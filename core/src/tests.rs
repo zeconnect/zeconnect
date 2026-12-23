@@ -319,7 +319,7 @@ fn broadcast(id: [u8; 16]) -> PaymentResult {
 fn request_result_round_trip() {
     let (pa, pw) = pair(20);
     let (mut a, mut w) = (pa.session, pw.session);
-    let (rid, f) = a.request_payment(&[spec(1, 150_000), spec(2, 250_000)], &mut rng()).unwrap();
+    let (rid, f) = a.request_payment(&[spec(1, 150_000), spec(2, 250_000)], 0, &mut rng()).unwrap();
     assert_eq!(a.pending_requests(), &[rid]);
     let Event::PaymentRequest { request_id, payments, .. } = w.receive(&f.id, &f.frame, &mut rng()).unwrap() else {
         panic!("expected request")
@@ -348,7 +348,7 @@ fn every_status_crosses_the_session_once() {
     .into_iter()
     .enumerate()
     {
-        let (rid, f) = a.request_payment(&[spec(i as u8 + 1, 1000)], &mut ra).unwrap();
+        let (rid, f) = a.request_payment(&[spec(i as u8 + 1, 1000)], 0, &mut ra).unwrap();
         w.receive(&f.id, &f.frame, &mut rng()).unwrap();
         let res = PaymentResult { request_id: rid, status, txid, reason: String::new() };
         let r = w.send_result(&res).unwrap();
@@ -365,8 +365,8 @@ fn multi_recipient_needs_the_wallet_capability_on_both_sides() {
     a.wallet_hello_mut_for_test().caps = CAP_NU63;
     w.wallet_hello_mut_for_test().caps = CAP_NU63;
     let two = [spec(1, 1000), spec(2, 1000)];
-    assert_eq!(a.request_payment(&two, &mut rng()).err(), Some(Error::MultiRecipientUnsupported));
-    assert!(a.request_payment(&two[..1], &mut rng()).is_ok()); // one payee still fine
+    assert_eq!(a.request_payment(&two, 0, &mut rng()).err(), Some(Error::MultiRecipientUnsupported));
+    assert!(a.request_payment(&two[..1], 0, &mut rng()).is_ok()); // one payee still fine
     // an app that skips its own check is still refused by the wallet
     let uri = crate::payment::build_request(&two, Network::Test, 1_000_000, true, true, 0).unwrap();
     let mut body = vec![7u8; 16];
@@ -399,8 +399,8 @@ fn orchard_payee_needs_nu63_on_both_sides() {
     a.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT;
     w.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT;
     // app side: Orchard-only, and Orchard with Sapling
-    assert_eq!(a.request_payment(&[spec(1, 1000)], &mut rng()).err(), Some(Error::OrchardNeedsNu63));
-    assert_eq!(a.request_payment(&[orchard_sapling_spec(1, 1000)], &mut rng()).err(), Some(Error::OrchardNeedsNu63));
+    assert_eq!(a.request_payment(&[spec(1, 1000)], 0, &mut rng()).err(), Some(Error::OrchardNeedsNu63));
+    assert_eq!(a.request_payment(&[orchard_sapling_spec(1, 1000)], 0, &mut rng()).err(), Some(Error::OrchardNeedsNu63));
     assert!(a.pending_requests().is_empty());
     // wallet side: an app that skips its own check is refused on receipt
     let uri = crate::payment::build_request(&[spec(1, 1000), orchard_sapling_spec(2, 1000)], Network::Test, 1_000_000, true, true, 0)
@@ -424,13 +424,13 @@ fn sapling_only_payee_refused_on_both_sides() {
     a.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT | CAP_NU63;
     w.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT | CAP_NU63;
     for bad in [sapling_spec(3, 1000), sapling_ua_spec(3, 1000)] {
-        assert_eq!(a.request_payment(std::slice::from_ref(&bad), &mut rng()).err(), Some(Error::NotShielded));
-        assert_eq!(a.request_payment(&[spec(1, 1000), bad.clone()], &mut rng()).err(), Some(Error::NotShielded));
-        assert_eq!(a.request_payment(&[bad, spec(1, 1000)], &mut rng()).err(), Some(Error::NotShielded));
+        assert_eq!(a.request_payment(std::slice::from_ref(&bad), 0, &mut rng()).err(), Some(Error::NotShielded));
+        assert_eq!(a.request_payment(&[spec(1, 1000), bad.clone()], 0, &mut rng()).err(), Some(Error::NotShielded));
+        assert_eq!(a.request_payment(&[bad, spec(1, 1000)], 0, &mut rng()).err(), Some(Error::NotShielded));
     }
     // rule 1 is applied before rule 7: without nu63 a Sapling payee is still NotShielded
     a.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT;
-    assert_eq!(a.request_payment(&[sapling_spec(3, 1000)], &mut rng()).err(), Some(Error::NotShielded));
+    assert_eq!(a.request_payment(&[sapling_spec(3, 1000)], 0, &mut rng()).err(), Some(Error::NotShielded));
     a.wallet_hello_mut_for_test().caps = CAP_MULTI_RECIPIENT | CAP_NU63;
     assert!(a.pending_requests().is_empty());
     // wallet side: second payee Sapling-only, written past the app's checks
@@ -441,7 +441,7 @@ fn sapling_only_payee_refused_on_both_sides() {
     }
     assert!(w.pending_requests().is_empty(), "refused request not queued");
     // honest: Orchard-only and Orchard with Sapling, in one request
-    let (_, ok) = a.request_payment(&[spec(1, 1000), orchard_sapling_spec(2, 2000)], &mut rng()).unwrap();
+    let (_, ok) = a.request_payment(&[spec(1, 1000), orchard_sapling_spec(2, 2000)], 0, &mut rng()).unwrap();
     assert!(matches!(w.receive(&ok.id, &ok.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
 }
 
@@ -449,7 +449,7 @@ fn sapling_only_payee_refused_on_both_sides() {
 fn direction_unknown_and_duplicate_ids() {
     let (pa, pw) = pair(22);
     let (mut a, mut w) = (pa.session, pw.session);
-    assert_eq!(w.request_payment(&[spec(1, 1)], &mut rng()).err(), Some(Error::WrongDirection));
+    assert_eq!(w.request_payment(&[spec(1, 1)], 0, &mut rng()).err(), Some(Error::WrongDirection));
     assert_eq!(a.send_result(&broadcast([1; 16])).err(), Some(Error::WrongDirection));
     // wallet sends something only an app may send
     let f = w.seal(T_PAYMENT_REQUEST, b"x").unwrap();
@@ -474,7 +474,7 @@ fn direction_unknown_and_duplicate_ids() {
 fn talk(from: &mut Session, to: &mut Session) {
     let rid_ok = from.role() == crate::session::Role::App;
     let f = if rid_ok {
-        from.request_payment(&[spec(1, 10)], &mut rng()).unwrap().1
+        from.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap().1
     } else {
         from.seal(0x7F, b"").unwrap()
     };
@@ -602,7 +602,7 @@ fn request_sealed_before_switch_survives_new_epoch_read_first() {
     let (mut a, mut w) = (pa.session, pw.session);
     let offer = a.start_rekey(NOW, &mut rng()).unwrap();
     let Event::Rekeyed { reply: Some(acc), .. } = w.receive(&offer.id, &offer.frame, &mut rng()).unwrap() else { panic!() };
-    let (rid, req) = a.request_payment(&[spec(1, 10)], &mut rng()).unwrap();
+    let (rid, req) = a.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap();
     a.receive(&acc.id, &acc.frame, &mut rng()).unwrap();
     assert_eq!(a.epoch(), 1);
     let later = a.seal(0x7F, b"").unwrap();
@@ -618,7 +618,7 @@ fn request_sealed_before_switch_survives_new_epoch_read_first() {
 fn session_survives_save_and_restore() {
     let (pa, pw) = pair(30);
     let (mut a, w) = (pa.session, pw.session);
-    let (rid, f) = a.request_payment(&[spec(1, 10)], &mut rng()).unwrap();
+    let (rid, f) = a.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap();
     let offer = a.start_rekey(NOW, &mut rng()).unwrap();
     // restore both sides mid-flight: pending request and outstanding rekey
     let mut a = Session::from_bytes(&a.to_v6()).unwrap();
@@ -660,7 +660,7 @@ use crate::messages::{RequestState, RequestStatusAnswer, TxState, TxStatus, TxSt
 use crate::session::{MAX_QUERIES, T_REQUEST_STATUS_ANSWER, T_REQUEST_STATUS_QUERY, T_TX_STATUS_ANSWER, T_TX_STATUS_QUERY};
 
 fn rs(query_id: [u8; 16], request_id: [u8; 16], state: RequestState, txid: u8, height: u32) -> RequestStatusAnswer {
-    RequestStatusAnswer { query_id, request_id, state, txid: [txid; 32], height }
+    RequestStatusAnswer { query_id, request_id, state, txid: [txid; 32], height, swap: None }
 }
 
 /// Request, result delivered, then the status asked twice: the wallet's
@@ -669,7 +669,7 @@ fn rs(query_id: [u8; 16], request_id: [u8; 16], state: RequestState, txid: u8, h
 fn request_status_after_a_delivered_result() {
     let (pa, pw) = pair(40);
     let (mut a, mut w) = (pa.session, pw.session);
-    let (rid, f) = a.request_payment(&[spec(1, 1000)], &mut rng()).unwrap();
+    let (rid, f) = a.request_payment(&[spec(1, 1000)], 0, &mut rng()).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     let r = w.send_result(&broadcast(rid)).unwrap();
     a.receive(&r.id, &r.frame, &mut rng()).unwrap();
@@ -684,7 +684,7 @@ fn request_status_after_a_delivered_result() {
         assert_eq!(a.receive(&out.id, &out.frame, &mut rng()).unwrap(), Event::RequestStatus(ans.clone()));
         assert!(a.pending_queries().is_empty());
         // the same answer sealed again by a wallet that skips its own check
-        let again = w.seal(T_REQUEST_STATUS_ANSWER, &ans.encode().unwrap()).unwrap();
+        let again = w.seal(T_REQUEST_STATUS_ANSWER, &ans.encode(false).unwrap()).unwrap();
         assert_eq!(a.receive(&again.id, &again.frame, &mut rng()).err(), Some(Error::UnknownQuery), "second answer");
     }
 }
@@ -694,7 +694,7 @@ fn request_status_after_a_delivered_result() {
 fn request_status_after_a_lost_result() {
     let (pa, pw) = pair(41);
     let (mut a, mut w) = (pa.session, pw.session);
-    let (rid, f) = a.request_payment(&[spec(1, 1000)], &mut rng()).unwrap();
+    let (rid, f) = a.request_payment(&[spec(1, 1000)], 0, &mut rng()).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     let res = PaymentResult { request_id: rid, status: ResultStatus::BuiltUnsent, txid: [0xCD; 32], reason: String::new() };
     let _lost = w.send_result(&res).unwrap();
@@ -713,7 +713,7 @@ fn unknown_is_final_and_never_for_a_received_request() {
     let (pa, pw) = pair(42);
     let (mut a, mut w) = (pa.session, pw.session);
     // received and unanswered
-    let (rid, f) = a.request_payment(&[spec(1, 1000)], &mut rng()).unwrap();
+    let (rid, f) = a.request_payment(&[spec(1, 1000)], 0, &mut rng()).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     let (qid, q) = a.query_request_status(rid, &mut rng()).unwrap();
     w.receive(&q.id, &q.frame, &mut rng()).unwrap();
@@ -728,7 +728,7 @@ fn unknown_is_final_and_never_for_a_received_request() {
     assert!(matches!(a.receive(&out.id, &out.frame, &mut rng()), Ok(Event::RequestStatus(_))));
     // honest: a request still in the mailbox is asked about first
     let mut ra = Seeded([50; 32], 0);
-    let (late_rid, late) = a.request_payment(&[spec(2, 1000)], &mut ra).unwrap();
+    let (late_rid, late) = a.request_payment(&[spec(2, 1000)], 0, &mut ra).unwrap();
     assert_ne!(late_rid, rid);
     let (qid, q) = a.query_request_status(late_rid, &mut ra).unwrap();
     assert!(matches!(w.receive(&q.id, &q.frame, &mut rng()), Ok(Event::RequestStatusQuery(_))));
@@ -766,7 +766,7 @@ fn tx_status_round_trip_and_matching() {
     // and by the app, from a wallet that skips its check
     let bad = w.seal(T_TX_STATUS_ANSWER, &TxStatusAnswer { query_id: qid, entries: swapped }.encode().unwrap()).unwrap();
     assert_eq!(a.receive(&bad.id, &bad.frame, &mut rng()).err(), mismatch);
-    let wrong_kind = w.seal(T_REQUEST_STATUS_ANSWER, &rs(qid, [0; 16], RequestState::Unknown, 0, 0).encode().unwrap()).unwrap();
+    let wrong_kind = w.seal(T_REQUEST_STATUS_ANSWER, &rs(qid, [0; 16], RequestState::Unknown, 0, 0).encode(false).unwrap()).unwrap();
     assert_eq!(a.receive(&wrong_kind.id, &wrong_kind.frame, &mut rng()).err(), mismatch);
     assert_eq!(a.pending_queries().len(), 1, "refused answers leave the query open");
     // honest
@@ -780,12 +780,12 @@ fn tx_status_round_trip_and_matching() {
 fn request_status_answer_must_name_the_queried_request() {
     let (pa, pw) = pair(44);
     let (mut a, mut w) = (pa.session, pw.session);
-    let (asked, _lost) = a.request_payment(&[spec(1, 10)], &mut rng()).unwrap();
+    let (asked, _lost) = a.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap();
     let (qid, q) = a.query_request_status(asked, &mut rng()).unwrap();
     w.receive(&q.id, &q.frame, &mut rng()).unwrap();
     let mismatch = Some(Error::Malformed("answer does not match its query"));
     assert_eq!(w.answer_request_status(&rs(qid, [8; 16], RequestState::Unknown, 0, 0)).err(), mismatch);
-    let bad = w.seal(T_REQUEST_STATUS_ANSWER, &rs(qid, [8; 16], RequestState::Unknown, 0, 0).encode().unwrap()).unwrap();
+    let bad = w.seal(T_REQUEST_STATUS_ANSWER, &rs(qid, [8; 16], RequestState::Unknown, 0, 0).encode(false).unwrap()).unwrap();
     assert_eq!(a.receive(&bad.id, &bad.frame, &mut rng()).err(), mismatch);
     let tx_kind = w.seal(T_TX_STATUS_ANSWER, &TxStatusAnswer {
         query_id: qid,
@@ -815,7 +815,7 @@ fn queries_need_the_wallet_capability_on_both_sides() {
     assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::QueriesUnsupported));
     assert!(w.pending_queries().is_empty());
     // honest: payments still work without the capability
-    let (_, f) = a.request_payment(&[spec(1, 10)], &mut rng()).unwrap();
+    let (_, f) = a.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap();
     assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
     // and once declared, the same query is accepted
     w.wallet_hello_mut_for_test().caps |= CAP_QUERIES;
@@ -834,7 +834,7 @@ fn query_directions_and_duplicates() {
     let rq = crate::messages::RequestStatusQuery { query_id: [2; 16], request_id: [1; 16] }.encode();
     let f = w.seal(T_REQUEST_STATUS_QUERY, &rq).unwrap();
     assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::WrongDirection));
-    let f = a.seal(T_REQUEST_STATUS_ANSWER, &rs([2; 16], [1; 16], RequestState::Unknown, 0, 0).encode().unwrap()).unwrap();
+    let f = a.seal(T_REQUEST_STATUS_ANSWER, &rs([2; 16], [1; 16], RequestState::Unknown, 0, 0).encode(false).unwrap()).unwrap();
     assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::WrongDirection));
     // the same query id twice while open
     let f1 = a.seal(T_REQUEST_STATUS_QUERY, &rq).unwrap();
@@ -849,7 +849,7 @@ fn open_queries_are_capped() {
     let (pa, pw) = pair(47);
     let (mut a, mut w) = (pa.session, pw.session);
     let mut ra = Seeded([48; 32], 0);
-    let rids: Vec<[u8; 16]> = (0..=MAX_QUERIES).map(|_| a.request_payment(&[spec(1, 10)], &mut ra).unwrap().0).collect();
+    let rids: Vec<[u8; 16]> = (0..=MAX_QUERIES).map(|_| a.request_payment(&[spec(1, 10)], 0, &mut ra).unwrap().0).collect();
     let sent: Vec<_> = rids.iter().map(|r| a.query_request_status(*r, &mut ra).unwrap()).collect();
     assert_eq!(a.pending_queries().len(), MAX_QUERIES, "app holds at most MAX_QUERIES");
     for (_, q) in &sent {
@@ -859,7 +859,7 @@ fn open_queries_are_capped() {
     // the wallet forgot the oldest too
     assert_eq!(w.answer_request_status(&rs(sent[0].0, [0; 16], RequestState::Unknown, 0, 0)).err(), Some(Error::UnknownQuery));
     // a late answer to the oldest is refused by the app
-    let late = w.seal(T_REQUEST_STATUS_ANSWER, &rs(sent[0].0, [0; 16], RequestState::Unknown, 0, 0).encode().unwrap()).unwrap();
+    let late = w.seal(T_REQUEST_STATUS_ANSWER, &rs(sent[0].0, [0; 16], RequestState::Unknown, 0, 0).encode(false).unwrap()).unwrap();
     assert_eq!(a.receive(&late.id, &late.frame, &mut rng()).err(), Some(Error::UnknownQuery));
     // the newest is answered
     let (qid, _) = sent[MAX_QUERIES];
@@ -874,7 +874,7 @@ fn queries_survive_save_and_restore() {
     let (mut a, mut w) = (pa.session, pw.session);
     let v1_app = a.to_v6();
     let mut ra = Seeded([51; 32], 0);
-    let (r5, _lost) = a.request_payment(&[spec(1, 10)], &mut ra).unwrap();
+    let (r5, _lost) = a.request_payment(&[spec(1, 10)], 0, &mut ra).unwrap();
     let (q1, f1) = a.query_request_status(r5, &mut ra).unwrap();
     let (q2, f2) = a.query_tx_status(&[[6; 32], [7; 32]], &mut ra).unwrap();
     w.receive(&f1.id, &f1.frame, &mut rng()).unwrap();
@@ -925,13 +925,13 @@ fn sent_request_is_false_for_a_request_sealed_from_an_unsaved_state() {
     let (pa, pw) = pair(63);
     let (mut a, mut w) = (pa.session, pw.session);
     let saved = a.to_v6();
-    let (unsaved, _) = a.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    let (unsaved, _) = a.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
     assert_eq!(a.sent_request(&unsaved), Ok(true), "pending in the live state");
     let mut restored = Session::from_bytes(&saved).unwrap();
     assert_eq!(restored.sent_request(&unsaved), Ok(false), "sealed from an unsaved state");
     assert_eq!(restored.sent_request(&[0x5a; 16]), Ok(false), "never sent");
     // honest: sealed after the save, then restored: pending
-    let (kept, f) = restored.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    let (kept, f) = restored.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
     let again = Session::from_bytes(&restored.to_v6()).unwrap();
     assert_eq!(again.sent_request(&kept), Ok(true));
     // honest: answered, still known
@@ -956,7 +956,7 @@ fn request_status_only_for_requests_sent_in_this_session() {
     assert_eq!(a.query_request_status([0x5a; 16], &mut rng()).err(), Some(Error::UnknownRequest));
     assert_eq!(a.to_v6(), before, "a refused query seals nothing and opens nothing");
     // variant: a request sent in an earlier session, before a revoke and a new pairing
-    let (old_rid, f) = a.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    let (old_rid, f) = a.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     let _ = a.revoke().unwrap();
     let (pa2, pw2) = pair(61);
@@ -965,13 +965,13 @@ fn request_status_only_for_requests_sent_in_this_session() {
     // variant: a request this app sent to another wallet in a concurrent session
     let (pa3, _) = pair(62);
     let mut a3 = pa3.session;
-    let (other_rid, _) = a3.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    let (other_rid, _) = a3.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
     assert_eq!(a2.query_request_status(other_rid, &mut rng()).err(), Some(Error::UnknownRequest));
     // honest: sent and lost in the mailbox, sent and answered, and after a restore
-    let (lost, _never_delivered) = a2.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    let (lost, _never_delivered) = a2.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
     assert!(a2.query_request_status(lost, &mut rng()).is_ok());
     let mut w2 = pw2.session;
-    let (done, f) = a2.request_payment(&[spec(2, 10)], &mut ids).unwrap();
+    let (done, f) = a2.request_payment(&[spec(2, 10)], 0, &mut ids).unwrap();
     let Ok(Event::PaymentRequest { .. }) = w2.receive(&f.id, &f.frame, &mut rng()) else { panic!() };
     let r = w2.send_result(&broadcast(done)).unwrap();
     a2.receive(&r.id, &r.frame, &mut rng()).unwrap();
@@ -992,23 +992,23 @@ fn sent_record_is_bounded_and_refuses_past_the_bound() {
     let (pa, pw) = pair(63);
     let (mut a, mut w) = (pa.session, pw.session);
     let mut ra = Seeded([64; 32], 0);
-    let (answered, f) = a.request_payment(&[spec(1, 10)], &mut ra).unwrap();
+    let (answered, f) = a.request_payment(&[spec(1, 10)], 0, &mut ra).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     let r = w.send_result(&broadcast(answered)).unwrap();
     a.receive(&r.id, &r.frame, &mut rng()).unwrap();
-    let (pending, _) = a.request_payment(&[spec(1, 10)], &mut ra).unwrap();
+    let (pending, _) = a.request_payment(&[spec(1, 10)], 0, &mut ra).unwrap();
     for _ in 0..SEEN_CAP - 2 {
-        a.request_payment(&[spec(1, 10)], &mut ra).unwrap();
+        a.request_payment(&[spec(1, 10)], 0, &mut ra).unwrap();
     }
     // exactly SEEN_CAP sent: both still known
     assert!(a.query_request_status(answered, &mut ra).is_ok());
-    a.request_payment(&[spec(1, 10)], &mut ra).unwrap();
+    a.request_payment(&[spec(1, 10)], 0, &mut ra).unwrap();
     // one past the bound: the answered one is forgotten and refused
     assert_eq!(a.query_request_status(answered, &mut ra).err(), Some(Error::UnknownRequest));
     // pending is now at its cap; one later request answered frees a slot
     let last = *a.pending_requests().last().unwrap();
     a.pending.retain(|r| *r != last);
-    a.request_payment(&[spec(1, 10)], &mut ra).unwrap();
+    a.request_payment(&[spec(1, 10)], 0, &mut ra).unwrap();
     // `pending` has left the record too, but has no result: still asked about
     assert!(a.query_request_status(pending, &mut ra).is_ok());
 }
@@ -1062,11 +1062,11 @@ fn older_app_state_starts_its_sent_record_from_pending() {
     let mut ids = Seeded([0x77; 32], 0);
     let (pa, pw) = pair(65);
     let (mut a, mut w) = (pa.session, pw.session);
-    let (done, f) = a.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    let (done, f) = a.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     let r = w.send_result(&broadcast(done)).unwrap();
     a.receive(&r.id, &r.frame, &mut rng()).unwrap();
-    let (pending, fp) = a.request_payment(&[spec(2, 10)], &mut ids).unwrap();
+    let (pending, fp) = a.request_payment(&[spec(2, 10)], 0, &mut ids).unwrap();
     w.receive(&fp.id, &fp.frame, &mut rng()).unwrap();
     let w_saved = w.to_v6();
     a.clear_seen_for_test();
@@ -1128,7 +1128,7 @@ fn a_frame_received_twice_is_refused_and_changes_nothing() {
         assert_eq!(restored.to_v6(), saved);
     };
     // request at the wallet
-    let (rid, f) = a.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    let (rid, f) = a.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
     assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
     twice(&mut w, &f);
     assert_eq!(w.pending_requests(), &[rid], "one request, not two");
@@ -1142,8 +1142,8 @@ fn a_frame_received_twice_is_refused_and_changes_nothing() {
     assert_eq!(a.receive(&r.id, &r.frame, &mut rng()).unwrap(), Event::PaymentResult(broadcast(rid)));
     twice(&mut a, &r);
     // a frame skipped over, then delivered, then delivered again
-    let (_, f1) = a.request_payment(&[spec(1, 11)], &mut ids).unwrap();
-    let (_, f2) = a.request_payment(&[spec(1, 12)], &mut ids).unwrap();
+    let (_, f1) = a.request_payment(&[spec(1, 11)], 0, &mut ids).unwrap();
+    let (_, f2) = a.request_payment(&[spec(1, 12)], 0, &mut ids).unwrap();
     assert!(w.receive(&f2.id, &f2.frame, &mut rng()).is_ok());
     assert!(w.receive(&f1.id, &f1.frame, &mut rng()).is_ok());
     twice(&mut w, &f1);
@@ -1157,7 +1157,7 @@ fn a_frame_received_twice_is_refused_and_changes_nothing() {
     twice(&mut a, &acc);
     assert_eq!(a.epoch(), 1);
     // honest: the next frame in the new epoch still arrives
-    let (_, f3) = a.request_payment(&[spec(1, 13)], &mut ids).unwrap();
+    let (_, f3) = a.request_payment(&[spec(1, 13)], 0, &mut ids).unwrap();
     assert!(matches!(w.receive(&f3.id, &f3.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
 }
 
@@ -1188,11 +1188,11 @@ fn max_payments_refused_over_the_limit_on_both_sides() {
     let three = [spec(1, 10), spec(2, 10), spec(3, 10)];
     // original: the app builds one request of 3 for a wallet that takes 2
     let before = a.to_v6();
-    assert_eq!(a.request_payment(&three, &mut rng()).err(), Some(Error::TooManyPayments { max: 2 }));
+    assert_eq!(a.request_payment(&three, 0, &mut rng()).err(), Some(Error::TooManyPayments { max: 2 }));
     assert_eq!(a.to_v6(), before, "a refused request seals nothing");
     // honest: exactly the limit, and under it, pass both sides
     for n in [2usize, 1] {
-        let (rid, f) = a.request_payment(&three[..n], &mut ids).unwrap();
+        let (rid, f) = a.request_payment(&three[..n], 0, &mut ids).unwrap();
         let r = w.receive(&f.id, &f.frame, &mut rng());
         let Ok(Event::PaymentRequest { payments, .. }) = r else { panic!("{r:?}") };
         assert_eq!(payments.len(), n);
@@ -1206,7 +1206,7 @@ fn max_payments_refused_over_the_limit_on_both_sides() {
     // no declared limit: 3 pass
     *a.wallet_hello_mut_for_test() = wh();
     *w.wallet_hello_mut_for_test() = wh();
-    let (_, f) = a.request_payment(&three, &mut ids).unwrap();
+    let (_, f) = a.request_payment(&three, 0, &mut ids).unwrap();
     assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
 }
 
@@ -1228,7 +1228,7 @@ fn max_payments_crosses_the_handshake_and_a_restore() {
 fn request_code_agrees_across_the_session_and_nowhere_else() {
     let (pa, pw) = pair(73);
     let (mut a, mut w) = (pa.session, pw.session);
-    let (rid, f) = a.request_payment(&[spec(1, 10)], &mut rng()).unwrap();
+    let (rid, f) = a.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap();
     let code = a.request_code(&rid).unwrap();
     assert_eq!(code.len(), 4);
     assert!(code.bytes().all(|c| crate::session::REQUEST_CODE_ALPHABET.contains(&c)), "{code}");
@@ -1458,7 +1458,7 @@ fn lost_accept_is_recovered() {
     assert_eq!(a.receive(&from_w.id, &from_w.frame, &mut rng()).err(), Some(Error::Crypto));
     // the app's epoch-0 request still reaches the wallet; its result goes
     // out in epoch 1
-    let (rid, req) = a.request_payment(&[spec(1, 10)], &mut Seeded([0x5A; 32], 0)).unwrap();
+    let (rid, req) = a.request_payment(&[spec(1, 10)], 0, &mut Seeded([0x5A; 32], 0)).unwrap();
     assert!(matches!(w.receive(&req.id, &req.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
     let res = w.send_result(&broadcast(rid)).unwrap();
     assert_eq!(a.receive(&res.id, &res.frame, &mut rng()).err(), Some(Error::Crypto));
@@ -1716,17 +1716,17 @@ fn pending_requests_capped_at_what_a_save_holds() {
     let (pa, pw) = pair(32);
     let (mut a, mut w) = (pa.session, pw.session);
     for i in 0..SEEN_CAP {
-        let (_, f) = a.request_payment(&[spec(1, 10)], &mut Seeded([7; 32], i as u64)).unwrap();
+        let (_, f) = a.request_payment(&[spec(1, 10)], 0, &mut Seeded([7; 32], i as u64)).unwrap();
         assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { .. })), "honest request {i} refused");
     }
     // the app refuses the next request before sealing anything
     let before = a.to_v6();
-    assert_eq!(a.request_payment(&[spec(1, 10)], &mut rng()).err(), Some(Error::State("too many pending requests")));
+    assert_eq!(a.request_payment(&[spec(1, 10)], 0, &mut rng()).err(), Some(Error::State("too many pending requests")));
     assert_eq!(a.to_v6(), before, "refused request changed the session");
     assert!(w.to_bytes().is_ok());
     // a peer that ignores the cap: the wallet refuses and can still save
     a.pending.clear();
-    let (_, f) = a.request_payment(&[spec(1, 10)], &mut Seeded([8; 32], 0)).unwrap();
+    let (_, f) = a.request_payment(&[spec(1, 10)], 0, &mut Seeded([8; 32], 0)).unwrap();
     assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Malformed("too many pending requests")));
     assert!(w.to_bytes().is_ok(), "wallet unable to save after a request past the cap");
     // an answered request frees a slot
@@ -1756,7 +1756,7 @@ fn restored_counters_are_bounded() {
         let mut s = Session::from_bytes(&b).unwrap();
         assert_eq!(s.to_v6()[at..at + 8], MAX_CHAIN_N.to_be_bytes());
         assert_eq!(s.poll_ids(MAX_SKIP + 1).len(), MAX_SKIP as usize + 1);
-        assert!(s.request_payment(&[spec(1, 10)], &mut rng()).is_ok());
+        assert!(s.request_payment(&[spec(1, 10)], 0, &mut rng()).is_ok());
         // one past it, and the top, are refused
         for n in [MAX_CHAIN_N + 1, u64::MAX] {
             assert_eq!(
@@ -1788,7 +1788,9 @@ fn revoke_reaches_an_offerer_whose_accept_was_lost() {
     };
     let rv = w.revoke().unwrap();
     assert!(a.poll_ids(MAX_SKIP).contains(&rv.id), "revoke not on the offerer's poll list");
-    assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::Revoked);
+    // the accept's id is skipped over: it may only be late
+    assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+    a.accept_revoke().unwrap();
     assert_eq!(a.poll_ids(4), Vec::<[u8; 16]>::new());
 
     // the accept arrived, but no frame of epoch 1 has reached the accepter
@@ -1801,7 +1803,9 @@ fn revoke_reaches_an_offerer_whose_accept_was_lost() {
     assert_eq!(a.receive(&acc.id, &acc.frame, &mut rng()).unwrap(), Event::Rekeyed { epoch: 1, reply: None });
     let rv = w.revoke().unwrap();
     assert!(a.poll_ids(MAX_SKIP).contains(&rv.id));
-    assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::Revoked);
+    assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+    a.accept_revoke().unwrap();
+    assert!(a.is_revoked());
 
     // no accept held: the Revoke goes in the current epoch, as before; the
     // offerer side revoking reaches the accepter too
@@ -1818,7 +1822,9 @@ fn revoke_reaches_an_offerer_whose_accept_was_lost() {
         panic!()
     };
     let rv = a.revoke().unwrap(); // epoch 0, which the accepter keeps
-    assert_eq!(w.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::Revoked);
+    assert_eq!(w.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+    w.accept_revoke().unwrap();
+    assert!(w.is_revoked());
 }
 
 // ------------------------------------------------- exact values and edges
@@ -1944,7 +1950,7 @@ fn states_at_each_cap_restore() {
     let (pa, pw) = pair(72);
     let (mut a, mut w) = (pa.session, pw.session);
     for i in 0..SEEN_CAP {
-        let (_, f) = a.request_payment(&[spec(1, 10)], &mut Seeded([7; 32], i as u64)).unwrap();
+        let (_, f) = a.request_payment(&[spec(1, 10)], 0, &mut Seeded([7; 32], i as u64)).unwrap();
         w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     }
     for s in [&a, &w] {
@@ -1959,7 +1965,7 @@ fn states_at_each_cap_restore() {
     let mut a = pa.session;
     let mut ra = Seeded([74; 32], 0);
     for _ in 0..MAX_QUERIES - 1 {
-        let rid = a.request_payment(&[spec(1, 10)], &mut ra).unwrap().0;
+        let rid = a.request_payment(&[spec(1, 10)], 0, &mut ra).unwrap().0;
         a.query_request_status(rid, &mut ra).unwrap();
     }
     let txids: Vec<[u8; 32]> = (0..MAX_QUERY_TXIDS).map(|i| [0xC0 ^ i as u8; 32]).collect();
@@ -1992,7 +1998,7 @@ fn version_3_app_state_keeps_its_record_as_written() {
     let mut ids = Seeded([0x78; 32], 0);
     let (pa, pw) = pair(75);
     let (mut a, mut w) = (pa.session, pw.session);
-    let (_, f) = a.request_payment(&[spec(1, 10)], &mut ids).unwrap();
+    let (_, f) = a.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     a.clear_seen_for_test();
     let v3 = as_v3(&a.to_v6());
@@ -2015,6 +2021,8 @@ fn swap_req(zat: u64) -> SwapPaymentRequest {
         asset: "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913".into(),
         recipient: "0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2".into(),
         label: "Ana".into(),
+        expires: 0,
+        owed: String::new(),
     }
 }
 
@@ -2028,6 +2036,7 @@ fn swap_sent(id: [u8; 16]) -> SwapPaymentResult {
         deposit_memo: String::new(),
         reference: String::new(),
         reason: String::new(),
+        quoted: String::new(),
     }
 }
 
@@ -2058,7 +2067,7 @@ fn swap_request_and_result_cross_once() {
     assert!(a.pending_requests().is_empty());
     // a second result for it is refused on both sides
     assert_eq!(w.send_swap_result(&swap_sent(id)).err(), Some(Error::UnknownRequest));
-    let again = w.seal(T_SWAP_PAYMENT_RESULT, &swap_sent(id).encode().unwrap()).unwrap();
+    let again = w.seal(T_SWAP_PAYMENT_RESULT, &swap_sent(id).encode(false).unwrap()).unwrap();
     assert_eq!(a.receive(&again.id, &again.frame, &mut rng()).err(), Some(Error::UnknownRequest));
 }
 
@@ -2067,7 +2076,7 @@ fn swap_request_and_result_cross_once() {
 #[test]
 fn refused_result_leaves_the_session_unchanged() {
     let (mut a, mut w) = swap_pair(103);
-    let (pid, f) = a.request_payment(&[spec(1, 150_000)], &mut rng()).unwrap();
+    let (pid, f) = a.request_payment(&[spec(1, 150_000)], 0, &mut rng()).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     let (sid, f) = a.request_swap_payment(&swap_req(718_453), &mut Seeded([43; 32], 0)).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
@@ -2092,7 +2101,7 @@ fn swap_request_needs_the_capability_on_both_sides() {
     let (mut a, mut w) = (pa.session, pw.session);
     assert_eq!(a.request_swap_payment(&swap_req(1000), &mut rng()).err(), Some(Error::SwapsUnsupported));
     assert!(a.pending_requests().is_empty());
-    let body = SwapPaymentRequest { request_id: [7; 16], ..swap_req(1000) }.encode(ah().max_zat).unwrap();
+    let body = SwapPaymentRequest { request_id: [7; 16], ..swap_req(1000) }.encode(ah().max_zat, false).unwrap();
     let f = a.seal(T_SWAP_PAYMENT_REQUEST, &body).unwrap();
     assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::SwapsUnsupported));
     assert!(w.pending_requests().is_empty());
@@ -2113,7 +2122,7 @@ fn result_type_must_match_the_request() {
     let mut ids = Seeded([0x31; 32], 0);
     let (sid, f) = a.request_swap_payment(&swap_req(5000), &mut ids).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
-    let (pid, f) = a.request_payment(&[spec(1, 5000)], &mut ids).unwrap();
+    let (pid, f) = a.request_payment(&[spec(1, 5000)], 0, &mut ids).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
     let mismatch = Some(Error::Malformed("result type does not match its request"));
     // wallet: the typed senders refuse the other kind and keep it pending
@@ -2123,7 +2132,7 @@ fn result_type_must_match_the_request() {
     // app: a forged result of the other kind is refused and changes nothing
     let f = w.seal(T_PAYMENT_RESULT, &broadcast(sid).encode().unwrap()).unwrap();
     assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), mismatch);
-    let f = w.seal(T_SWAP_PAYMENT_RESULT, &swap_sent(pid).encode().unwrap()).unwrap();
+    let f = w.seal(T_SWAP_PAYMENT_RESULT, &swap_sent(pid).encode(false).unwrap()).unwrap();
     assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), mismatch);
     assert_eq!(a.pending_requests().len(), 2);
     // honest: each kind with its own result
@@ -2139,13 +2148,13 @@ fn result_type_must_match_the_request() {
 #[test]
 fn swap_and_payment_requests_share_one_id_space() {
     let (mut a, mut w) = swap_pair(104);
-    let (pid, f) = a.request_payment(&[spec(1, 5000)], &mut rng()).unwrap();
+    let (pid, f) = a.request_payment(&[spec(1, 5000)], 0, &mut rng()).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
-    let body = SwapPaymentRequest { request_id: pid, ..swap_req(1000) }.encode(ah().max_zat).unwrap();
+    let body = SwapPaymentRequest { request_id: pid, ..swap_req(1000) }.encode(ah().max_zat, false).unwrap();
     let f = a.seal(T_SWAP_PAYMENT_REQUEST, &body).unwrap();
     assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Malformed("duplicate request id")));
     // and the same swap request twice
-    let body = SwapPaymentRequest { request_id: [5; 16], ..swap_req(1000) }.encode(ah().max_zat).unwrap();
+    let body = SwapPaymentRequest { request_id: [5; 16], ..swap_req(1000) }.encode(ah().max_zat, false).unwrap();
     let f1 = a.seal(T_SWAP_PAYMENT_REQUEST, &body).unwrap();
     let f2 = a.seal(T_SWAP_PAYMENT_REQUEST, &body).unwrap();
     assert!(w.receive(&f1.id, &f1.frame, &mut rng()).is_ok());
@@ -2264,16 +2273,16 @@ fn swap_request_fields() {
     let mut w = crate::codec::Writer::default();
     w.bytes(&[1; 16]).u64(1).str16("USDC", 1, 179).unwrap();
     w.str16("0xabc", 1, 128).unwrap().str16("", 0, 96).unwrap();
-    assert_eq!(SwapPaymentRequest::decode(&w.0, max).err(), Some(Error::Swap("asset")));
+    assert_eq!(SwapPaymentRequest::decode(&w.0, max, false).err(), Some(Error::Swap("asset")));
     let mut w = crate::codec::Writer::default();
     w.bytes(&[1; 16]).u64(1).str16("eip155:1/erc20:0x00", 1, 179).unwrap();
     w.str16("0x a", 1, 128).unwrap().str16("", 0, 96).unwrap();
-    assert_eq!(SwapPaymentRequest::decode(&w.0, max).err(), Some(Error::Swap("recipient")));
+    assert_eq!(SwapPaymentRequest::decode(&w.0, max, false).err(), Some(Error::Swap("recipient")));
     // trailing bytes
-    let mut b = swap_req(1).encode(max).unwrap();
-    assert!(SwapPaymentRequest::decode(&b, max).is_ok());
+    let mut b = swap_req(1).encode(max, false).unwrap();
+    assert!(SwapPaymentRequest::decode(&b, max, false).is_ok());
     b.push(0);
-    assert_eq!(SwapPaymentRequest::decode(&b, max).err(), Some(Error::Malformed("trailing bytes")));
+    assert_eq!(SwapPaymentRequest::decode(&b, max, false).err(), Some(Error::Malformed("trailing bytes")));
 }
 
 /// The result: §6.3 statuses and txids, and swap details exactly when a
@@ -2281,7 +2290,7 @@ fn swap_request_fields() {
 #[test]
 fn swap_result_fields() {
     let id = [1; 16];
-    let rt = |r: &SwapPaymentResult| SwapPaymentResult::decode(&r.encode()?);
+    let rt = |r: &SwapPaymentResult| SwapPaymentResult::decode(&r.encode(false)?, false);
     assert!(rt(&swap_sent(id)).is_ok());
     let nothing = SwapPaymentResult {
         status: ResultStatus::Declined,
@@ -2315,18 +2324,18 @@ fn swap_result_fields() {
          Error::Malformed("txid on a result where nothing was built")),
     ];
     for (r, e) in refusals {
-        assert_eq!(r.encode().err(), Some(e.clone()), "{r:?}");
+        assert_eq!(r.encode(false).err(), Some(e.clone()), "{r:?}");
     }
     // decode refuses what encode refuses: an unknown status, a detail-less broadcast
-    let mut b = swap_sent(id).encode().unwrap();
+    let mut b = swap_sent(id).encode(false).unwrap();
     b[16] = 4;
-    assert_eq!(SwapPaymentResult::decode(&b).err(), Some(Error::Malformed("status")));
+    assert_eq!(SwapPaymentResult::decode(&b, false).err(), Some(Error::Malformed("status")));
     let mut w = crate::codec::Writer::default();
     w.bytes(&id).u8(0).bytes(&[9; 32]);
     for s in ["", "t1x", "", "", ""] {
         w.str16(s, 0, 200).unwrap();
     }
-    assert_eq!(SwapPaymentResult::decode(&w.0).err(), Some(Error::Swap("provider")));
+    assert_eq!(SwapPaymentResult::decode(&w.0, false).err(), Some(Error::Swap("provider")));
 }
 
 /// Saved and restored (state version 9, and 7), a swap request keeps its kind.
@@ -2336,7 +2345,7 @@ fn swap_pending_survives_save_and_restore() {
     let mut ids = Seeded([0x32; 32], 0);
     let (sid, f) = a.request_swap_payment(&swap_req(5000), &mut ids).unwrap();
     w.receive(&f.id, &f.frame, &mut rng()).unwrap();
-    let (pid, _) = a.request_payment(&[spec(1, 5000)], &mut ids).unwrap();
+    let (pid, _) = a.request_payment(&[spec(1, 5000)], 0, &mut ids).unwrap();
     assert_ne!(sid, pid);
     for s in [&mut a, &mut w] {
         let saved = s.to_bytes().unwrap();
@@ -2445,7 +2454,7 @@ fn duplicate_rule_refuses_an_id_still_pending() {
     let dup = Some(Error::Malformed("duplicate request id"));
     let x = [0xEE; 16];
     let swap = |a: &mut Session| {
-        let body = SwapPaymentRequest { request_id: x, ..swap_req(1000) }.encode(ah().max_zat).unwrap();
+        let body = SwapPaymentRequest { request_id: x, ..swap_req(1000) }.encode(ah().max_zat, false).unwrap();
         a.seal(T_SWAP_PAYMENT_REQUEST, &body).unwrap()
     };
     let reload = |w: &Session| Session::from_bytes(&w.to_bytes().unwrap()).unwrap();
@@ -2538,7 +2547,7 @@ fn shown_peer_strings_are_held_to_rule_8() {
     let swap_not_built = |reason: &str| SwapPaymentResult {
         request_id: [5; 16], status: ResultStatus::NotBuilt, txid: [0; 32], provider: String::new(),
         deposit_address: String::new(), deposit_memo: String::new(), reference: String::new(),
-        reason: reason.into(),
+        reason: reason.into(), quoted: String::new(),
     };
     for bad in ["\u{202E}", "\u{2028}", "\u{2066}", "\u{FEFF}"] {
         let s = format!("A{bad}B");
@@ -2547,7 +2556,7 @@ fn shown_peer_strings_are_held_to_rule_8() {
         assert_eq!(AppHello { app_name: s.clone(), max_zat: 1, return_link: None }.encode().map(|_| ()), refused);
         assert_eq!(offer(&s).encode().map(|_| ()), refused);
         assert_eq!(not_built(&s).encode().map(|_| ()), refused);
-        assert_eq!(swap_not_built(&s).encode().map(|_| ()), refused);
+        assert_eq!(swap_not_built(&s).encode(false).map(|_| ()), refused);
         if bad.len() != 3 {
             continue;
         }
@@ -2560,8 +2569,8 @@ fn shown_peer_strings_are_held_to_rule_8() {
         assert_eq!(Offer::decode(&ob).map(|_| ()), refused);
         let rb = swapped(&not_built(PLACE).encode().unwrap(), bad);
         assert_eq!(PaymentResult::decode(&rb).map(|_| ()), refused);
-        let sb = swapped(&swap_not_built(PLACE).encode().unwrap(), bad);
-        assert_eq!(SwapPaymentResult::decode(&sb).map(|_| ()), refused);
+        let sb = swapped(&swap_not_built(PLACE).encode(false).unwrap(), bad);
+        assert_eq!(SwapPaymentResult::decode(&sb, false).map(|_| ()), refused);
     }
     // a C0 control in a name, as the audit's probe sent
     assert_eq!(WalletHello { wallet_name: "A\nB".into(), ..wh() }.encode().map(|_| ()), refused);
@@ -3235,6 +3244,10 @@ fn the_fuzz_seeds_hold_the_current_state_version() {
         assert_eq!(seed[0], current, "{name}: regenerate the seeds (README, Fuzz targets)");
         assert_eq!(&Session::from_bytes(seed).unwrap().to_bytes().unwrap()[..], seed, "{name}");
     }
+    // the version written only for a wallet with ids it never received
+    let [(name, seed)] = seeds!["never-received"];
+    assert_eq!(seed[0], 10, "{name}");
+    assert_eq!(&Session::from_bytes(seed).unwrap().to_bytes().unwrap()[..], seed, "{name}");
     // an older version's seeds load and save as the current one
     for (name, seed) in seeds!["v7-fresh", "v7-accepter-prev", "v7-offerer-outstanding"] {
         assert_eq!((seed[0], Session::from_bytes(seed).unwrap().to_bytes().unwrap()[0]), (7, current), "{name}");
@@ -3251,7 +3264,7 @@ fn view_only_pairs_only_with_a_wallet_that_takes_it() {
     assert!(a.is_view_only() && w.is_view_only());
     let refused = Some(Error::Access("view-only session"));
     // original: the app sends no payment request
-    assert_eq!(a.request_payment(&[spec(1, 10)], &mut rng()).err(), refused);
+    assert_eq!(a.request_payment(&[spec(1, 10)], 0, &mut rng()).err(), refused);
     a.wallet_hello_mut_for_test().caps |= CAP_SWAPS;
     assert_eq!(a.request_swap_payment(&swap_req(10), &mut rng()).err(), refused);
     // variant: a peer that sends one anyway
@@ -3274,7 +3287,7 @@ fn view_only_pairs_only_with_a_wallet_that_takes_it() {
     let (pa, pw) = pair_hellos(123, vw, ah());
     let (mut a, mut w) = (pa.session, pw.session);
     assert!(!a.is_view_only());
-    let (_, f) = a.request_payment(&[spec(1, 10)], &mut rng()).unwrap();
+    let (_, f) = a.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap();
     assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::PaymentRequest { .. }));
 }
 
@@ -3306,7 +3319,7 @@ fn access_state_survives_restore_and_refuses_inconsistency() {
     // a payment request pending in a view-only session is refused on load
     let (pa, pw) = pair_hellos(125, WalletHello { caps: ACCESS_CAPS | CAP_VIEW_ONLY, ..wh() }, ah());
     let (mut a, _) = (pa.session, pw.session);
-    a.request_payment(&[spec(1, 10)], &mut rng()).unwrap();
+    a.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap();
     let b = a.to_bytes().unwrap().to_vec();
     let max = ah().max_zat.to_be_bytes();
     let at = b.windows(8).position(|x| x == max).unwrap();
@@ -3399,4 +3412,742 @@ fn a_wider_grant_keeps_the_open_queries_it_still_covers() {
     let Event::Address(got) = deliver(&mut w, &mut a, &f).unwrap() else { panic!() };
     assert_eq!(got.address, test_ua(5));
     assert!(a.pending_queries().is_empty());
+}
+
+// ------------------------------------------- expiry and withdrawal (§6.7)
+
+use crate::messages::{CAP_LIFECYCLE, SwapDetails};
+use crate::session::{PollIds, SEEN_CAP, T_PAIRING_CONFIRMED, T_REQUEST_WITHDRAW, T_REVOKE};
+
+const LIFECYCLE_CAPS: u32 = CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_SWAPS | CAP_LIFECYCLE;
+const EXPIRES: u64 = NOW + 900;
+
+/// Paired sessions whose wallet declared `lifecycle` and `swaps`.
+fn lifecycle_pair(seed: u8) -> (Session, Session) {
+    let (pa, pw) = pair_hellos(seed, WalletHello { caps: LIFECYCLE_CAPS, ..wh() }, ah());
+    (pa.session, pw.session)
+}
+
+/// A PaymentRequest body: id, a one-payee URI, and `tail` after it.
+fn request_body(request_id: [u8; 16], tail: &[u8]) -> Vec<u8> {
+    let uri = format!("zcash:{}?amount=0.0000001", test_ua(1));
+    let mut body = request_id.to_vec();
+    body.extend_from_slice(&(uri.len() as u16).to_be_bytes());
+    body.extend_from_slice(uri.as_bytes());
+    body.extend_from_slice(tail);
+    body
+}
+
+fn not_built(request_id: [u8; 16]) -> PaymentResult {
+    PaymentResult { request_id, status: ResultStatus::NotBuilt, txid: [0; 32], reason: "withdrawn".into() }
+}
+
+#[test]
+fn expires_crosses_with_each_request() {
+    let (mut a, mut w) = lifecycle_pair(140);
+    let mut ids = Seeded([140; 32], 0);
+    for expires in [1, EXPIRES, u64::MAX] {
+        let (rid, f) = a.request_payment(&[spec(1, 10)], expires, &mut ids).unwrap();
+        let Event::PaymentRequest { request_id, expires: got, .. } = w.receive(&f.id, &f.frame, &mut rng()).unwrap() else { panic!() };
+        assert_eq!((request_id, got), (rid, expires));
+        let (sid, f) = a.request_swap_payment(&SwapPaymentRequest { expires, ..swap_req(10) }, &mut ids).unwrap();
+        let got = w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+        assert_eq!(got, Event::SwapPaymentRequest(SwapPaymentRequest { request_id: sid, expires, ..swap_req(10) }));
+    }
+}
+
+/// `expires` 0 to a wallet that declared `lifecycle`: refused by the sender
+/// and by the receiver, for both kinds of request.
+#[test]
+fn expires_zero_is_refused_with_the_capability() {
+    let (mut a, mut w) = lifecycle_pair(141);
+    let refused = Some(Error::Malformed("expires"));
+    assert_eq!(a.request_payment(&[spec(1, 10)], 0, &mut rng()).err(), refused);
+    assert_eq!(a.request_swap_payment(&swap_req(10), &mut rng()).err(), refused);
+    assert!(a.pending_requests().is_empty());
+    // from an app that skips its check: zero, absent, and with a byte after it
+    let swap = |tail: &[u8]| {
+        let mut b = SwapPaymentRequest { request_id: [6; 16], ..swap_req(10) }.encode(ah().max_zat, false).unwrap();
+        b.extend_from_slice(tail);
+        b
+    };
+    let owed_none = [0u8; 2];
+    for (time, after, e) in [
+        (&[0u8; 8][..], &[][..], Error::Malformed("expires")),
+        (&[], &[], Error::Malformed("truncated")),
+        (&[1; 7], &[], Error::Malformed("truncated")),
+        (&EXPIRES.to_be_bytes(), &[0], Error::Malformed("trailing bytes")),
+    ] {
+        let tail = [time, after].concat();
+        let swap_tail = [time, if time.len() == 8 { &owed_none } else { &[] }, after].concat();
+        for (ty, body) in
+            [(T_PAYMENT_REQUEST, request_body([5; 16], &tail)), (T_SWAP_PAYMENT_REQUEST, swap(&swap_tail))]
+        {
+            let f = a.seal(ty, &body).unwrap();
+            assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(e.clone()), "{ty:#x} {tail:?}");
+        }
+    }
+    assert!(w.pending_requests().is_empty());
+    // honest: the same bodies with an end time; a refused id was not recorded
+    for (ty, body) in [
+        (T_PAYMENT_REQUEST, request_body([5; 16], &EXPIRES.to_be_bytes())),
+        (T_SWAP_PAYMENT_REQUEST, swap(&[&EXPIRES.to_be_bytes()[..], &owed_none].concat())),
+    ] {
+        let f = a.seal(ty, &body).unwrap();
+        assert!(w.receive(&f.id, &f.frame, &mut rng()).is_ok(), "{ty:#x}");
+    }
+    assert_eq!(w.pending_requests(), &[[5; 16], [6; 16]]);
+}
+
+/// An `expires` to a wallet that did not declare `lifecycle`: refused by the
+/// sender and, as trailing bytes, by the receiver; without it both kinds of
+/// request cross and read as `expires` 0.
+#[test]
+fn expires_is_refused_without_the_capability() {
+    let (mut a, mut w) = swap_pair(142);
+    for expires in [1, EXPIRES] {
+        assert_eq!(a.request_payment(&[spec(1, 10)], expires, &mut rng()).err(), Some(Error::LifecycleUnsupported));
+        let req = SwapPaymentRequest { expires, ..swap_req(10) };
+        assert_eq!(a.request_swap_payment(&req, &mut rng()).err(), Some(Error::LifecycleUnsupported));
+        let body = SwapPaymentRequest { request_id: [6; 16], ..req }.encode(ah().max_zat, true).unwrap();
+        for (ty, body) in [(T_SWAP_PAYMENT_REQUEST, body), (T_PAYMENT_REQUEST, request_body([5; 16], &expires.to_be_bytes()))] {
+            let f = a.seal(ty, &body).unwrap();
+            assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Malformed("trailing bytes")), "{ty:#x}");
+        }
+    }
+    assert!(a.pending_requests().is_empty() && w.pending_requests().is_empty());
+    let mut ids = Seeded([142; 32], 0);
+    let (_, f) = a.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
+    assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { expires: 0, .. })));
+    let (_, f) = a.request_swap_payment(&swap_req(10), &mut ids).unwrap();
+    assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::SwapPaymentRequest(r)) if r.expires == 0));
+}
+
+/// A withdrawal of a pending request, of either kind: reported each time it
+/// is sent, the request pending on both sides until its result.
+#[test]
+fn withdraw_a_pending_request() {
+    let (mut a, mut w) = lifecycle_pair(143);
+    let mut ids = Seeded([143; 32], 0);
+    let (rid, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let (sid, f) = a.request_swap_payment(&SwapPaymentRequest { expires: EXPIRES, ..swap_req(10) }, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    for (id, swap) in [(rid, false), (sid, true), (rid, false)] {
+        let f = a.withdraw_request(&id).unwrap();
+        assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::RequestWithdrawn { request_id: id, swap });
+        assert_eq!((a.pending_requests(), w.pending_requests()), (&[rid, sid][..], &[rid, sid][..]));
+    }
+    let r = w.send_result(&not_built(rid)).unwrap();
+    assert_eq!(a.receive(&r.id, &r.frame, &mut rng()).unwrap(), Event::PaymentResult(not_built(rid)));
+    // a withdrawal that crosses the person's approval: the payment stands
+    let r = w.send_swap_result(&swap_sent(sid)).unwrap();
+    let f = a.withdraw_request(&sid).unwrap();
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::Ignored, "answered already");
+    assert_eq!(a.receive(&r.id, &r.frame, &mut rng()).unwrap(), Event::SwapPaymentResult(swap_sent(sid)));
+    // an answered request is not withdrawn, and one never sent neither
+    for id in [rid, sid, [0x5A; 16]] {
+        assert_eq!(a.withdraw_request(&id).err(), Some(Error::UnknownRequest));
+    }
+}
+
+#[test]
+fn withdraw_needs_the_capability_and_goes_to_the_wallet() {
+    let (mut a, mut w) = swap_pair(144);
+    let (rid, f) = a.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    // the sender, then the receiver of one sent anyway: a pending request and one never seen
+    assert_eq!(a.withdraw_request(&rid).err(), Some(Error::LifecycleUnsupported));
+    for id in [rid, [7; 16]] {
+        let f = a.seal(T_REQUEST_WITHDRAW, &id).unwrap();
+        assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::LifecycleUnsupported));
+    }
+    let f = raw_request(&mut a, [7; 16], &format!("zcash:{}?amount=0.0000001", test_ua(1)));
+    assert!(w.receive(&f.id, &f.frame, &mut rng()).is_ok(), "a refused withdrawal records nothing");
+    // directions
+    let (mut a, mut w) = lifecycle_pair(145);
+    let (rid, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut rng()).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    assert_eq!(w.withdraw_request(&rid).err(), Some(Error::WrongDirection));
+    let f = w.seal(T_REQUEST_WITHDRAW, &rid).unwrap();
+    assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::WrongDirection));
+    // the body is the id alone
+    for (body, e) in [(vec![7; 15], "truncated"), (vec![7; 17], "trailing bytes")] {
+        let f = a.seal(T_REQUEST_WITHDRAW, &body).unwrap();
+        assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Malformed(e)));
+    }
+    let f = a.withdraw_request(&rid).unwrap();
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::RequestWithdrawn { request_id: rid, swap: false });
+}
+
+/// A withdrawal that arrives before its request: no event, the request
+/// refused when it arrives, and each status query about it answered unknown,
+/// also after a save and restore. A request received stays one that is never
+/// answered unknown.
+#[test]
+fn withdraw_before_the_request_arrives() {
+    let (mut a, mut w) = lifecycle_pair(146);
+    let mut ids = Seeded([146; 32], 0);
+    let (rid, late) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    let swap = SwapPaymentRequest { expires: EXPIRES, ..swap_req(10) };
+    let (sid, late_swap) = a.request_swap_payment(&swap, &mut ids).unwrap();
+    for id in [rid, sid, rid] {
+        let f = a.withdraw_request(&id).unwrap();
+        assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::Ignored);
+    }
+    assert!(w.pending_requests().is_empty());
+    let saved = w.to_bytes().unwrap();
+    assert_eq!(saved[0], 10);
+    let mut w = Session::from_bytes(&saved).unwrap();
+    assert_eq!(w.to_bytes().unwrap(), saved);
+    for f in [&late, &late_swap] {
+        assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Malformed("duplicate request id")));
+    }
+    // asked twice: the first answer may be lost (§6.4)
+    for id in [rid, sid, rid] {
+        let (qid, q) = a.query_request_status(id, &mut ids).unwrap();
+        w.receive(&q.id, &q.frame, &mut rng()).unwrap();
+        let out = w.answer_request_status(&rs(qid, id, RequestState::Unknown, 0, 0)).unwrap();
+        assert!(matches!(a.receive(&out.id, &out.frame, &mut rng()), Ok(Event::RequestStatus(_))));
+    }
+    // received, answered, then withdrawn: still received
+    let (done, f) = a.request_payment(&[spec(2, 10)], EXPIRES, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let _lost = w.send_result(&broadcast(done)).unwrap();
+    let f = a.withdraw_request(&done).unwrap();
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::Ignored);
+    let mut w = Session::from_bytes(&w.to_bytes().unwrap()).unwrap();
+    let (qid, q) = a.query_request_status(done, &mut ids).unwrap();
+    w.receive(&q.id, &q.frame, &mut rng()).unwrap();
+    assert_eq!(
+        w.answer_request_status(&rs(qid, done, RequestState::Unknown, 0, 0)).err(),
+        Some(Error::State("unknown for a request this session received"))
+    );
+}
+
+/// The ids of requests never received leave with the record they are part of,
+/// and a state whose list of them does not fit it is refused.
+#[test]
+fn never_received_ids_stay_within_the_seen_record() {
+    let (mut a, mut w) = lifecycle_pair(147);
+    let id = |i: usize| {
+        let mut x = [0xEE; 16];
+        x[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        x
+    };
+    for i in 0..=SEEN_CAP {
+        let f = a.seal(T_REQUEST_WITHDRAW, &id(i)).unwrap();
+        assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::Ignored);
+    }
+    let b = w.to_bytes().unwrap().to_vec();
+    assert_eq!(Session::from_bytes(&b).unwrap().to_bytes().unwrap()[..], b);
+    let tail = b.len() - 2 - 16 * SEEN_CAP;
+    assert_eq!(&b[tail..tail + 18], &[&(SEEN_CAP as u16).to_be_bytes()[..], &id(1)].concat());
+
+    let (mut a, mut w) = lifecycle_pair(148);
+    let mut ids = Seeded([148; 32], 0);
+    let (pid, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let f = a.seal(T_REQUEST_WITHDRAW, &id(1)).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let b = w.to_bytes().unwrap().to_vec();
+    let end = b.len() - 18;
+    let with = |list: &[[u8; 16]]| {
+        let mut x = b[..end].to_vec();
+        x.extend_from_slice(&(list.len() as u16).to_be_bytes());
+        x.extend(list.iter().flatten());
+        Session::from_bytes(&x).map(|_| ())
+    };
+    let refused = Err(Error::Malformed("never received ids"));
+    assert_eq!(with(&[id(1)]), Ok(()));
+    assert_eq!(with(&[]), refused, "written as version 9");
+    assert_eq!(with(&[id(2)]), refused, "not in the record");
+    assert_eq!(with(&[pid]), refused, "pending, so received");
+    assert_eq!(with(&[id(1), id(1)]), refused, "twice");
+    // an app receives no request
+    let (qid, _) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    let mut x = a.to_bytes().unwrap().to_vec();
+    x[0] = 10;
+    x.extend_from_slice(&1u16.to_be_bytes());
+    x.extend_from_slice(&qid);
+    assert_eq!(Session::from_bytes(&x).err(), Some(Error::Malformed("never received ids")));
+}
+
+/// Sessions saved before `lifecycle` existed: the state loads, saves to the
+/// same bytes, and carries on as one without the capability.
+#[test]
+fn a_state_saved_before_withdraw_behaves_as_without_it() {
+    let app = &include_bytes!("../fuzz/seeds/session_from_bytes/access-app")[..];
+    let wallet = &include_bytes!("../fuzz/seeds/session_from_bytes/access-wallet")[..];
+    let (mut a, mut w) = (Session::from_bytes(app).unwrap(), Session::from_bytes(wallet).unwrap());
+    assert_eq!((&a.to_bytes().unwrap()[..], &w.to_bytes().unwrap()[..]), (app, wallet));
+    assert!(!a.wallet_hello().lifecycle() && !w.wallet_hello().lifecycle());
+    assert_eq!(a.request_payment(&[spec(1, 10)], EXPIRES, &mut rng()).err(), Some(Error::LifecycleUnsupported));
+    let (rid, f) = a.request_payment(&[spec(1, 10)], 0, &mut rng()).unwrap();
+    assert!(matches!(w.receive(&f.id, &f.frame, &mut rng()), Ok(Event::PaymentRequest { expires: 0, .. })));
+    assert_eq!(a.withdraw_request(&rid).err(), Some(Error::LifecycleUnsupported));
+    let f = a.seal(T_REQUEST_WITHDRAW, &rid).unwrap();
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::LifecycleUnsupported));
+    // with the capability declared, it is saved with the session
+    let (a, w) = lifecycle_pair(149);
+    for s in [a, w] {
+        assert!(Session::from_bytes(&s.to_bytes().unwrap()).unwrap().wallet_hello().lifecycle());
+    }
+}
+
+/// A memo and a message reach the wallet through the session, and a memo
+/// that breaks §6.2 rule 6 refuses the request there.
+#[test]
+fn memo_and_message_reach_the_wallet() {
+    let (mut a, mut w) = swap_pair(150);
+    let uri = |memo: &str| format!("zcash:{}?amount=0.0000001&memo={memo}&message=Dinner%20split", test_ua(1));
+    let f = raw_request(&mut a, [1; 16], &uri("VGhhbmtzIQpBbmE")); // "Thanks!\nAna"
+    let Event::PaymentRequest { payments, .. } = w.receive(&f.id, &f.frame, &mut rng()).unwrap() else { panic!() };
+    assert_eq!((payments[0].memo.as_deref(), payments[0].message.as_deref()), (Some("Thanks!\nAna"), Some("Dinner split")));
+    let f = raw_request(&mut a, [2; 16], &uri("_wE")); // 0xFF 0x01
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Memo("not text")));
+    assert_eq!(w.pending_requests(), &[[1; 16]]);
+}
+
+/// The `requests` of the published vectors: what each body says, or its
+/// refusal, as a wallet reads it from a session.
+#[test]
+fn published_request_bodies_read_as_they_say() {
+    let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/connect-v1.json")).unwrap();
+    let (mut taken, mut refused) = (0, 0);
+    for r in v["requests"].as_array().unwrap() {
+        let hello = WalletHello { caps: r["caps"].as_u64().unwrap() as u32, ..wh() };
+        let (mut a, mut w) = {
+            let (pa, pw) = pair_hellos(152, hello, AppHello { max_zat: r["max_zat"].as_u64().unwrap(), ..ah() });
+            (pa.session, pw.session)
+        };
+        let f = a.seal(T_PAYMENT_REQUEST, &hex::decode(r["body"].as_str().unwrap()).unwrap()).unwrap();
+        let got = w.receive(&f.id, &f.frame, &mut rng());
+        let Some(want) = r["payments"].as_array() else {
+            assert!(got.is_err(), "{r}");
+            refused += 1;
+            continue;
+        };
+        let Ok(Event::PaymentRequest { request_id, uri, payments, expires }) = got else { panic!("{r}: {got:?}") };
+        assert_eq!((hex::encode(request_id), uri.as_str()), (r["request_id"].as_str().unwrap().into(), r["uri"].as_str().unwrap()));
+        assert_eq!(expires, r["expires"].as_u64().unwrap());
+        let payments: Vec<_> = payments
+            .into_iter()
+            .map(|p| serde_json::json!({"address": p.address, "amount_zat": p.amount_zat, "label": p.label, "memo": p.memo, "message": p.message}))
+            .collect();
+        assert_eq!(&payments, want);
+        taken += 1;
+    }
+    assert!(taken >= 7 && refused >= 11, "{taken} {refused}");
+}
+
+fn details() -> SwapDetails {
+    SwapDetails {
+        provider: "near-intents".into(),
+        deposit_address: "t1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe".into(),
+        deposit_memo: String::new(),
+        reference: String::new(),
+        quoted: "9.98".into(),
+    }
+}
+
+/// `owed` reaches the wallet and `quoted` the app; each is refused by its
+/// sender when the wallet did not declare `lifecycle`.
+#[test]
+fn owed_and_quoted_cross_with_lifecycle_only() {
+    let (mut a, mut w) = lifecycle_pair(153);
+    let req = SwapPaymentRequest { expires: EXPIRES, owed: "10".into(), ..swap_req(10) };
+    let (sid, f) = a.request_swap_payment(&req, &mut rng()).unwrap();
+    let got = w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    assert_eq!(got, Event::SwapPaymentRequest(SwapPaymentRequest { request_id: sid, ..req.clone() }));
+    let res = SwapPaymentResult { quoted: "9.98".into(), ..swap_sent(sid) };
+    let r = w.send_swap_result(&res).unwrap();
+    assert_eq!(a.receive(&r.id, &r.frame, &mut rng()).unwrap(), Event::SwapPaymentResult(res.clone()));
+
+    let (mut a, mut w) = swap_pair(154);
+    let owed = SwapPaymentRequest { expires: 0, ..req };
+    assert_eq!(a.request_swap_payment(&owed, &mut rng()).err(), Some(Error::LifecycleUnsupported));
+    let (sid, f) = a.request_swap_payment(&swap_req(10), &mut rng()).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let res = SwapPaymentResult { request_id: sid, ..res };
+    assert_eq!(w.send_swap_result(&res).err(), Some(Error::LifecycleUnsupported));
+    assert_eq!(w.pending_requests(), &[sid], "a refused result leaves the request pending");
+    let f = w.seal(T_SWAP_PAYMENT_RESULT, &res.encode(true).unwrap()).unwrap();
+    assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Malformed("trailing bytes")));
+    let r = w.send_swap_result(&swap_sent(sid)).unwrap();
+    assert!(matches!(a.receive(&r.id, &r.frame, &mut rng()), Ok(Event::SwapPaymentResult(_))));
+}
+
+/// The app asks about `rid`; the wallet's open query id.
+fn asked(a: &mut Session, w: &mut Session, rid: [u8; 16], ids: &mut Seeded) -> [u8; 16] {
+    let (qid, q) = a.query_request_status(rid, ids).unwrap();
+    w.receive(&q.id, &q.frame, &mut rng()).unwrap();
+    qid
+}
+
+/// State 7: for a request still pending, of either kind, after a restore
+/// too; not for one answered or never received, nor without `lifecycle`.
+#[test]
+fn waiting_is_answered_only_for_a_pending_request() {
+    let (mut a, mut w) = lifecycle_pair(155);
+    let mut ids = Seeded([155; 32], 0);
+    let (rid, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let (sid, f) = a.request_swap_payment(&SwapPaymentRequest { expires: EXPIRES, ..swap_req(10) }, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let mut w = Session::from_bytes(&w.to_bytes().unwrap()).unwrap();
+    for id in [rid, sid] {
+        let qid = asked(&mut a, &mut w, id, &mut ids);
+        let ans = rs(qid, id, RequestState::Waiting, 0, 0);
+        let out = w.answer_request_status(&ans).unwrap();
+        assert_eq!(a.receive(&out.id, &out.frame, &mut rng()).unwrap(), Event::RequestStatus(ans));
+        assert!(a.pending_requests().contains(&id) && w.pending_requests().contains(&id));
+    }
+    // sealed while the request waited, opened after its result: ignored (§6.7)
+    let (id, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let qid = asked(&mut a, &mut w, id, &mut ids);
+    let late = w.answer_request_status(&rs(qid, id, RequestState::Waiting, 0, 0)).unwrap();
+    let f = w.send_result(&broadcast(id)).unwrap();
+    a.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    assert_eq!(a.pending_queries().len(), 1);
+    assert_eq!(a.receive(&late.id, &late.frame, &mut rng()).unwrap(), Event::Ignored);
+    assert!(a.pending_queries().is_empty(), "the query is answered");
+    // answered, then never received
+    let refused = Some(Error::State("waiting for a request that is not pending"));
+    w.send_result(&broadcast(rid)).unwrap();
+    let qid = asked(&mut a, &mut w, rid, &mut ids);
+    assert_eq!(w.answer_request_status(&rs(qid, rid, RequestState::Waiting, 0, 0)).err(), refused);
+    assert!(w.answer_request_status(&rs(qid, rid, RequestState::Broadcast, 9, 0)).is_ok(), "the query stays open");
+    let (lost, _) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    let qid = asked(&mut a, &mut w, lost, &mut ids);
+    assert_eq!(w.answer_request_status(&rs(qid, lost, RequestState::Waiting, 0, 0)).err(), refused);
+    assert!(w.answer_request_status(&rs(qid, lost, RequestState::Unknown, 0, 0)).is_ok());
+
+    // no `lifecycle`: refused by the sender, and by the receiver of one sent anyway
+    let (mut a, mut w) = swap_pair(156);
+    let (rid, f) = a.request_payment(&[spec(1, 10)], 0, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let qid = asked(&mut a, &mut w, rid, &mut ids);
+    assert_eq!(w.answer_request_status(&rs(qid, rid, RequestState::Waiting, 0, 0)).err(), Some(Error::LifecycleUnsupported));
+    let mut body = rs(qid, rid, RequestState::BuiltUnsent, 0, 0).encode(false).unwrap();
+    body[32] = 7;
+    let f = w.seal(T_REQUEST_STATUS_ANSWER, &body).unwrap();
+    assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Malformed("request state")));
+}
+
+/// A swap's details recover a lost result; they are refused for a request
+/// the session knows to be no swap, and from a wallet without `lifecycle`.
+#[test]
+fn a_status_answer_carries_a_lost_swap_result() {
+    let (mut a, mut w) = lifecycle_pair(157);
+    let mut ids = Seeded([157; 32], 0);
+    let (sid, f) = a.request_swap_payment(&SwapPaymentRequest { expires: EXPIRES, ..swap_req(10) }, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    // signing begun: no result yet, and in doubt
+    let unsent = |qid| RequestStatusAnswer { swap: Some(details()), ..rs(qid, sid, RequestState::BuiltUnsent, 0, 0) };
+    let qid = asked(&mut a, &mut w, sid, &mut ids);
+    let out = w.answer_request_status(&unsent(qid)).unwrap();
+    assert_eq!(a.receive(&out.id, &out.frame, &mut rng()).unwrap(), Event::RequestStatus(unsent(qid)));
+    let _lost = w.send_swap_result(&swap_sent(sid)).unwrap();
+    for swap in [Some(details()), None] {
+        let qid = asked(&mut a, &mut w, sid, &mut ids);
+        let ans = RequestStatusAnswer { swap, ..rs(qid, sid, RequestState::Mined, 9, 7) };
+        let out = w.answer_request_status(&ans).unwrap();
+        assert_eq!(a.receive(&out.id, &out.frame, &mut rng()).unwrap(), Event::RequestStatus(ans));
+    }
+    // a payment request pending here is no swap; without the details it is answered
+    let no_swap = Some(Error::Malformed("swap details for a request that is no swap"));
+    let (rid, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let qid = asked(&mut a, &mut w, rid, &mut ids);
+    let ans = RequestStatusAnswer { swap: Some(details()), ..rs(qid, rid, RequestState::BuiltUnsent, 0, 0) };
+    assert_eq!(w.answer_request_status(&ans).err(), no_swap);
+    // sent anyway, the app refuses it and still waits for the answer
+    let f = w.seal(T_REQUEST_STATUS_ANSWER, &ans.encode(true).unwrap()).unwrap();
+    assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), no_swap);
+    let out = w.answer_request_status(&RequestStatusAnswer { swap: None, ..ans.clone() }).unwrap();
+    assert_eq!(a.receive(&out.id, &out.frame, &mut rng()).unwrap(), Event::RequestStatus(RequestStatusAnswer { swap: None, ..ans }));
+    // a wallet that takes no swaps has none, whatever became of the request
+    let (pa, pw) = pair_hellos(158, WalletHello { caps: LIFECYCLE_CAPS & !CAP_SWAPS, ..wh() }, ah());
+    let (mut a, mut w) = (pa.session, pw.session);
+    let (rid, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    w.send_result(&broadcast(rid)).unwrap();
+    let qid = asked(&mut a, &mut w, rid, &mut ids);
+    let ans = RequestStatusAnswer { swap: Some(details()), ..rs(qid, rid, RequestState::Mined, 9, 7) };
+    assert_eq!(w.answer_request_status(&ans).err(), no_swap);
+    // without `lifecycle`
+    let (mut a, mut w) = swap_pair(159);
+    let (sid, f) = a.request_swap_payment(&swap_req(10), &mut ids).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    let qid = asked(&mut a, &mut w, sid, &mut ids);
+    let ans = RequestStatusAnswer { swap: Some(details()), ..rs(qid, sid, RequestState::BuiltUnsent, 0, 0) };
+    assert_eq!(w.answer_request_status(&ans).err(), Some(Error::LifecycleUnsupported));
+}
+
+/// PairingConfirmed (§6.7): reported once, ignored again; only from a wallet that declared `lifecycle`, with an empty body.
+#[test]
+fn the_wallet_confirms_the_pairing() {
+    let (mut a, mut w) = lifecycle_pair(160);
+    assert!(!a.wallet_confirmed() && !w.wallet_confirmed());
+    for want in [Event::PairingConfirmed, Event::Ignored, Event::Ignored] {
+        let f = w.confirm_pairing().unwrap();
+        assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).unwrap(), want);
+        assert!(a.wallet_confirmed());
+        a = Session::from_bytes(&a.to_bytes().unwrap()).unwrap();
+        assert!(a.wallet_confirmed(), "read from the saved state");
+    }
+    // the wallet's side does not claim it, and an app does not send it
+    let (_, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut rng()).unwrap();
+    w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+    assert!(!w.wallet_confirmed());
+    assert_eq!(a.confirm_pairing().err(), Some(Error::WrongDirection));
+    let f = a.seal(T_PAIRING_CONFIRMED, &[]).unwrap();
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::WrongDirection));
+    let f = w.seal(T_PAIRING_CONFIRMED, &[0]).unwrap();
+    assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Malformed("trailing bytes")));
+    // without `lifecycle`: neither side
+    let (mut a, mut w) = swap_pair(161);
+    assert_eq!(w.confirm_pairing().err(), Some(Error::LifecycleUnsupported));
+    let f = w.seal(T_PAIRING_CONFIRMED, &[]).unwrap();
+    assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::LifecycleUnsupported));
+}
+
+/// `wallet_confirmed` is true from the first frame that opens and not
+/// before: whatever id it came at, whatever its body, in every epoch.
+#[test]
+fn any_frame_of_the_wallet_confirms_the_pairing() {
+    // nothing the app does itself, nor a frame that does not open
+    let (mut a, mut w) = lifecycle_pair(162);
+    let offer = a.start_rekey(NOW, &mut rng()).unwrap();
+    a.withdraw_request(&[0; 16]).unwrap_err();
+    let first = w.confirm_pairing().unwrap();
+    let mut bad = first.frame.clone();
+    bad[9] ^= 1;
+    assert_eq!(a.receive(&first.id, &bad, &mut rng()).err(), Some(Error::Crypto));
+    assert_eq!(a.receive(&offer.id, &offer.frame, &mut rng()).err(), Some(Error::Crypto));
+    a = Session::from_bytes(&a.to_bytes().unwrap()).unwrap();
+    assert!(!a.wallet_confirmed());
+    // a later id first: confirmed, so neither the PairingConfirmed skipped
+    // over nor a repeat of it says anything new
+    let later = w.seal(0x7F, &[]).unwrap(); // a body of no known type
+    assert!(a.receive(&later.id, &later.frame, &mut rng()).is_err());
+    assert!(a.wallet_confirmed(), "a frame opened, whatever its body");
+    a = Session::from_bytes(&a.to_bytes().unwrap()).unwrap();
+    let again = w.confirm_pairing().unwrap();
+    assert_eq!(a.receive(&again.id, &again.frame, &mut rng()).unwrap(), Event::Ignored);
+    assert_eq!(a.receive(&first.id, &first.frame, &mut rng()).unwrap(), Event::Ignored);
+    assert!(a.wallet_confirmed());
+    // skipped over in epoch 0 and opened from epoch 1
+    let (mut a, mut w) = lifecycle_pair(169);
+    let first = w.confirm_pairing().unwrap();
+    let offer = w.start_rekey(NOW, &mut rng()).unwrap();
+    a.receive(&offer.id, &offer.frame, &mut rng()).unwrap();
+    assert_eq!((a.epoch(), a.receive(&first.id, &first.frame, &mut rng()).unwrap()), (1, Event::Ignored));
+
+    // epoch 1 before any frame of it: reached by the wallet's accept, and by its offer
+    let (mut a, mut w) = lifecycle_pair(163);
+    let offer = a.start_rekey(NOW, &mut rng()).unwrap();
+    let Event::Rekeyed { reply: Some(acc), .. } = w.receive(&offer.id, &offer.frame, &mut rng()).unwrap() else { panic!() };
+    assert!(!a.wallet_confirmed());
+    a.receive(&acc.id, &acc.frame, &mut rng()).unwrap();
+    assert!(a.epoch() == 1 && a.cur.recv.n == 0 && a.wallet_confirmed());
+    assert!(!w.wallet_confirmed());
+    let f = w.confirm_pairing().unwrap();
+    assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::Ignored);
+    let (mut a, mut w) = lifecycle_pair(164);
+    let offer = w.start_rekey(NOW, &mut rng()).unwrap();
+    a.receive(&offer.id, &offer.frame, &mut rng()).unwrap();
+    assert!(a.epoch() == 1 && a.cur.recv.n == 0 && a.wallet_confirmed());
+    a = Session::from_bytes(&a.to_bytes().unwrap()).unwrap();
+    assert!(a.wallet_confirmed());
+    a.revoke().unwrap();
+    assert!(!a.wallet_confirmed());
+}
+
+/// §5.4: the wallet accepts a rekey, sends a result in epoch 1 and revokes
+/// in epoch 0, the app's last known one. The app obtains the result before
+/// the session ends, also when it stops between the two.
+#[test]
+fn a_revoke_behind_a_result_waits_for_it() {
+    for dies in [false, true] {
+        let (mut a, mut w) = lifecycle_pair(165);
+        let mut ids = Seeded([165; 32], 0);
+        let mut sent = Vec::new();
+        for _ in 0..2 {
+            let (rid, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+            w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+            sent.push(rid);
+        }
+        let offer = a.start_rekey(NOW, &mut rng()).unwrap();
+        let Event::Rekeyed { reply: Some(acc), .. } = w.receive(&offer.id, &offer.frame, &mut rng()).unwrap() else { panic!() };
+        let mut mailbox = vec![acc];
+        // a rekey the wallet starts meanwhile does not move the app off epoch 0
+        mailbox.push(w.start_rekey(NOW, &mut rng()).unwrap());
+        mailbox.push(w.send_result(&broadcast(sent[0])).unwrap());
+        mailbox.push(w.send_result(&broadcast(sent[1])).unwrap());
+        mailbox.push(w.revoke().unwrap());
+        let get = |id: &[u8; 16]| mailbox.iter().find(|o| o.id == *id).cloned();
+
+        let f = get(&a.poll_lists(1).current[0]).unwrap();
+        assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::Rekeyed { epoch: 1, reply: None });
+        assert_eq!(a.accept_revoke().err(), Some(Error::State("no unread revoke")));
+        let before = a.to_bytes().unwrap();
+        let rv = get(&a.poll_lists(1).previous[0]).unwrap();
+        for _ in 0..2 {
+            assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+            assert_eq!((a.to_bytes().unwrap(), a.is_revoked()), (before.clone(), false), "unchanged, the Revoke unread");
+        }
+        if dies {
+            a = Session::from_bytes(&before).unwrap();
+            assert_eq!(a.accept_revoke().err(), Some(Error::State("no unread revoke")));
+            assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+        }
+        // nothing is sent any more, whatever its type
+        let gone = Some(Error::State("the peer revoked"));
+        assert_eq!(a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).err(), gone);
+        assert_eq!(a.withdraw_request(&sent[0]).err(), gone);
+        assert_eq!(a.query_request_status(sent[0], &mut ids).err(), gone);
+        assert_eq!(a.start_rekey(NOW, &mut ids).err(), gone);
+        assert_eq!(a.revoke().err(), gone);
+        assert_eq!(a.to_bytes().unwrap(), before, "a refused send changes nothing");
+        let mut read = Vec::new();
+        while let Some(f) = get(&a.poll_lists(1).current[0]) {
+            read.push(a.receive(&f.id, &f.frame, &mut rng()).unwrap());
+        }
+        let want = [Event::Ignored, Event::PaymentResult(broadcast(sent[0])), Event::PaymentResult(broadcast(sent[1]))];
+        assert_eq!(read, want);
+        assert_eq!((a.epoch(), a.pending_requests().len()), (1, 0));
+        a.accept_revoke().unwrap();
+        assert!(a.is_revoked() && a.poll_lists(4) == PollIds::default());
+        assert_eq!(a.accept_revoke().err(), Some(Error::Revoked));
+    }
+}
+
+/// A request the re-check drops was never received: withdrawn, it is asked
+/// about and answered Unknown, and refused when it arrives again (§6.7).
+#[test]
+fn a_dropped_request_is_withdrawn_as_one_never_received() {
+    let (mut a, mut w) = lifecycle_pair(170);
+    let mut ids = Seeded([170; 32], 0);
+    let (rid, good) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+    let mut body = rid.to_vec();
+    let uri = format!("zcash:{}?amount=0.0000001&memo=_w", test_ua(1));
+    body.extend_from_slice(&(uri.len() as u16).to_be_bytes());
+    body.extend_from_slice(uri.as_bytes());
+    body.extend_from_slice(&EXPIRES.to_be_bytes());
+    let f = a.seal(T_PAYMENT_REQUEST, &body).unwrap();
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).err(), Some(Error::Memo("not text")));
+    let f = a.withdraw_request(&rid).unwrap();
+    assert_eq!(w.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::Ignored);
+    let qid = asked(&mut a, &mut w, rid, &mut ids);
+    assert!(w.answer_request_status(&rs(qid, rid, RequestState::Unknown, 0, 0)).is_ok());
+    assert_eq!(w.receive(&good.id, &good.frame, &mut rng()).err(), Some(Error::Malformed("duplicate request id")));
+}
+
+/// A Revoke of the current epoch ends the session at once, one read at a
+/// skipped id of the previous epoch waits like the next one, and a Revoke
+/// with a body is refused in either epoch.
+#[test]
+fn revokes_by_epoch() {
+    let (mut a, mut w) = lifecycle_pair(166);
+    let rv = w.revoke().unwrap();
+    assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::Revoked);
+    assert!(a.is_revoked());
+
+    let (mut a, mut w) = lifecycle_pair(167);
+    let offer = a.start_rekey(NOW, &mut rng()).unwrap();
+    let Event::Rekeyed { reply: Some(acc), .. } = w.receive(&offer.id, &offer.frame, &mut rng()).unwrap() else { panic!() };
+    a.receive(&acc.id, &acc.frame, &mut rng()).unwrap();
+    let mut prev = w.prev.clone().unwrap();
+    let with_body = crate::session::seal_in_for_test(&mut prev, T_REVOKE, &[1]);
+    let skipped = crate::session::seal_in_for_test(&mut prev, T_REVOKE, &[]);
+    let last = crate::session::seal_in_for_test(&mut prev, 0x7F, &[]);
+    assert!(a.receive(&last.id, &last.frame, &mut rng()).is_err());
+    assert_eq!(a.poll_lists(1).stored, [with_body.id, skipped.id]);
+    assert_eq!(a.receive(&with_body.id, &with_body.frame, &mut rng()).err(), Some(Error::Malformed("revoke body")));
+    assert_eq!(a.receive(&skipped.id, &skipped.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+    assert_eq!(a.poll_lists(1).stored, [skipped.id], "still there to read");
+    // a Revoke of the current epoch, nothing before it unread, while the other waits
+    let now = w.seal(T_REVOKE, &[]).unwrap();
+    assert_eq!(a.receive(&now.id, &now.frame, &mut rng()).unwrap(), Event::Revoked);
+    assert_eq!(a.accept_revoke().err(), Some(Error::Revoked));
+}
+
+/// §5.4 in one epoch: a poll that reads the Revoke but came too early for
+/// the frames before it (a result; an accept, and a result of the epoch it
+/// starts) leaves them to be read.
+#[test]
+fn a_revoke_past_an_unread_id_waits_for_it() {
+    let (mut a, mut w) = lifecycle_pair(171);
+    let mut ids = Seeded([171; 32], 0);
+    let mut ask = |a: &mut Session, w: &mut Session| {
+        let (rid, f) = a.request_payment(&[spec(1, 10)], EXPIRES, &mut ids).unwrap();
+        w.receive(&f.id, &f.frame, &mut rng()).unwrap();
+        rid
+    };
+    let (one, two) = (ask(&mut a, &mut w), ask(&mut a, &mut w));
+    let sent = [w.send_result(&broadcast(one)).unwrap(), w.send_result(&broadcast(two)).unwrap()];
+    let rv = w.revoke().unwrap();
+    let before = a.to_bytes().unwrap();
+    for _ in 0..2 {
+        assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+        assert_eq!((a.to_bytes().unwrap(), a.is_revoked()), (before.clone(), false));
+    }
+    assert_eq!(a.start_rekey(NOW, &mut rng()).err(), Some(Error::State("the peer revoked")));
+    assert_eq!(a.poll_lists(3).current, [sent[0].id, sent[1].id, rv.id]);
+    // one of the two is lost: the Revoke still waits, and the host ends it
+    let mut b = Session::from_bytes(&before).unwrap();
+    assert_eq!(b.receive(&sent[1].id, &sent[1].frame, &mut rng()).unwrap(), Event::PaymentResult(broadcast(two)));
+    assert_eq!(b.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+    b.accept_revoke().unwrap();
+    // both read: nothing is behind the Revoke any longer
+    for (f, rid) in sent.iter().zip([one, two]) {
+        assert_eq!(a.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::PaymentResult(broadcast(rid)));
+    }
+    assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::Revoked);
+    assert!(a.is_revoked());
+
+    // the wallet's accept unread: the Revoke is of the epoch it leaves
+    let (mut a, mut w) = lifecycle_pair(172);
+    let rid = ask(&mut a, &mut w);
+    let offer = a.start_rekey(NOW, &mut rng()).unwrap();
+    let Event::Rekeyed { reply: Some(acc), .. } = w.receive(&offer.id, &offer.frame, &mut rng()).unwrap() else { panic!() };
+    let result = w.send_result(&broadcast(rid)).unwrap();
+    let rv = w.revoke().unwrap();
+    assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+    assert_eq!(a.receive(&acc.id, &acc.frame, &mut rng()).unwrap(), Event::Rekeyed { epoch: 1, reply: None });
+    assert_eq!(a.receive(&result.id, &result.frame, &mut rng()).unwrap(), Event::PaymentResult(broadcast(rid)));
+    assert_eq!(a.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+    a.accept_revoke().unwrap();
+}
+
+/// `poll_lists` holds the ids of `poll_ids`, each once, apart by epoch and
+/// by whether a key is stored for it.
+#[test]
+fn poll_lists_tell_next_ids_from_stored_ones() {
+    let (mut a, mut w) = lifecycle_pair(168);
+    let f: Vec<_> = (0..3).map(|_| w.confirm_pairing().unwrap()).collect();
+    let l = a.poll_lists(3);
+    assert_eq!((l.current, l.previous.len(), l.stored.len()), (f.iter().map(|x| x.id).collect(), 0, 0));
+    a.receive(&f[2].id, &f[2].frame, &mut rng()).unwrap();
+    assert_eq!(a.poll_lists(0), PollIds { stored: vec![f[0].id, f[1].id], ..PollIds::default() });
+    let offer = a.start_rekey(NOW, &mut rng()).unwrap();
+    let Event::Rekeyed { reply: Some(acc), .. } = w.receive(&offer.id, &offer.frame, &mut rng()).unwrap() else { panic!() };
+    a.receive(&acc.id, &acc.frame, &mut rng()).unwrap();
+    let g: Vec<_> = (0..2).map(|_| w.confirm_pairing().unwrap()).collect();
+    a.receive(&g[1].id, &g[1].frame, &mut rng()).unwrap();
+    for window in [0, 1, 4, 1000] {
+        let l = a.poll_lists(window);
+        let n = window.min(MAX_SKIP + 1) as usize;
+        assert_eq!((l.current.len(), l.previous.len()), (n, n));
+        assert_eq!(l.stored, [g[0].id, f[0].id, f[1].id]);
+        let mut all = [l.current, l.previous, l.stored].concat();
+        let mut want = a.poll_ids(window);
+        assert_eq!(want.len(), all.len());
+        all.sort();
+        want.sort();
+        assert_eq!(all, want);
+    }
 }

@@ -4,6 +4,7 @@
 use zcash_address::unified::{self, Container, Receiver};
 use zcash_address::{ConversionError, TryFromAddress, ZcashAddress};
 use zcash_protocol::consensus::NetworkType;
+use zcash_protocol::memo::{Memo, MemoBytes};
 use zcash_protocol::value::Zatoshis;
 use zip321::{Payment, TransactionRequest};
 
@@ -23,12 +24,19 @@ pub struct PaymentSpec {
     pub label: Option<String>,
 }
 
-/// A payee that passed every rule.
+/// A payee that passed every rule: everything the request says of it that
+/// the approval screen must show (§6.2 rule 13).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedPayment {
     pub address: String,
     pub amount_zat: u64,
     pub label: Option<String>,
+    /// The text the payee receives with the payment (ZIP 321 `memo`), up to
+    /// 512 bytes. It may hold line feeds. None for no memo and an empty one.
+    pub memo: Option<String>,
+    /// The app's text for the payer (ZIP 321 `message`), sent to nobody.
+    /// None for no message and an empty one.
+    pub message: Option<String>,
 }
 
 /// §6.2 rule 8: 1..=96 bytes of UTF-8 with no control character (Unicode
@@ -48,8 +56,16 @@ pub fn check_label(label: &str) -> Result<(), Error> {
 /// U+200D (zero-width non-joiner and joiner) are allowed: right-to-left
 /// text, scripts and emoji sequences need them.
 pub fn check_shown_text(text: &str) -> Result<(), Error> {
-    let hidden = |c: char| {
-        matches!(
+    if text.chars().any(unshowable) {
+        return Err(Error::Label("control character"));
+    }
+    Ok(())
+}
+
+/// A character [`check_shown_text`] refuses.
+fn unshowable(c: char) -> bool {
+    c.is_control()
+        || matches!(
             c,
             '\u{00AD}'
                 | '\u{180E}'
@@ -61,11 +77,21 @@ pub fn check_shown_text(text: &str) -> Result<(), Error> {
                 | '\u{FFF9}'..='\u{FFFB}'
                 | '\u{E0000}'..='\u{E007F}'
         )
+}
+
+/// §6.2 rule 6: a memo is ZIP 302 text of [`check_shown_text`]'s characters
+/// and U+000A. Returns the text, or None for the "no memo" encoding (0xF6,
+/// then zeros) and for an empty text.
+fn check_memo(memo: &MemoBytes) -> Result<Option<String>, Error> {
+    let text = match Memo::try_from(memo) {
+        Ok(Memo::Empty) => return Ok(None),
+        Ok(Memo::Text(t)) => String::from(t),
+        Ok(Memo::Future(_) | Memo::Arbitrary(_)) | Err(_) => return Err(Error::Memo("not text")),
     };
-    if text.chars().any(|c| c.is_control() || hidden(c)) {
-        return Err(Error::Label("control character"));
+    if text.chars().any(|c| c != '\n' && unshowable(c)) {
+        return Err(Error::Memo("control character"));
     }
-    Ok(())
+    Ok(Some(text).filter(|t| !t.is_empty()))
 }
 
 /// Accepts a Unified Address with an Orchard receiver (typecode 0x03); every
@@ -172,7 +198,9 @@ fn check_uri_form(uri: &str) -> Result<(), Error> {
 }
 
 /// Parses a ZIP 321 URI and applies every rule of §6.2. `max_payments` is
-/// the wallet's declared limit, 0 for none.
+/// the wallet's declared limit, 0 for none. Every parameter ZIP 321 defines
+/// is returned or refused, as is a `req-` parameter; any other parameter is
+/// ignored (ZIP 321, forward compatibility).
 pub fn check_request(
     uri: &str,
     network: Network,
@@ -210,8 +238,10 @@ pub fn check_request(
         if let Some(m) = p.message() {
             check_shown_text(m)?;
         }
+        let message = p.message().filter(|m| !m.is_empty()).cloned();
+        let memo = p.memo().map(check_memo).transpose()?.flatten();
         total = total.checked_add(amount).ok_or(Error::Amount("total overflows"))?;
-        out.push(CheckedPayment { address, amount_zat: amount, label });
+        out.push(CheckedPayment { address, amount_zat: amount, label, memo, message });
     }
     if total > max_zat || total > MAX_MONEY_ZAT {
         return Err(Error::Amount("total above limit"));

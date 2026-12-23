@@ -12,7 +12,7 @@ use crate::codec::{Reader, Writer, block, unblock};
 use crate::crypto::{self, Entropy, FRAME_LEN, KEM_CT_LEN, KEM_PK_LEN, KemSecret, TAG_LEN, hkdf, hkdf_expand, sha256};
 use crate::messages::{
     AppHello, MAX_QUERY_TXIDS, PaymentResult, RequestState, RequestStatusAnswer, RequestStatusQuery, SwapPaymentRequest,
-    SwapPaymentResult, TxStatusAnswer, TxStatusQuery, WalletHello,
+    SwapPaymentResult, TxStatusAnswer, TxStatusQuery, WalletHello, check_expires, read_expires,
 };
 use crate::payment::{CheckedPayment, PaymentSpec, build_request, check_request};
 use crate::{Error, Outgoing};
@@ -49,6 +49,8 @@ pub const T_TX_STATUS_QUERY: u8 = 0x14;
 pub const T_TX_STATUS_ANSWER: u8 = 0x15;
 pub const T_SWAP_PAYMENT_REQUEST: u8 = 0x16;
 pub const T_SWAP_PAYMENT_RESULT: u8 = 0x17;
+pub const T_REQUEST_WITHDRAW: u8 = 0x18;
+pub const T_PAIRING_CONFIRMED: u8 = 0x19;
 pub const T_ACCESS_REQUEST: u8 = 0x40;
 pub const T_ACCESS_GRANT: u8 = 0x41;
 pub const T_ADDRESS_QUERY: u8 = 0x42;
@@ -100,7 +102,7 @@ pub(crate) struct Epoch {
     pub(crate) e: u32,
     /// None only in a previous epoch whose send chain was deleted.
     send: Option<Chain>,
-    recv: Chain,
+    pub(crate) recv: Chain,
     /// (id, message key) for frames skipped over, oldest first.
     skipped: Vec<([u8; 16], [u8; 32])>,
 }
@@ -127,10 +129,12 @@ impl Epoch {
         Epoch { e: 0, send: Some(zero()), recv: zero(), skipped: Vec::new() }
     }
 
-    fn poll_ids(&self, window: u64) -> Vec<[u8; 16]> {
-        let mut ids: Vec<[u8; 16]> = self.skipped.iter().map(|(id, _)| *id).collect();
-        ids.extend((0..window.min(MAX_SKIP + 1)).map(|k| self.recv.id(self.e, self.recv.n + k)));
-        ids
+    fn stored_ids(&self) -> impl Iterator<Item = [u8; 16]> {
+        self.skipped.iter().map(|(id, _)| *id)
+    }
+
+    fn next_ids(&self, window: u64) -> impl Iterator<Item = [u8; 16]> {
+        (0..window.min(MAX_SKIP + 1)).map(|k| self.recv.id(self.e, self.recv.n + k))
     }
 
     /// Opens `frame` if `id` belongs to this epoch. On success returns the
@@ -167,6 +171,11 @@ fn seal_in(ep: &mut Epoch, ty: u8, body: &[u8]) -> Result<Outgoing, Error> {
     Ok(Outgoing { id, frame: crypto::seal(&mk, 0, &frame_ad(&id), &pt) })
 }
 
+#[cfg(test)]
+pub(crate) fn seal_in_for_test(ep: &mut Epoch, ty: u8, body: &[u8]) -> Outgoing {
+    seal_in(ep, ty, body).unwrap()
+}
+
 fn frame_ad(id: &[u8; 16]) -> [u8; 17] {
     let mut ad = [0u8; 17];
     ad[0] = 0x01;
@@ -197,19 +206,53 @@ pub enum Incoming {
     /// `prev` is true when the frame belonged to the previous epoch.
     Body { ty: u8, body: Vec<u8>, prev: bool },
     Revoked,
+    /// A Revoke that frames sent before it may still wait behind; the session
+    /// is unchanged.
+    RevokeBehind,
+}
+
+/// Mailbox ids to poll, by how often each is worth a read (§5.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PollIds {
+    /// The next ids of the current epoch, in the order the peer uses them.
+    pub current: Vec<[u8; 16]>,
+    /// The next ids of the previous epoch while it is kept, in the same
+    /// order; empty otherwise. Read before `current`: a rekey opened in the
+    /// current epoch ends the previous one.
+    pub previous: Vec<[u8; 16]>,
+    /// The ids of keys stored for skipped frames of either epoch, at most
+    /// `MAX_SKIP` each; the current epoch's first, then oldest first.
+    pub stored: Vec<[u8; 16]>,
 }
 
 /// What a received frame meant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// Wallet side: a request that passed every §6.2 rule.
-    PaymentRequest { request_id: [u8; 16], uri: String, payments: Vec<CheckedPayment> },
+    /// Wallet side: a request that passed every §6.2 rule. `expires` is unix
+    /// seconds, 0 exactly when this wallet did not declare `lifecycle`. The
+    /// core has no clock here and reports a request already past it: the host
+    /// neither offers nor begins to sign one once its own clock is past
+    /// `expires`, and answers it with status 2 (§6.7).
+    PaymentRequest { request_id: [u8; 16], uri: String, payments: Vec<CheckedPayment>, expires: u64 },
     /// App side: the outcome of a request this session sent.
     PaymentResult(PaymentResult),
     /// Wallet side: a swap payment request that passed every SWAP §2 rule.
+    /// Its `expires` is held to as a PaymentRequest's is.
     SwapPaymentRequest(SwapPaymentRequest),
     /// App side: the outcome of a swap payment request this session sent.
     SwapPaymentResult(SwapPaymentResult),
+    /// Wallet side: the app takes back `request_id`, a request received
+    /// without a result; `swap` when it is a swap payment request (§6.7). It
+    /// stays pending. The host answers with a result of status 2 and signs
+    /// nothing for it, unless signing had begun: the withdrawal then changes
+    /// nothing. May be reported again until the request is answered.
+    RequestWithdrawn { request_id: [u8; 16], swap: bool },
+    /// App side: the person confirmed the pairing on the wallet (§6.7).
+    /// Reported when it is the first frame of the wallet's to open, ignored
+    /// after any other. Any frame confirms as much, so
+    /// [`Session::wallet_confirmed`] is what tells whether a payment request
+    /// may be sent.
+    PairingConfirmed,
     /// Wallet side: the app asks what became of `request_id` (§6.4).
     RequestStatusQuery(RequestStatusQuery),
     /// Wallet side: the app asks about transactions (§6.5).
@@ -239,11 +282,26 @@ pub enum Event {
     /// App side: a page of history.
     History(HistoryAnswer),
     Revoked,
+    /// The peer revoked, and frames it sent before may be unread, a payment's
+    /// result among them: the Revoke came in the previous epoch, or in the
+    /// current one with a key stored for an id before it (§5.4).
+    /// The session is unchanged and the Revoke unread, so its id is polled
+    /// again: it is then this event once more, or `Revoked` when no key is
+    /// stored any longer. The host reads `current` and
+    /// `stored` of [`Session::poll_lists`]`(MAX_SKIP + 1)`, acting on the
+    /// results and answers there, and again after a read in which a frame
+    /// other than the Revoke opened, then calls [`Session::accept_revoke`].
+    /// It sends nothing more, not even an answer to a query found there (each
+    /// send is refused), and a wallet drops a request found there unshown.
+    RevokeBehind,
     /// At `epoch` after a rekey; `reply`, a RekeyAccept, must be sent. It
     /// is a copy of the accept already sent when the offerer sent its
     /// offer again (§5.3); the epoch is then unchanged.
     Rekeyed { epoch: u32, reply: Option<Outgoing> },
-    /// A rekey offer dropped by the tie rule.
+    /// A rekey offer dropped by the tie rule or after a `RevokeBehind`, a
+    /// withdrawal of a request that is answered or was never received, a
+    /// PairingConfirmed after another frame opened, or a Waiting for a request that has a
+    /// result (§6.7).
     Ignored,
 }
 
@@ -372,8 +430,8 @@ pub struct Session {
     /// Root of the current epoch; the previous epoch's root is overwritten
     /// at the switch (§5.3).
     root: Zeroizing<[u8; 32]>,
-    cur: Epoch,
-    prev: Option<Epoch>,
+    pub(crate) cur: Epoch,
+    pub(crate) prev: Option<Epoch>,
     wallet_hello: WalletHello,
     app_hello: AppHello,
     revoked: bool,
@@ -385,6 +443,9 @@ pub struct Session {
     /// Wallet: request ids received. App: request ids sent. Newest last, at
     /// most SEEN_CAP.
     seen: Vec<[u8; 16]>,
+    /// Wallet: the ids in `seen` of requests never received: answered
+    /// unknown (§6.4), or withdrawn before they arrived (§6.7).
+    never_received: Vec<[u8; 16]>,
     rekey_sk: Option<KemSecret>,
     /// When the outstanding RekeyOffer was last sent. None with no offer,
     /// and for an offer restored from a state that did not record it.
@@ -401,6 +462,9 @@ pub struct Session {
     /// and has not yet opened a frame of it; None otherwise.
     sent_accept: Option<SentAccept>,
     access: AccessState,
+    /// `RevokeBehind` was reported since this session was made or loaded
+    /// (§5.4). Not saved: the Revoke is still unread.
+    revoke_behind: bool,
 }
 
 impl Session {
@@ -422,6 +486,7 @@ impl Session {
             pending: Vec::new(),
             swap_pending: Vec::new(),
             seen: Vec::new(),
+            never_received: Vec::new(),
             rekey_sk: None,
             rekey_offered: None,
             code_key: Some(code_key),
@@ -430,6 +495,7 @@ impl Session {
             queries: Vec::new(),
             sent_accept: None,
             access: AccessState::default(),
+            revoke_behind: false,
         }
     }
 
@@ -461,22 +527,50 @@ impl Session {
         self.revoked
     }
 
-    /// Mailbox ids to poll: skipped ids, then the next `window` ids of the
-    /// current epoch (and of the previous epoch while it is kept).
+    /// App: true once a frame from the wallet has opened in this session,
+    /// which shows that the person confirmed the pairing there (§6.7). Always
+    /// false for a wallet, and for a revoked session.
+    ///
+    /// Exact without a record of its own: each frame that opens advances the
+    /// receive counter of its epoch, and this side leaves epoch 0 only on a
+    /// RekeyOffer or RekeyAccept from the wallet.
+    pub fn wallet_confirmed(&self) -> bool {
+        self.role == Role::App && (self.cur.e > 0 || self.cur.recv.n > 0)
+    }
+
+    /// Every mailbox id to poll: for the current epoch, then for the
+    /// previous one while it is kept, the ids of stored keys and the next
+    /// `window` (at most `MAX_SKIP` + 1). [`Session::poll_lists`] tells them
+    /// apart.
     pub fn poll_ids(&self, window: u64) -> Vec<[u8; 16]> {
         if self.revoked {
             return Vec::new();
         }
-        let mut ids = self.cur.poll_ids(window);
-        if let Some(p) = &self.prev {
-            ids.extend(p.poll_ids(window));
+        let epochs = std::iter::once(&self.cur).chain(&self.prev);
+        epochs.flat_map(|e| e.stored_ids().chain(e.next_ids(window))).collect()
+    }
+
+    /// The ids of [`Session::poll_ids`], the next ones of each live epoch
+    /// apart from those of stored keys, which need a read about once a
+    /// minute (§5.2). All empty once revoked.
+    pub fn poll_lists(&self, window: u64) -> PollIds {
+        if self.revoked {
+            return PollIds::default();
         }
-        ids
+        let epochs = std::iter::once(&self.cur).chain(&self.prev);
+        PollIds {
+            current: self.cur.next_ids(window).collect(),
+            previous: self.prev.iter().flat_map(|e| e.next_ids(window)).collect(),
+            stored: epochs.flat_map(Epoch::stored_ids).collect(),
+        }
     }
 
     pub(crate) fn seal(&mut self, ty: u8, body: &[u8]) -> Result<Outgoing, Error> {
         if self.revoked {
             return Err(Error::Revoked);
+        }
+        if self.revoke_behind {
+            return Err(Error::State("the peer revoked"));
         }
         let out = seal_in(&mut self.cur, ty, body)?;
         self.sent_in_epoch = self.sent_in_epoch.saturating_add(1);
@@ -490,9 +584,17 @@ impl Session {
             return Err(Error::Revoked);
         }
         let (pt, in_prev) = if let Some((next, pt)) = self.cur.try_open(id, frame) {
+            if pt == [T_REVOKE] && !next.skipped.is_empty() {
+                self.revoke_behind = true;
+                return Ok(Incoming::RevokeBehind);
+            }
             self.cur = next;
             (pt, false)
         } else if let Some((next, pt)) = self.prev.as_ref().and_then(|p| p.try_open(id, frame)) {
+            if pt == [T_REVOKE] {
+                self.revoke_behind = true;
+                return Ok(Incoming::RevokeBehind); // read again if the host stops here
+            }
             self.prev = Some(next);
             (pt, true)
         } else {
@@ -816,20 +918,32 @@ impl Session {
 
     /// Wallet: answers a RequestStatusQuery once (§6.4). `Unknown` is
     /// refused for a request id this session received, and otherwise
-    /// records the id so the request is refused if it arrives later.
+    /// records the id so the request is refused if it arrives later. Each
+    /// later query about such an id may be answered `Unknown` again.
+    /// `Waiting` is refused for a request that is not pending; the host
+    /// answers it only while signing has not begun (§6.7). `swap` is refused
+    /// for a request known here to be no swap: one pending as a payment
+    /// request, or any when the wallet did not declare `swaps`. For an
+    /// answered request the host's own record decides.
     pub fn answer_request_status(&mut self, answer: &RequestStatusAnswer) -> Result<Outgoing, Error> {
         let (pos, q) = self.wallet_query(&answer.query_id)?;
         if *q != Query::Request(answer.request_id) {
             return Err(Error::Malformed("answer does not match its query"));
         }
         let rid = answer.request_id;
-        if answer.state == RequestState::Unknown && (self.seen.contains(&rid) || self.pending.contains(&rid)) {
+        if answer.state == RequestState::Unknown && self.received_here(&rid) {
             return Err(Error::State("unknown for a request this session received"));
         }
-        let out = self.seal(T_REQUEST_STATUS_ANSWER, &answer.encode()?)?;
+        if answer.state == RequestState::Waiting && !self.pending.contains(&rid) {
+            return Err(Error::State("waiting for a request that is not pending"));
+        }
+        if answer.swap.is_some() && !self.may_be_swap(&rid) {
+            return Err(Error::Malformed("swap details for a request that is no swap"));
+        }
+        let out = self.seal(T_REQUEST_STATUS_ANSWER, &answer.encode(self.wallet_hello.lifecycle())?)?;
         self.queries.remove(pos);
         if answer.state == RequestState::Unknown {
-            self.remember_request(rid);
+            self.remember_never_received(rid);
         }
         Ok(out)
     }
@@ -850,7 +964,30 @@ impl Session {
     fn remember_request(&mut self, request_id: [u8; 16]) {
         self.seen.push(request_id);
         if self.seen.len() > SEEN_CAP {
-            self.seen.remove(0);
+            let gone = self.seen.remove(0);
+            self.never_received.retain(|r| *r != gone);
+        }
+    }
+
+    /// False for a request that is certainly not a swap payment request; the
+    /// kind of an answered request is not kept.
+    fn may_be_swap(&self, request_id: &[u8; 16]) -> bool {
+        self.wallet_hello.swaps() && (!self.pending.contains(request_id) || self.swap_pending.contains(request_id))
+    }
+
+    /// Wallet: true for a request this session received: one still without a
+    /// result, or one of the last SEEN_CAP ids recorded.
+    fn received_here(&self, request_id: &[u8; 16]) -> bool {
+        self.pending.contains(request_id)
+            || (self.seen.contains(request_id) && !self.never_received.contains(request_id))
+    }
+
+    /// Wallet: records an id not received, so the request is refused if it
+    /// arrives later (§6.2 rule 11).
+    fn remember_never_received(&mut self, request_id: [u8; 16]) {
+        if !self.seen.contains(&request_id) {
+            self.remember_request(request_id);
+            self.never_received.push(request_id);
         }
     }
 
@@ -864,10 +1001,20 @@ impl Session {
         Ok(())
     }
 
-    /// App: builds, checks and seals a payment request (§6.2).
+    /// App: builds, checks and seals a payment request (§6.2). `expires` is
+    /// unix seconds, above 0 to a wallet that declared `lifecycle` and 0 to
+    /// any other (§6.7). It should be no later than the amounts stay right,
+    /// and at most 14 days ahead; the core has no clock here and checks
+    /// neither.
+    ///
+    /// To a wallet that declared `lifecycle` it is sent only once
+    /// [`Session::wallet_confirmed`] is true or the wallet's return (§2.2)
+    /// was taken. The return does not reach this session, so the host holds
+    /// to that rule; it is not checked here.
     pub fn request_payment(
         &mut self,
         specs: &[PaymentSpec],
+        expires: u64,
         rng: &mut dyn Entropy,
     ) -> Result<([u8; 16], Outgoing), Error> {
         if self.role != Role::App {
@@ -878,12 +1025,16 @@ impl Session {
             return Err(Error::State("too many pending requests"));
         }
         let w = &self.wallet_hello;
+        check_expires(expires, w.lifecycle())?;
         let uri =
             build_request(specs, w.network, self.app_hello.max_zat, w.multi_recipient(), w.nu63(), w.max_payments())?;
         let mut request_id = [0u8; 16];
         rng.fill(&mut request_id);
         let mut body = Writer::default();
         body.bytes(&request_id).str16(&uri, 1, crate::payment::MAX_URI_LEN)?;
+        if self.wallet_hello.lifecycle() {
+            body.u64(expires);
+        }
         let out = self.seal(T_PAYMENT_REQUEST, &body.0)?;
         self.pending.push(request_id);
         self.remember_request(request_id);
@@ -892,7 +1043,9 @@ impl Session {
 
     /// App: checks and seals a swap payment request (SWAP §2) to a wallet
     /// that declared `swaps`. `request_id` in `req` is replaced by a fresh
-    /// random one, which is returned.
+    /// random one, which is returned. `expires` in it, and when it may be
+    /// sent, are as [`Session::request_payment`]'s. `owed` is empty to a
+    /// wallet that did not declare `lifecycle`.
     pub fn request_swap_payment(&mut self, req: &SwapPaymentRequest, rng: &mut dyn Entropy)
         -> Result<([u8; 16], Outgoing), Error> {
         if self.role != Role::App {
@@ -907,12 +1060,44 @@ impl Session {
         }
         let mut request_id = [0u8; 16];
         rng.fill(&mut request_id);
-        let body = SwapPaymentRequest { request_id, ..req.clone() }.encode(self.app_hello.max_zat)?;
+        let body = SwapPaymentRequest { request_id, ..req.clone() }
+            .encode(self.app_hello.max_zat, self.wallet_hello.lifecycle())?;
         let out = self.seal(T_SWAP_PAYMENT_REQUEST, &body)?;
         self.pending.push(request_id);
         self.swap_pending.push(request_id);
         self.remember_request(request_id);
         Ok((request_id, out))
+    }
+
+    /// App: takes back a request without a result, of either kind (§6.7).
+    /// Only to a wallet that declared `lifecycle`. The request stays pending,
+    /// neither paid nor unpaid, until its result or a status answer says
+    /// which; it may be withdrawn again until then.
+    pub fn withdraw_request(&mut self, request_id: &[u8; 16]) -> Result<Outgoing, Error> {
+        if self.role != Role::App {
+            return Err(Error::WrongDirection);
+        }
+        if !self.wallet_hello.lifecycle() {
+            return Err(Error::LifecycleUnsupported);
+        }
+        if !self.pending.contains(request_id) {
+            return Err(Error::UnknownRequest);
+        }
+        self.seal(T_REQUEST_WITHDRAW, request_id)
+    }
+
+    /// Wallet: tells the app that the person confirmed the pairing here
+    /// (§6.7). The first frame a wallet that declared `lifecycle` sends, and
+    /// sent before it opens any; the host holds to both. Refused when it did
+    /// not declare it. The app ignores a second one.
+    pub fn confirm_pairing(&mut self) -> Result<Outgoing, Error> {
+        if self.role != Role::Wallet {
+            return Err(Error::WrongDirection);
+        }
+        if !self.wallet_hello.lifecycle() {
+            return Err(Error::LifecycleUnsupported);
+        }
+        self.seal(T_PAIRING_CONFIRMED, &[])
     }
 
     /// Takes `request_id` off the pending list, when it is pending and is
@@ -959,7 +1144,7 @@ impl Session {
             return Err(Error::WrongDirection);
         }
         self.check_pending(&result.request_id, true)?;
-        let out = self.seal(T_SWAP_PAYMENT_RESULT, &result.encode()?)?;
+        let out = self.seal(T_SWAP_PAYMENT_RESULT, &result.encode(self.wallet_hello.lifecycle())?)?;
         self.take_pending(&result.request_id, true)?;
         Ok(out)
     }
@@ -1036,8 +1221,10 @@ impl Session {
 
     /// Decrypts and interprets a frame fetched from mailbox `id`.
     pub fn receive(&mut self, id: &[u8; 16], frame: &[u8], rng: &mut dyn Entropy) -> Result<Event, Error> {
+        let confirmed = self.wallet_confirmed(); // before this frame
         let (ty, body) = match self.open_raw(id, frame)? {
             Incoming::Revoked => return Ok(Event::Revoked),
+            Incoming::RevokeBehind => return Ok(Event::RevokeBehind),
             Incoming::Body { ty, body, prev } => {
                 if prev && ty == T_REKEY_OFFER {
                     // the offer this side accepted, sent again: its accept
@@ -1059,6 +1246,7 @@ impl Session {
                 let mut r = Reader::new(&body);
                 let request_id: [u8; 16] = r.array()?;
                 let uri = r.str16(1, crate::payment::MAX_URI_LEN)?;
+                let expires = read_expires(&mut r, self.wallet_hello.lifecycle())?;
                 r.finish()?;
                 if self.seen.contains(&request_id) || self.pending.contains(&request_id) {
                     return Err(Error::Malformed("duplicate request id"));
@@ -1077,7 +1265,7 @@ impl Session {
                 )?;
                 self.remember_request(request_id);
                 self.pending.push(request_id);
-                Ok(Event::PaymentRequest { request_id, uri, payments })
+                Ok(Event::PaymentRequest { request_id, uri, payments, expires })
             }
             (T_PAYMENT_RESULT, Role::App) => {
                 let res = PaymentResult::decode(&body)?;
@@ -1089,7 +1277,7 @@ impl Session {
                     return Err(Error::SwapsUnsupported);
                 }
                 self.check_not_view_only()?;
-                let req = SwapPaymentRequest::decode(&body, self.app_hello.max_zat)?;
+                let req = SwapPaymentRequest::decode(&body, self.app_hello.max_zat, self.wallet_hello.lifecycle())?;
                 if self.seen.contains(&req.request_id) || self.pending.contains(&req.request_id) {
                     return Err(Error::Malformed("duplicate request id"));
                 }
@@ -1102,9 +1290,29 @@ impl Session {
                 Ok(Event::SwapPaymentRequest(req))
             }
             (T_SWAP_PAYMENT_RESULT, Role::App) => {
-                let res = SwapPaymentResult::decode(&body)?;
+                let res = SwapPaymentResult::decode(&body, self.wallet_hello.lifecycle())?;
                 self.take_pending(&res.request_id, true)?;
                 Ok(Event::SwapPaymentResult(res))
+            }
+            (T_REQUEST_WITHDRAW, Role::Wallet) => {
+                if !self.wallet_hello.lifecycle() {
+                    return Err(Error::LifecycleUnsupported);
+                }
+                let mut r = Reader::new(&body);
+                let request_id: [u8; 16] = r.array()?;
+                r.finish()?;
+                if self.pending.contains(&request_id) {
+                    return Ok(Event::RequestWithdrawn { request_id, swap: self.swap_pending.contains(&request_id) });
+                }
+                self.remember_never_received(request_id); // unless it is recorded already
+                Ok(Event::Ignored)
+            }
+            (T_PAIRING_CONFIRMED, Role::App) => {
+                if !self.wallet_hello.lifecycle() {
+                    return Err(Error::LifecycleUnsupported);
+                }
+                Reader::new(&body).finish()?;
+                Ok(if confirmed { Event::Ignored } else { Event::PairingConfirmed })
             }
             (T_REQUEST_STATUS_QUERY | T_TX_STATUS_QUERY, Role::Wallet) => {
                 if !self.wallet_hello.queries() {
@@ -1124,8 +1332,14 @@ impl Session {
                 Ok(ev)
             }
             (T_REQUEST_STATUS_ANSWER, Role::App) => {
-                let a = RequestStatusAnswer::decode(&body)?;
+                let a = RequestStatusAnswer::decode(&body, self.wallet_hello.lifecycle())?;
+                if a.swap.is_some() && !self.may_be_swap(&a.request_id) {
+                    return Err(Error::Malformed("swap details for a request that is no swap"));
+                }
                 self.close_query(&a.query_id, &Query::Request(a.request_id))?;
+                if a.state == RequestState::Waiting && !self.pending.contains(&a.request_id) {
+                    return Ok(Event::Ignored); // sealed before the result
+                }
                 Ok(Event::RequestStatus(a))
             }
             (T_TX_STATUS_ANSWER, Role::App) => {
@@ -1222,6 +1436,7 @@ impl Session {
                 | T_REQUEST_STATUS_QUERY
                 | T_TX_STATUS_QUERY
                 | T_SWAP_PAYMENT_REQUEST
+                | T_REQUEST_WITHDRAW
                 | T_ACCESS_REQUEST
                 | T_ADDRESS_QUERY
                 | T_SIGN_IN_REQUEST
@@ -1233,6 +1448,7 @@ impl Session {
                 | T_REQUEST_STATUS_ANSWER
                 | T_TX_STATUS_ANSWER
                 | T_SWAP_PAYMENT_RESULT
+                | T_PAIRING_CONFIRMED
                 | T_ACCESS_GRANT
                 | T_ADDRESS_ANSWER
                 | T_SIGN_IN_PART
@@ -1247,6 +1463,10 @@ impl Session {
                 }
                 if self.role == Role::Wallet && self.rekey_sk.is_some() {
                     return Ok(Event::Ignored); // the wallet's own offer wins the tie
+                }
+                if self.revoke_behind {
+                    // the peer is gone; moving on would drop the epoch that holds its Revoke
+                    return Ok(Event::Ignored);
                 }
                 let (ss, ct) = crypto::kem_encaps(&body, rng)?;
                 let reply = self.seal(T_REKEY_ACCEPT, &ct)?;
@@ -1266,8 +1486,9 @@ impl Session {
         }
     }
 
-    /// Sends Revoke and deletes the session keys (§5.4).
-    /// Seals a Revoke and wipes the session (§5.4). While this side holds a
+    /// Seals a Revoke and wipes the session (§5.4). A wallet's host first
+    /// answers every pending request, and an app's withdraws them or tells
+    /// the person their outcome will not be known. While this side holds a
     /// RekeyAccept it sent (§5.3), the peer may still be in the previous
     /// epoch, unable to open a frame of this one; the Revoke is then sealed
     /// on the previous epoch's send chain, which the peer opens whether it
@@ -1284,8 +1505,23 @@ impl Session {
         Ok(out)
     }
 
+    /// Wipes the session on the peer's Revoke, once the host has read what
+    /// waited behind it ([`Event::RevokeBehind`], §5.4). Refused unless that
+    /// event was reported since this session was made or loaded.
+    pub fn accept_revoke(&mut self) -> Result<(), Error> {
+        if self.revoked {
+            return Err(Error::Revoked);
+        }
+        if !self.revoke_behind {
+            return Err(Error::State("no unread revoke"));
+        }
+        self.wipe();
+        Ok(())
+    }
+
     fn wipe(&mut self) {
         self.revoked = true;
+        self.revoke_behind = false;
         self.rekey_sk = None;
         self.rekey_offered = None;
         self.code_key = None; // Zeroizing clears it on drop
@@ -1302,7 +1538,7 @@ impl Session {
 
 // ------------------------------------------------------------ persistence
 //
-// Layout (all integers big-endian): version u8 = 9, role u8, revoked u8,
+// Layout (all integers big-endian): version u8 = 9 or 10, role u8, revoked u8,
 // current epoch, prev flag u8 [+ previous epoch], wallet hello (u16 len + bytes),
 // app hello (u16 len + bytes), pending (u16 count + 16 each), seen (u16
 // count + 16 each), rekey flag u8 [+ 32-byte seed], sent_in_epoch u32,
@@ -1317,7 +1553,10 @@ impl Session {
 // each). Its open queries add kinds 2 address, 3 sign-in (u16 length +
 // SignInRequest body, then the parts received: flag u8 [+ status u8, alg
 // u16, parts u8, per part flag u8 [+ u16 length + bytes]]), 4 history (+
-// cursor u64). Version 8 is version 9 with, after the open access requests,
+// cursor u64). Version 10 is version 9 with, at its end, the ids of requests
+// a wallet never received (u16 count, at least 1, + 16 each), each once, in
+// seen and not in pending; a session with none is written as version 9.
+// Version 8 is version 9 with, after the open access requests,
 // a funds-check ledger (u8 count 0..=4 + zat u64 + time u64 each), and open
 // query kind 5 (+ zat u64); both are read and dropped. Version 7 is version
 // 8 with no access state.
@@ -1341,7 +1580,7 @@ impl Session {
 // The bytes hold every session secret; the host stores them only in
 // Keychain/Keystore-protected storage.
 
-const STATE_VERSION: u8 = 9;
+const STATE_VERSION: u8 = 10;
 
 impl Chain {
     fn write(&self, w: &mut Writer) {
@@ -1444,7 +1683,7 @@ impl Session {
             return Err(Error::State("too many pending requests"));
         }
         let mut w = Writer::default();
-        w.u8(STATE_VERSION);
+        w.u8(if self.never_received.is_empty() { 9 } else { STATE_VERSION });
         w.u8(match self.role {
             Role::App => 0,
             Role::Wallet => 1,
@@ -1535,6 +1774,9 @@ impl Session {
         }
         write_ids(&mut w, &self.swap_pending);
         self.access.write(&mut w);
+        if !self.never_received.is_empty() {
+            write_ids(&mut w, &self.never_received);
+        }
         Ok(Zeroizing::new(std::mem::take(&mut w.0)))
     }
 
@@ -1624,7 +1866,16 @@ impl Session {
         };
         let swap_pending = if version >= 7 { read_ids(&mut r, SEEN_CAP)? } else { Vec::new() };
         let access = if version >= 8 { AccessState::read(&mut r, version)? } else { AccessState::default() };
+        let never_received = if version >= 10 { read_ids(&mut r, SEEN_CAP)? } else { Vec::new() };
         r.finish()?;
+        if version >= 10 && (role == Role::App || never_received.is_empty()) {
+            return Err(Error::Malformed("never received ids"));
+        }
+        for (i, id) in never_received.iter().enumerate() {
+            if !seen.contains(id) || pending.contains(id) || never_received[..i].contains(id) {
+                return Err(Error::Malformed("never received ids"));
+            }
+        }
         for (i, id) in swap_pending.iter().enumerate() {
             if !pending.contains(id) || swap_pending[..i].contains(id) {
                 return Err(Error::Malformed("swap pending id not pending once"));
@@ -1665,6 +1916,7 @@ impl Session {
             pending,
             swap_pending,
             seen,
+            never_received,
             rekey_sk,
             rekey_offered,
             code_key,
@@ -1673,6 +1925,7 @@ impl Session {
             queries,
             sent_accept,
             access,
+            revoke_behind: false,
         })
     }
 }

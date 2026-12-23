@@ -13,8 +13,16 @@ if (frame) {
   const paired = pairing.onMsg1(pairing.msg1Id(), frame, 0n);
   const code: string = paired.confirmationCode;
   const session: Session = pairing.takeSession();
-  const sent = session.requestPayment([new Payee("u1...", 10_000n, "Order 17")]);
+  const wait: boolean = paired.lifecycle && session.lifecycle() && !session.walletConfirmed();
+  const sent = session.requestPayment([new Payee("u1...", 10_000n, "Order 17")], session.lifecycle() ? 900n : undefined);
   await mailbox.put(sent.outgoing.id, sent.outgoing.frame);
+  session.requestPayment([new Payee("u1...", 10_000n)]);
+  const back = session.withdrawRequest(sent.id);
+  await mailbox.put(back.id, back.frame);
+  const ids: Uint8Array[] = [...session.pollLists(1n).previous, ...session.pollLists(1n).current, ...session.pollLists(1n).stored];
+  session.acceptRevoke();
+  const over: boolean = session.isRevoked();
+  void over; void wait; void ids;
   const restored = Session.fromBytes(session.toBytes());
   void code; void restored;
 }

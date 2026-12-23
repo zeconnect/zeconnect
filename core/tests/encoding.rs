@@ -304,9 +304,12 @@ fn hellos() {
     *b.last_mut().unwrap() |= 0x80; // viewOnly (ACCESS §3)
     assert!(WalletHello::decode(&b).unwrap().view_only());
     let n = b.len();
-    b[n - 2] |= 0x01; // bit 8: unknown capability bit
+    assert!(!WalletHello::decode(&b).unwrap().lifecycle());
+    b[n - 2] |= 0x01; // lifecycle (§6.7)
+    assert!(WalletHello::decode(&b).unwrap().lifecycle());
+    b[n - 2] |= 0x02; // bit 9: unknown capability bit
     assert_eq!(WalletHello::decode(&b).err(), Some(Error::Malformed("caps")));
-    assert_eq!(WalletHello { caps: 1 << 8, ..w.clone() }.encode().err(), Some(Error::Malformed("caps")));
+    assert_eq!(WalletHello { caps: 1 << 9, ..w.clone() }.encode().err(), Some(Error::Malformed("caps")));
     assert_eq!(WalletHello { caps: 1 << 31, ..w.clone() }.encode().err(), Some(Error::Malformed("caps")));
     let mut b = w.encode().unwrap();
     let net_at = b.len() - 5;
@@ -378,7 +381,7 @@ fn results() {
 }
 
 fn rsa(state: RequestState, txid: u8, height: u32) -> RequestStatusAnswer {
-    RequestStatusAnswer { query_id: [1; 16], request_id: [2; 16], state, txid: [txid; 32], height }
+    RequestStatusAnswer { query_id: [1; 16], request_id: [2; 16], state, txid: [txid; 32], height, swap: None }
 }
 
 /// §6.4: txid and height rules per state, checked on encode and on decode.
@@ -396,10 +399,10 @@ fn request_status_answers() {
         rsa(S::Unknown, 0, 0),
     ];
     for (a, byte) in ok.iter().zip([0u8, 1, 2, 3, 3, 4, 5, 6]) {
-        let b = a.encode().unwrap();
+        let b = a.encode(false).unwrap();
         assert_eq!(b.len(), 16 + 16 + 1 + 32 + 4);
         assert_eq!(b[32], byte, "{a:?}");
-        assert_eq!(RequestStatusAnswer::decode(&b).unwrap(), *a);
+        assert_eq!(RequestStatusAnswer::decode(&b, false).unwrap(), *a);
     }
     let bad = [
         (rsa(S::Broadcast, 0, 0), "request state needs a txid"),
@@ -413,24 +416,24 @@ fn request_status_answers() {
         (rsa(S::BuiltUnsent, 0, 7), "height on a state that is not mined"),
     ];
     for (a, why) in bad {
-        assert_eq!(a.encode().err(), Some(Error::Malformed(why)), "{a:?}");
+        assert_eq!(a.encode(false).err(), Some(Error::Malformed(why)), "{a:?}");
     }
     // the same refusals on the wire: relabel a valid body
-    let mined = rsa(S::Mined, 3, 9).encode().unwrap();
+    let mined = rsa(S::Mined, 3, 9).encode(false).unwrap();
     for (state, why) in [(0u8, "height on a state that is not mined"), (1, "txid on a request state where nothing was built"), (6, "txid on a request state where nothing was built")] {
         let mut b = mined.clone();
         b[32] = state;
-        assert_eq!(RequestStatusAnswer::decode(&b).err(), Some(Error::Malformed(why)), "state {state}");
+        assert_eq!(RequestStatusAnswer::decode(&b, false).err(), Some(Error::Malformed(why)), "state {state}");
     }
     for v in [7u8, 128, 255] {
         let mut b = mined.clone();
         b[32] = v;
-        assert_eq!(RequestStatusAnswer::decode(&b).err(), Some(Error::Malformed("request state")), "state {v}");
+        assert_eq!(RequestStatusAnswer::decode(&b, false).err(), Some(Error::Malformed("request state")), "state {v}");
     }
     let mut b = mined.clone();
     b.push(0);
-    assert!(RequestStatusAnswer::decode(&b).is_err(), "trailing byte");
-    assert!(RequestStatusAnswer::decode(&mined[..mined.len() - 1]).is_err(), "truncated");
+    assert!(RequestStatusAnswer::decode(&b, false).is_err(), "trailing byte");
+    assert!(RequestStatusAnswer::decode(&mined[..mined.len() - 1], false).is_err(), "truncated");
     let q = RequestStatusQuery { query_id: [4; 16], request_id: [5; 16] };
     assert_eq!(RequestStatusQuery::decode(&q.encode()).unwrap(), q);
     assert!(RequestStatusQuery::decode(&q.encode()[..31]).is_err());
@@ -589,4 +592,203 @@ fn offer_truncated_or_longest() {
     assert_eq!(back, o);
     o.app_name.push('a');
     assert!(o.encode().is_err());
+}
+
+fn details() -> SwapDetails {
+    SwapDetails {
+        provider: "near-intents".into(),
+        deposit_address: "t1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe".into(),
+        deposit_memo: String::new(),
+        reference: String::new(),
+        quoted: "12.5".into(),
+    }
+}
+
+/// `lifecycle` needs `queries` (§6.7), on encode and on decode, whatever else is set.
+#[test]
+fn lifecycle_needs_queries() {
+    let refused = Some(Error::Malformed("lifecycle needs queries"));
+    for other in [0, CAP_NU63, CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_SWAPS | CAP_ACCESS] {
+        let h = |caps| WalletHello { wallet_name: "W".into(), network: Network::Test, caps: caps | other, max_payments: 0 };
+        assert_eq!(h(CAP_LIFECYCLE).encode().err(), refused);
+        for caps in [CAP_LIFECYCLE | CAP_QUERIES, CAP_QUERIES, 0] {
+            let mut b = h(caps).encode().unwrap();
+            assert_eq!(WalletHello::decode(&b).unwrap().lifecycle(), caps & CAP_LIFECYCLE != 0);
+            let n = b.len();
+            b[n - 1] &= !(CAP_QUERIES as u8);
+            let without = if caps & CAP_LIFECYCLE != 0 { refused.clone() } else { None };
+            assert_eq!(WalletHello::decode(&b).err(), without);
+        }
+    }
+}
+
+/// With `lifecycle` a status answer ends with five strings, whatever the
+/// request was: all empty, or a swap's (SWAP §2). Without it, neither they
+/// nor state 7 exist.
+#[test]
+fn request_status_answers_with_lifecycle() {
+    use RequestState as S;
+    let none = [
+        rsa(S::Broadcast, 3, 0),
+        rsa(S::Declined, 0, 0),
+        rsa(S::NotBuilt, 0, 0),
+        rsa(S::BuiltUnsent, 0, 0),
+        rsa(S::Mined, 3, 1),
+        rsa(S::Expired, 3, 0),
+        rsa(S::Unknown, 0, 0),
+        rsa(S::Waiting, 0, 0),
+    ];
+    for (a, byte) in none.iter().zip(0u8..) {
+        let b = a.encode(true).unwrap();
+        assert_eq!((b.len(), b[32], &b[69..]), (69 + 10, byte, &[0u8; 10][..]), "{a:?}");
+        assert_eq!(RequestStatusAnswer::decode(&b, true).unwrap(), *a);
+        // the layout is the capability's: neither body reads as the other
+        if a.state == S::Waiting {
+            assert_eq!(a.encode(false).err(), Some(Error::LifecycleUnsupported));
+            assert_eq!(RequestStatusAnswer::decode(&b[..69], false).err(), Some(Error::Malformed("request state")));
+        } else {
+            assert_eq!(a.encode(false).unwrap(), b[..69]);
+            assert_eq!(RequestStatusAnswer::decode(&b, false).err(), Some(Error::Malformed("trailing bytes")));
+        }
+        assert_eq!(RequestStatusAnswer::decode(&b[..69], true).err(), Some(Error::Malformed("truncated")));
+        assert_eq!(RequestStatusAnswer::decode(&[&b[..], &[0]].concat(), true).err(), Some(Error::Malformed("trailing bytes")));
+        // a swap's details, in the states a transaction was built for
+        let with = RequestStatusAnswer { swap: Some(details()), ..a.clone() };
+        let relabelled = {
+            let mut m = RequestStatusAnswer { swap: Some(details()), ..rsa(S::BuiltUnsent, 0, 0) }.encode(true).unwrap();
+            m[32] = byte;
+            m[33..65].copy_from_slice(&a.txid);
+            m[65..69].copy_from_slice(&a.height.to_be_bytes());
+            m
+        };
+        if matches!(a.state, S::Broadcast | S::BuiltUnsent | S::Mined | S::Expired) {
+            assert_eq!(with.encode(true).unwrap(), relabelled);
+            assert_eq!(RequestStatusAnswer::decode(&relabelled, true).unwrap(), with);
+            assert_eq!(with.encode(false).err(), Some(Error::LifecycleUnsupported));
+        } else {
+            let e = Some(Error::Malformed("swap details on a request state where nothing was built"));
+            assert_eq!(with.encode(true).err(), e, "{a:?}");
+            assert_eq!(RequestStatusAnswer::decode(&relabelled, true).err(), e, "{a:?}");
+        }
+    }
+    let e = Some(Error::Malformed("txid on a request state where nothing was built"));
+    assert_eq!(rsa(S::Waiting, 3, 0).encode(true).err(), e);
+    let e = Some(Error::Malformed("height on a state that is not mined"));
+    assert_eq!(rsa(S::Waiting, 0, 3).encode(true).err(), e);
+    let mut b = rsa(S::Waiting, 0, 0).encode(true).unwrap();
+    for v in [8u8, 255] {
+        b[32] = v;
+        assert_eq!(RequestStatusAnswer::decode(&b, true).err(), Some(Error::Malformed("request state")));
+    }
+}
+
+/// The five fields come as a SwapPaymentResult has them, or all empty: any
+/// one alone, short of provider and deposit address, is refused.
+#[test]
+fn swap_details_are_whole_or_absent() {
+    let answer = |d: SwapDetails| RequestStatusAnswer { swap: Some(d), ..rsa(RequestState::Mined, 3, 1) };
+    let ok = |d: SwapDetails| {
+        let a = answer(d);
+        assert_eq!(RequestStatusAnswer::decode(&a.encode(true).unwrap(), true).unwrap(), a);
+    };
+    ok(details());
+    ok(SwapDetails { quoted: String::new(), ..details() });
+    ok(SwapDetails { deposit_memo: "m".repeat(128), reference: "r".repeat(128), provider: "p".repeat(64), ..details() });
+    let empty = SwapDetails {
+        provider: String::new(),
+        deposit_address: String::new(),
+        deposit_memo: String::new(),
+        reference: String::new(),
+        quoted: String::new(),
+    };
+    for (d, what) in [
+        (empty.clone(), "provider"),
+        (SwapDetails { provider: String::new(), ..details() }, "provider"),
+        (SwapDetails { provider: "p".repeat(65), ..details() }, "provider"),
+        (SwapDetails { deposit_address: String::new(), ..details() }, "deposit address"),
+        (SwapDetails { deposit_memo: "a b".into(), ..details() }, "deposit memo"),
+        (SwapDetails { reference: "é".into(), ..details() }, "reference"),
+        (SwapDetails { quoted: "1,5".into(), ..details() }, "quoted"),
+    ] {
+        assert_eq!(answer(d).encode(true).err(), Some(Error::Swap(what)));
+    }
+    // on the wire, each field alone
+    let head = rsa(RequestState::Mined, 3, 1).encode(false).unwrap();
+    for i in 0..5 {
+        let mut b = head.clone();
+        for j in 0..5 {
+            b.extend_from_slice(if i == j { &[0, 1, b'1'] } else { &[0, 0] });
+        }
+        let what = if i == 0 { "deposit address" } else { "provider" };
+        assert_eq!(RequestStatusAnswer::decode(&b, true).err(), Some(Error::Swap(what)), "field {i}");
+    }
+}
+
+/// `owed` and `quoted` (SWAP §2): a decimal above zero with no leading zero,
+/// or empty, at most 40 bytes, in each of the three bodies.
+#[test]
+fn asset_amounts() {
+    let request = |owed: &str| SwapPaymentRequest {
+        request_id: [1; 16],
+        zat: 5,
+        asset: "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913".into(),
+        recipient: "0xf842d34a6ee667a6ada37791dcc030e6c0ec2eb2".into(),
+        label: String::new(),
+        expires: 9,
+        owed: owed.into(),
+    };
+    let d = details();
+    let result = |quoted: &str| SwapPaymentResult {
+        request_id: [1; 16],
+        status: ResultStatus::Broadcast,
+        txid: [1; 32],
+        provider: d.provider.clone(),
+        deposit_address: d.deposit_address.clone(),
+        deposit_memo: String::new(),
+        reference: String::new(),
+        reason: String::new(),
+        quoted: quoted.into(),
+    };
+    let longest = format!("1.{}", "0".repeat(38));
+    for s in ["", "1", "10", "0.5", "0.05", "12.50", "100000", "0.000000000000000001", longest.as_str()] {
+        assert_eq!(SwapPaymentRequest::decode(&request(s).encode(9, true).unwrap(), 9, true).unwrap(), request(s), "{s:?}");
+        assert_eq!(SwapPaymentResult::decode(&result(s).encode(true).unwrap(), true).unwrap(), result(s), "{s:?}");
+    }
+    let long = format!("1.{}", "0".repeat(39));
+    for s in [
+        "0", "0.0", "00", "01", "00.5", ".5", "5.", ".", "1.2.3", "-1", "+1", "1e3", "1,5", " 1", "1 ", "0x1", "١", long.as_str(),
+    ] {
+        assert_eq!(request(s).encode(9, true).err(), Some(Error::Swap("owed")), "{s:?}");
+        assert_eq!(result(s).encode(true).err(), Some(Error::Swap("quoted")), "{s:?}");
+        // the receiver, of a body whose last field was replaced
+        let put = |mut b: Vec<u8>| {
+            b.truncate(b.len() - 3);
+            b.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            b.extend_from_slice(s.as_bytes());
+            b
+        };
+        let of = |what| Some(if s.len() > 40 { Error::Malformed("string length") } else { Error::Swap(what) });
+        assert_eq!(SwapPaymentRequest::decode(&put(request("1").encode(9, true).unwrap()), 9, true).err(), of("owed"), "{s:?}");
+        assert_eq!(SwapPaymentResult::decode(&put(result("1").encode(true).unwrap()), true).err(), of("quoted"), "{s:?}");
+    }
+    // without `lifecycle`: refused to send, trailing bytes to receive
+    let r = SwapPaymentRequest { expires: 0, ..request("1") };
+    assert_eq!(r.encode(9, false).err(), Some(Error::LifecycleUnsupported));
+    assert_eq!(result("1").encode(false).err(), Some(Error::LifecycleUnsupported));
+    assert!(SwapPaymentRequest { expires: 0, ..request("") }.encode(9, false).is_ok());
+    let b = result("").encode(false).unwrap();
+    assert_eq!(SwapPaymentResult::decode(&b, false).unwrap(), result(""));
+    assert_eq!(SwapPaymentResult::decode(&b, true).err(), Some(Error::Malformed("truncated")));
+    assert_eq!(SwapPaymentResult::decode(&result("1").encode(true).unwrap(), false).err(), Some(Error::Malformed("trailing bytes")));
+    // where nothing was built there is no quote
+    let declined = SwapPaymentResult {
+        status: ResultStatus::Declined,
+        txid: [0; 32],
+        provider: String::new(),
+        deposit_address: String::new(),
+        ..result("1")
+    };
+    let e = Error::Malformed("swap details on a result where nothing was built");
+    assert_eq!(declined.encode(true).err(), Some(e));
+    assert!(SwapPaymentResult { quoted: String::new(), ..declined }.encode(true).is_ok());
 }

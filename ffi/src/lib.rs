@@ -53,6 +53,11 @@ pub enum ConnectError {
     /// An access message to or from a wallet that did not declare `access`,
     /// or a view-only pairing with one that did not declare `viewOnly`.
     AccessUnsupported,
+    /// A payment's memo is not text the wallet can show (§6.2 rule 6).
+    Memo { detail: String },
+    /// A field or message of §6.7 to or from a wallet that did not declare
+    /// `lifecycle`.
+    LifecycleUnsupported,
 }
 
 impl std::fmt::Display for ConnectError {
@@ -90,6 +95,8 @@ impl From<core::Error> for ConnectError {
             E::Swap(d) => ConnectError::Swap { detail: d.to_owned() },
             E::Access(d) => ConnectError::Access { detail: d.to_owned() },
             E::AccessUnsupported => ConnectError::AccessUnsupported,
+            E::Memo(d) => ConnectError::Memo { detail: d.to_owned() },
+            E::LifecycleUnsupported => ConnectError::LifecycleUnsupported,
         }
     }
 }
@@ -166,13 +173,18 @@ pub struct WalletHello {
     /// ACCESS §3).
     #[uniffi(default = false)]
     pub view_only: bool,
+    /// Confirms the pairing with `Session.confirm_pairing`, takes an end time
+    /// with each request and its withdrawal, and answers a status query about
+    /// one still waiting (`lifecycle`, §6.7). Needs `queries`.
+    #[uniffi(default = false)]
+    pub lifecycle: bool,
 }
 
 impl From<WalletHello> for core::messages::WalletHello {
     fn from(h: WalletHello) -> Self {
         use core::messages::{
             CAP_ACCESS, CAP_HANDOFF_RETURN, CAP_MAX_PAYMENTS, CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_SWAPS,
-            CAP_VIEW_ONLY,
+            CAP_VIEW_ONLY, CAP_LIFECYCLE,
         };
         let mut caps = 0;
         if h.multi_recipient {
@@ -199,6 +211,9 @@ impl From<WalletHello> for core::messages::WalletHello {
         if h.view_only {
             caps |= CAP_VIEW_ONLY;
         }
+        if h.lifecycle {
+            caps |= CAP_LIFECYCLE;
+        }
         Self { wallet_name: h.wallet_name, network: h.network.into(), caps, max_payments: h.max_payments }
     }
 }
@@ -216,6 +231,7 @@ impl From<&core::messages::WalletHello> for WalletHello {
             handoff_return: h.handoff_return(),
             access: h.access(),
             view_only: h.view_only(),
+            lifecycle: h.lifecycle(),
         }
     }
 }
@@ -273,13 +289,25 @@ impl From<PaymentSpec> for core::payment::PaymentSpec {
     }
 }
 
-/// A payee that passed every §6.2 rule. `label` is the app's claim, not
-/// checked against the address.
+/// A payee that passed every §6.2 rule. The approval screen shows all of it
+/// (rule 13). `label` is the app's claim, not checked against the address.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CheckedPayment {
     pub address: String,
     pub amount_zat: u64,
     pub label: Option<String>,
+    /// The text the payee receives with the payment, up to 512 bytes; it may
+    /// hold line feeds. `None` for no memo. A wallet that sends it has shown it.
+    pub memo: Option<String>,
+    /// The app's text for the payer, sent to nobody. `None` for none.
+    pub message: Option<String>,
+}
+
+impl From<core::payment::CheckedPayment> for CheckedPayment {
+    fn from(p: core::payment::CheckedPayment) -> Self {
+        let core::payment::CheckedPayment { address, amount_zat, label, memo, message } = p;
+        Self { address, amount_zat, label, memo, message }
+    }
 }
 
 /// An address that passed §6.2 rules 1, 2 and 7, in its canonical encoding.
@@ -305,12 +333,45 @@ pub enum RequestState {
     Expired,
     /// No record: never received or forgotten. The wallet will never act on it.
     Unknown,
+    /// Received and not decided, nothing signed. Only from a wallet that
+    /// declared `lifecycle`, for a request still pending (§6.7).
+    Waiting,
+}
+
+/// The swap that carries a payment, as its SwapPaymentResult has it (SWAP
+/// §2). `provider` and `deposit_address` are not empty. `quoted` is the
+/// amount of the asset the quote delivers, a decimal in whole units, or
+/// empty when unknown.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SwapDetails {
+    pub provider: String,
+    pub deposit_address: String,
+    pub deposit_memo: String,
+    pub reference: String,
+    pub quoted: String,
+}
+
+impl From<SwapDetails> for core::messages::SwapDetails {
+    fn from(d: SwapDetails) -> Self {
+        let SwapDetails { provider, deposit_address, deposit_memo, reference, quoted } = d;
+        Self { provider, deposit_address, deposit_memo, reference, quoted }
+    }
+}
+
+impl From<core::messages::SwapDetails> for SwapDetails {
+    fn from(d: core::messages::SwapDetails) -> Self {
+        let core::messages::SwapDetails { provider, deposit_address, deposit_memo, reference, quoted } = d;
+        Self { provider, deposit_address, deposit_memo, reference, quoted }
+    }
 }
 
 /// A wallet's answer to a RequestStatusQuery (§6.4). `query_id` and
 /// `request_id` are 16 bytes, `txid` 32 bytes in explorer byte order:
 /// non-zero for Broadcast, Mined, Expired; the built id or all zero for
 /// BuiltUnsent; all zero otherwise. `height` is above zero only for Mined.
+/// `swap` is given by a wallet that declared `lifecycle`, for a swap payment
+/// request in state Broadcast, BuiltUnsent, Mined or Expired whose details
+/// it still holds, so a lost SwapPaymentResult is recovered (SWAP §2).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RequestStatusAnswer {
     pub query_id: Vec<u8>,
@@ -318,6 +379,8 @@ pub struct RequestStatusAnswer {
     pub state: RequestState,
     pub txid: Vec<u8>,
     pub height: u32,
+    #[uniffi(default = None)]
+    pub swap: Option<SwapDetails>,
 }
 
 /// Where a transaction stands in the wallet's history (§6.5).
@@ -389,6 +452,7 @@ fn request_state_in(s: RequestState) -> core::messages::RequestState {
         RequestState::Mined => S::Mined,
         RequestState::Expired => S::Expired,
         RequestState::Unknown => S::Unknown,
+        RequestState::Waiting => S::Waiting,
     }
 }
 
@@ -402,6 +466,7 @@ fn request_state_out(s: core::messages::RequestState) -> RequestState {
         S::Mined => RequestState::Mined,
         S::Expired => RequestState::Expired,
         S::Unknown => RequestState::Unknown,
+        S::Waiting => RequestState::Waiting,
     }
 }
 
@@ -436,6 +501,7 @@ impl TryFrom<RequestStatusAnswer> for core::messages::RequestStatusAnswer {
             state: request_state_in(a.state),
             txid: fixed(&a.txid, "txid")?,
             height: a.height,
+            swap: a.swap.map(Into::into),
         })
     }
 }
@@ -448,6 +514,7 @@ impl From<core::messages::RequestStatusAnswer> for RequestStatusAnswer {
             state: request_state_out(a.state),
             txid: a.txid.to_vec(),
             height: a.height,
+            swap: a.swap.map(Into::into),
         }
     }
 }
@@ -577,12 +644,19 @@ fn status_from_core(s: core::messages::ResultStatus) -> ResultStatus {
 /// `recipient` is a CAIP-10 account_address on that chain. In both, a byte
 /// outside `[-.a-zA-Z0-9]` is written `%` and two upper-case hex digits
 /// (`_` as `%5F`), and no other byte is. `label` is who is paid, or empty.
+/// `expires` is as [`Session::request_payment`]'s. `owed` is the amount of
+/// `asset` the debt comes to, the app's figure: a decimal in whole units, at
+/// most 40 bytes, not zero, or empty for none; always empty to a wallet that
+/// did not declare `lifecycle`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SwapPaymentSpec {
     pub zat: u64,
     pub asset: String,
     pub recipient: String,
     pub label: String,
+    pub expires: u64,
+    #[uniffi(default = "")]
+    pub owed: String,
 }
 
 impl From<SwapPaymentSpec> for core::messages::SwapPaymentRequest {
@@ -593,6 +667,8 @@ impl From<SwapPaymentSpec> for core::messages::SwapPaymentRequest {
             asset: s.asset,
             recipient: s.recipient,
             label: s.label,
+            expires: s.expires,
+            owed: s.owed,
         }
     }
 }
@@ -600,7 +676,10 @@ impl From<SwapPaymentSpec> for core::messages::SwapPaymentRequest {
 /// A wallet's answer to one swap payment request (SWAP §2). `status` and
 /// `txid` (the deposit's) as in [`PaymentResult`]. For `Broadcast` and
 /// `BuiltUnsent`, `provider` and `deposit_address` are not empty; for
-/// `Declined` and `NotBuilt`, every swap field is empty.
+/// `Declined` and `NotBuilt`, every swap field is empty. `quoted` is the
+/// amount of the asset the quote delivers to the recipient, a decimal in
+/// whole units; empty when unknown, and always from a wallet that did not
+/// declare `lifecycle`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SwapPaymentResult {
     pub request_id: Vec<u8>,
@@ -611,6 +690,8 @@ pub struct SwapPaymentResult {
     pub deposit_memo: String,
     pub reference: String,
     pub reason: String,
+    #[uniffi(default = "")]
+    pub quoted: String,
 }
 
 impl TryFrom<SwapPaymentResult> for core::messages::SwapPaymentResult {
@@ -625,6 +706,7 @@ impl TryFrom<SwapPaymentResult> for core::messages::SwapPaymentResult {
             deposit_memo: r.deposit_memo,
             reference: r.reference,
             reason: r.reason,
+            quoted: r.quoted,
         })
     }
 }
@@ -640,6 +722,7 @@ impl From<core::messages::SwapPaymentResult> for SwapPaymentResult {
             deposit_memo: r.deposit_memo,
             reference: r.reference,
             reason: r.reason,
+            quoted: r.quoted,
         }
     }
 }
@@ -847,15 +930,31 @@ impl From<core::access::HistoryAnswer> for HistoryAnswer {
 /// What a received frame meant.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Event {
-    /// Wallet side: a request that passed every §6.2 rule.
-    PaymentRequest { request_id: Vec<u8>, uri: String, payments: Vec<CheckedPayment> },
+    /// Wallet side: a request that passed every §6.2 rule. `expires` is unix
+    /// seconds, 0 exactly when this wallet did not declare `lifecycle`. A
+    /// request already past it is reported too: once the wallet's clock is
+    /// past `expires` it neither offers the request nor begins to sign it,
+    /// and answers `NotBuilt` (§6.7).
+    PaymentRequest { request_id: Vec<u8>, uri: String, payments: Vec<CheckedPayment>, expires: u64 },
     /// App side: the outcome of a request this session sent.
     PaymentResult { result: PaymentResult },
     /// Wallet side: a swap payment request that passed every SWAP §2 rule.
-    /// Answer with `send_swap_result`.
+    /// Answer with `send_swap_result`. `payment.expires` is held to as a
+    /// PaymentRequest's.
     SwapPaymentRequest { request_id: Vec<u8>, payment: SwapPaymentSpec },
     /// App side: the outcome of a swap payment request this session sent.
     SwapPaymentResult { result: SwapPaymentResult },
+    /// Wallet side: the app takes back a request received without a result,
+    /// a swap payment request when `swap` (§6.7). It stays pending: take it
+    /// off the approval screen, sign nothing for it and answer `NotBuilt`
+    /// with `send_result` or `send_swap_result`. When signing had begun, the
+    /// withdrawal changes nothing. May arrive more than once.
+    RequestWithdrawn { request_id: Vec<u8>, swap: bool },
+    /// App side: the person confirmed the pairing on the wallet (§6.7).
+    /// Reported when no other frame opened before; any frame shows as much, so
+    /// `SessionInfo.wallet_confirmed` decides whether a payment request may
+    /// be sent.
+    PairingConfirmed,
     /// Wallet side: the app asks what became of `request_id` (§6.4).
     /// Answer with `answer_request_status`.
     RequestStatusQuery { query_id: Vec<u8>, request_id: Vec<u8> },
@@ -888,11 +987,24 @@ pub enum Event {
     /// App side: a page of history.
     History { answer: HistoryAnswer },
     Revoked,
+    /// The peer revoked, and frames it sent before may be unread, a payment's
+    /// result among them (§5.4). The
+    /// session is unchanged and the Revoke unread. Fetch every id in
+    /// `current` and `stored` of `poll_ids(65)`, `receive` each frame and act
+    /// on the results and answers, and fetch again after a round in which a
+    /// frame other than the Revoke opened; then call `accept_revoke`. Every
+    /// send is refused from here on, answers to queries included; drop a
+    /// request found there unshown. Reading the Revoke again returns this
+    /// event again, or `Revoked` once nothing is behind it: leave its id out.
+    RevokeBehind,
     /// At `epoch` after a rekey; `reply`, when present, must be sent. A
     /// reply with the epoch unchanged is a copy of an accept already sent,
     /// for an offer the peer sent again (§5.3).
     Rekeyed { epoch: u32, reply: Option<Outgoing> },
-    /// A rekey offer dropped by the tie rule.
+    /// A rekey offer dropped by the tie rule or after `RevokeBehind`, a
+    /// withdrawal of a request that is answered or was never received, a
+    /// PairingConfirmed after another frame opened, or a `Waiting` for a request that has a
+    /// result (§6.7).
     Ignored,
 }
 
@@ -900,13 +1012,11 @@ impl From<core::session::Event> for Event {
     fn from(e: core::session::Event) -> Self {
         use core::session::Event as E;
         match e {
-            E::PaymentRequest { request_id, uri, payments } => Event::PaymentRequest {
+            E::PaymentRequest { request_id, uri, payments, expires } => Event::PaymentRequest {
                 request_id: request_id.to_vec(),
                 uri,
-                payments: payments
-                    .into_iter()
-                    .map(|p| CheckedPayment { address: p.address, amount_zat: p.amount_zat, label: p.label })
-                    .collect(),
+                payments: payments.into_iter().map(Into::into).collect(),
+                expires,
             },
             E::PaymentResult(r) => Event::PaymentResult { result: r.into() },
             E::SwapPaymentRequest(r) => Event::SwapPaymentRequest {
@@ -916,9 +1026,14 @@ impl From<core::session::Event> for Event {
                     asset: r.asset,
                     recipient: r.recipient,
                     label: r.label,
+                    expires: r.expires,
+                    owed: r.owed,
                 },
             },
             E::SwapPaymentResult(r) => Event::SwapPaymentResult { result: r.into() },
+            E::RequestWithdrawn { request_id, swap } => {
+                Event::RequestWithdrawn { request_id: request_id.to_vec(), swap }
+            }
             E::RequestStatusQuery(q) => {
                 Event::RequestStatusQuery { query_id: q.query_id.to_vec(), request_id: q.request_id.to_vec() }
             }
@@ -940,6 +1055,8 @@ impl From<core::session::Event> for Event {
             }
             E::History(a) => Event::History { answer: a.into() },
             E::Revoked => Event::Revoked,
+            E::RevokeBehind => Event::RevokeBehind,
+            E::PairingConfirmed => Event::PairingConfirmed,
             E::Rekeyed { epoch, reply } => Event::Rekeyed { epoch, reply: reply.map(Into::into) },
             E::Ignored => Event::Ignored,
         }
@@ -1089,12 +1206,28 @@ pub struct SessionInfo {
     pub supported: u32,
     /// `fullHistory`'s start while granted, else 0.
     pub full_history_since: u64,
+    /// App: a frame from the wallet has opened in this session, which shows
+    /// that the person confirmed the pairing there (§6.7). Read from the
+    /// saved session. Always false for a wallet, and once revoked.
+    pub wallet_confirmed: bool,
 }
 
-/// Mailbox ids to fetch, skipped ids first.
+/// Mailbox ids to fetch. `ids` holds all of them; the other three hold the
+/// same ids by how often each is worth a read (§5.2).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PollIds {
+    /// Of the current epoch, then of the previous one while it is kept: ids
+    /// of stored keys, then the next `window`.
     pub ids: Vec<Vec<u8>>,
+    /// The next `window` ids (at most 65) of the current epoch, in the order
+    /// the peer uses them.
+    pub current: Vec<Vec<u8>>,
+    /// The same of the previous epoch, empty when none is kept. Read before
+    /// `current`: a rekey opened in the current epoch ends the previous one.
+    pub previous: Vec<Vec<u8>>,
+    /// Ids of keys stored for skipped frames of either epoch, at most 64
+    /// each. A read about once a minute is enough.
+    pub stored: Vec<Vec<u8>>,
 }
 
 /// Every session secret. Store only in Keychain/Keystore-protected storage.
@@ -1313,11 +1446,20 @@ impl Session {
             granted: s.granted_modules().bits(),
             supported: s.supported_modules().bits(),
             full_history_since: s.full_history_since(),
+            wallet_confirmed: s.wallet_confirmed(),
         })
     }
 
     pub fn poll_ids(&self, window: u64) -> Result<PollIds> {
-        Ok(PollIds { ids: lock(&self.inner)?.poll_ids(window).into_iter().map(|i| i.to_vec()).collect() })
+        let s = lock(&self.inner)?;
+        let bytes = |ids: Vec<[u8; 16]>| ids.into_iter().map(|i| i.to_vec()).collect();
+        let core::session::PollIds { current, previous, stored } = s.poll_lists(window);
+        Ok(PollIds {
+            ids: bytes(s.poll_ids(window)),
+            current: bytes(current),
+            previous: bytes(previous),
+            stored: bytes(stored),
+        })
     }
 
     /// Decrypts and interprets a frame fetched from mailbox `id`.
@@ -1327,9 +1469,18 @@ impl Session {
     }
 
     /// App: one request paying every payee in one transaction (§6.2).
-    pub fn request_payment(&self, payments: Vec<PaymentSpec>) -> Result<RequestSent> {
+    /// `expires` is unix seconds, at most 14 days ahead, to a wallet that
+    /// declared `lifecycle`, and 0 to any other; the wallet does not begin to
+    /// sign the request after it (§6.7). Either one to the other wallet is
+    /// refused.
+    ///
+    /// To a wallet that declared `lifecycle`, a payment or swap payment
+    /// request is sent only once `SessionInfo.wallet_confirmed` is true or
+    /// the wallet's return (§2.2) was taken. The return does not reach the
+    /// session, so the host holds to that rule; it is not checked here.
+    pub fn request_payment(&self, payments: Vec<PaymentSpec>, expires: u64) -> Result<RequestSent> {
         let specs: Vec<core::payment::PaymentSpec> = payments.into_iter().map(Into::into).collect();
-        let (request_id, out) = lock(&self.inner)?.request_payment(&specs, &mut OsEntropy)?;
+        let (request_id, out) = lock(&self.inner)?.request_payment(&specs, expires, &mut OsEntropy)?;
         Ok(RequestSent { request_id: request_id.to_vec(), outgoing: out.into() })
     }
 
@@ -1345,6 +1496,23 @@ impl Session {
         let req: core::messages::SwapPaymentRequest = payment.into();
         let (request_id, out) = lock(&self.inner)?.request_swap_payment(&req, &mut OsEntropy)?;
         Ok(RequestSent { request_id: request_id.to_vec(), outgoing: out.into() })
+    }
+
+    /// App: takes back a request without a result, a payment or a swap (§6.7).
+    /// Only to a wallet that declared `lifecycle`. The request stays pending,
+    /// neither paid nor unpaid, until its result or a status answer says
+    /// which: `Broadcast` for a withdrawn request means it was paid. May be
+    /// called again until then.
+    pub fn withdraw_request(&self, request: RequestId) -> Result<Outgoing> {
+        let rid: [u8; 16] = fixed(&request.request_id, "request id")?;
+        Ok(lock(&self.inner)?.withdraw_request(&rid)?.into())
+    }
+
+    /// Wallet: tells the app that the person confirmed the pairing here
+    /// (§6.7): the first frame a wallet that declared `lifecycle` sends, and
+    /// sent before it receives any. Neither is checked here.
+    pub fn confirm_pairing(&self) -> Result<Outgoing> {
+        Ok(lock(&self.inner)?.confirm_pairing()?.into())
     }
 
     /// Wallet: answers a swap payment request received in this session, once.
@@ -1484,9 +1652,19 @@ impl Session {
         Ok(lock(&self.inner)?.answer_history(&a)?.into())
     }
 
-    /// Sends Revoke and deletes the session keys (§5.4).
+    /// Sends Revoke and deletes the session keys (§5.4). A wallet first
+    /// answers every pending request; an app withdraws them and waits, or
+    /// tells the person their outcome will not be known.
     pub fn revoke(&self) -> Result<Outgoing> {
         Ok(lock(&self.inner)?.revoke()?.into())
+    }
+
+    /// Deletes the session keys on the peer's Revoke, once the frames behind
+    /// it are read (`Event::RevokeBehind`).
+    /// Refused unless that event was returned since the session was made or
+    /// loaded.
+    pub fn accept_revoke(&self) -> Result<()> {
+        Ok(lock(&self.inner)?.accept_revoke()?)
     }
 }
 
@@ -1625,9 +1803,11 @@ pub fn check_payee(address: String, network: Network, nu63: bool) -> Result<Chec
 
 /// SWAP §2 rules 2-4 and the message's field lengths for one swap payment:
 /// what `receive` holds a request to, for a request stored earlier.
-/// `max_zat` is the limit the app declared at pairing.
+/// `max_zat` is the limit the app declared at pairing. `expires` is not
+/// compared with a clock; 0 is a request to a wallet without `lifecycle`.
 #[uniffi::export]
 pub fn check_swap_payment(payment: SwapPaymentSpec, max_zat: u64) -> Result<()> {
-    core::messages::SwapPaymentRequest::from(payment).encode(max_zat)?;
+    let lifecycle = payment.expires != 0;
+    core::messages::SwapPaymentRequest::from(payment).encode(max_zat, lifecycle)?;
     Ok(())
 }

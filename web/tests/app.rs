@@ -1,6 +1,6 @@
 //! The binding as a page calls it, against the core's wallet side in the
-//! same memory: pairing, a request and its result, a status query, rekey,
-//! revoke, a saved session, mailbox sealing, the access modules and
+//! same memory: pairing, a request and its result, a status query, end
+//! times and withdrawal, rekey, revoke, a saved session, mailbox sealing, the access modules and
 //! view-only pairing (docs/ACCESS.md), and the binding's refusals.
 //! Runs in a browser only (wasm-bindgen-test-runner); see web/README.md.
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -117,7 +117,7 @@ fn an_offer_lifetime_out_of_range_and_a_short_keys_hash_are_refused() {
 #[test]
 fn a_request_its_result_and_a_status_query() {
     let (mut a, mut w, _) = pair();
-    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, Some("Example".into())), Payee::new(orchard(2), 20_000, None)]).unwrap();
+    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, Some("Example".into())), Payee::new(orchard(2), 20_000, None)], None).unwrap();
     let request_id: [u8; 16] = sent.id.clone().try_into().unwrap();
     let CoreEvent::PaymentRequest { request_id: got, payments, .. } = wallet_receives(&mut w, &sent.outgoing) else {
         panic!("not a payment request")
@@ -138,7 +138,7 @@ fn a_request_its_result_and_a_status_query() {
     let q = a.query_request_status(&sent.id).unwrap();
     let CoreEvent::RequestStatusQuery(query) = wallet_receives(&mut w, &q.outgoing) else { panic!("not a query") };
     assert_eq!(query.query_id.to_vec(), q.id);
-    let answer = RequestStatusAnswer { query_id: query.query_id, request_id, state: RequestState::Mined, txid, height: 3_000_000 };
+    let answer = RequestStatusAnswer { query_id: query.query_id, request_id, state: RequestState::Mined, txid, height: 3_000_000, swap: None };
     let ev = app_receives(&mut a, &w.answer_request_status(&answer).unwrap());
     assert_eq!(ev.kind, "requestStatus");
     assert_eq!(ev.query_id, Some(q.id));
@@ -150,7 +150,7 @@ fn a_request_its_result_and_a_status_query() {
 #[test]
 fn a_declined_request_reads_declined_with_its_reason() {
     let (mut a, mut w, _) = pair();
-    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, None)]).unwrap();
+    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, None)], None).unwrap();
     let request_id: [u8; 16] = sent.id.clone().try_into().unwrap();
     wallet_receives(&mut w, &sent.outgoing);
     let r = w.send_result(&PaymentResult { request_id, status: ResultStatus::Declined, txid: [0; 32], reason: "No".into() }).unwrap();
@@ -162,14 +162,14 @@ fn a_declined_request_reads_declined_with_its_reason() {
 fn a_transparent_payee_is_refused_by_the_core() {
     let (mut a, _, _) = pair();
     let t = ZcashAddress::from_transparent_p2pkh(NetworkType::Test, [7; 20]).encode();
-    assert_eq!(message(a.request_payment(vec![Payee::new(t, 10_000, None)]).err().unwrap()), "NotShielded");
-    assert!(a.request_payment(vec![Payee::new(orchard(1), 10_000, None)]).is_ok());
+    assert_eq!(message(a.request_payment(vec![Payee::new(t, 10_000, None)], None).err().unwrap()), "NotShielded");
+    assert!(a.request_payment(vec![Payee::new(orchard(1), 10_000, None)], None).is_ok());
 }
 
 #[test]
 fn a_saved_session_restores_and_reads_the_next_frame() {
     let (mut a, mut w, _) = pair();
-    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, None)]).unwrap();
+    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, None)], None).unwrap();
     let saved = a.to_bytes().unwrap();
     let request_id: [u8; 16] = sent.id.clone().try_into().unwrap();
     wallet_receives(&mut w, &sent.outgoing);
@@ -189,7 +189,7 @@ fn rekey_and_revoke() {
     assert_eq!((ev.kind.as_str(), ev.epoch, ev.reply.is_none()), ("rekeyed", Some(epoch), true));
     let bye = a.revoke().unwrap();
     assert!(matches!(wallet_receives(&mut w, &bye), CoreEvent::Revoked));
-    assert!(a.request_payment(vec![Payee::new(orchard(1), 10_000, None)]).is_err());
+    assert!(a.request_payment(vec![Payee::new(orchard(1), 10_000, None)], None).is_err());
 }
 
 #[test]
@@ -211,6 +211,84 @@ fn mailbox_operations_seal_for_the_gateway_and_open_its_answer() {
     assert!(OhttpRequest::new(g.keys(), &other, "get", &id, &[]).is_err());
     assert_eq!(message(OhttpRequest::new(g.keys(), &hash, "post", &id, &[]).err().unwrap()), "Malformed(\"op must be put, get or delete\")");
     assert!(OhttpRequest::new(g.keys(), &hash, "put", &id, &frame[1..]).is_err());
+}
+
+// ------------------------------------------------------- lifecycle (§6.7)
+
+fn lifecycle_pair() -> (Session, zeconnect::session::Session) {
+    let (a, w, p) = pair_from(offer(), WalletHello { caps: wallet_hello().caps | CAP_LIFECYCLE, ..wallet_hello() });
+    assert!(p.lifecycle && a.lifecycle());
+    (a, w)
+}
+
+#[test]
+fn the_page_learns_that_the_wallet_confirmed() {
+    let (mut a, mut w) = lifecycle_pair();
+    assert!(!a.wallet_confirmed());
+    assert_eq!(app_receives(&mut a, &w.confirm_pairing().unwrap()).kind, "pairingConfirmed");
+    assert_eq!(app_receives(&mut a, &w.confirm_pairing().unwrap()).kind, "ignored");
+    assert!(a.wallet_confirmed());
+    let restored = Session::from_bytes(&a.to_bytes().unwrap()).unwrap();
+    assert!(restored.wallet_confirmed() && restored.lifecycle());
+    let (a, _, p) = pair();
+    assert!(!p.lifecycle && !a.lifecycle());
+}
+
+#[test]
+fn a_request_carries_its_end_waits_and_is_withdrawn() {
+    let (mut a, mut w) = lifecycle_pair();
+    let payees = || vec![Payee::new(orchard(1), 10_000, None)];
+    for none in [None, Some(0)] {
+        assert_eq!(message(a.request_payment(payees(), none).err().unwrap()), "Malformed(\"expires\")");
+    }
+    let sent = a.request_payment(payees(), Some(NOW + 900)).unwrap();
+    let request_id: [u8; 16] = sent.id.clone().try_into().unwrap();
+    let CoreEvent::PaymentRequest { expires, .. } = wallet_receives(&mut w, &sent.outgoing) else { panic!() };
+    assert_eq!(expires, NOW + 900);
+    let q = a.query_request_status(&sent.id).unwrap();
+    wallet_receives(&mut w, &q.outgoing);
+    let query_id = q.id.try_into().unwrap();
+    let answer = RequestStatusAnswer { query_id, request_id, state: RequestState::Waiting, txid: [0; 32], height: 0, swap: None };
+    let ev = app_receives(&mut a, &w.answer_request_status(&answer).unwrap());
+    assert_eq!((ev.kind.as_str(), ev.status.as_deref()), ("requestStatus", Some("waiting")));
+    for _ in 0..2 {
+        let f = a.withdraw_request(&sent.id).unwrap();
+        assert_eq!(wallet_receives(&mut w, &f), CoreEvent::RequestWithdrawn { request_id, swap: false });
+    }
+    let r = PaymentResult { request_id, status: ResultStatus::NotBuilt, txid: [0; 32], reason: "withdrawn".into() };
+    assert_eq!(app_receives(&mut a, &w.send_result(&r).unwrap()).status.as_deref(), Some("notBuilt"));
+    // answered, and a short id
+    assert_eq!(message(a.withdraw_request(&sent.id).err().unwrap()), "UnknownRequest");
+    assert_eq!(message(a.withdraw_request(&[1; 15]).err().unwrap()), "Malformed(\"request id must be 16 bytes\")");
+    // to a wallet without `lifecycle`
+    let (mut a, _, _) = pair();
+    assert_eq!(message(a.request_payment(payees(), Some(NOW + 900)).err().unwrap()), "LifecycleUnsupported");
+    let sent = a.request_payment(payees(), None).unwrap();
+    assert_eq!(message(a.withdraw_request(&sent.id).err().unwrap()), "LifecycleUnsupported");
+}
+
+#[test]
+fn a_revoke_behind_a_result_waits_for_it() {
+    let (mut a, mut w) = lifecycle_pair();
+    let sent = a.request_payment(vec![Payee::new(orchard(1), 10_000, None)], Some(NOW + 900)).unwrap();
+    wallet_receives(&mut w, &sent.outgoing);
+    let offer = a.start_rekey(NOW).unwrap();
+    let CoreEvent::Rekeyed { reply: Some(accept), .. } = wallet_receives(&mut w, &offer) else { panic!("no accept") };
+    app_receives(&mut a, &accept);
+    let request_id = sent.id.try_into().unwrap();
+    let r = PaymentResult { request_id, status: ResultStatus::Broadcast, txid: [1; 32], reason: String::new() };
+    let result = w.send_result(&r).unwrap();
+    let revoke = w.revoke().unwrap();
+    let ids = a.poll_lists(1);
+    assert_eq!((ids.current[0].to_vec(), ids.previous[0].to_vec()), (result.id.to_vec(), revoke.id.to_vec()));
+    assert_eq!((ids.current.len(), ids.previous.len(), ids.stored.len()), (1, 1, 0));
+    assert_eq!(message(a.accept_revoke().err().unwrap()), "State(\"no unread revoke\")");
+    assert_eq!(app_receives(&mut a, &revoke).kind, "revokeBehind");
+    assert!(!a.is_revoked());
+    assert_eq!(message(a.revoke().err().unwrap()), "State(\"the peer revoked\")");
+    assert_eq!(app_receives(&mut a, &result).status.as_deref(), Some("broadcast"));
+    a.accept_revoke().unwrap();
+    assert!(a.is_revoked() && a.poll_ids(4).is_empty());
 }
 
 // ------------------------------------------------------------ access modules (ACCESS)
@@ -241,7 +319,7 @@ fn grant(a: &mut Session, w: &mut zeconnect::session::Session, modules: u32) {
 fn a_view_only_page_pairs_and_reads_address_history_and_sign_in() {
     let (mut a, mut w, p) = pair_from(view_offer(), access_hello());
     assert!(p.access && p.view_only && a.view_only());
-    assert!(message(a.request_payment(vec![Payee::new(orchard(1), 10, None)]).err().unwrap()).contains("view-only session"));
+    assert!(message(a.request_payment(vec![Payee::new(orchard(1), 10, None)], None).err().unwrap()).contains("view-only session"));
     assert!(message(a.query_address().err().unwrap()).contains("module not granted"));
     grant(&mut a, &mut w, 1 | 2 | 4);
     // address
@@ -285,5 +363,5 @@ fn a_view_only_offer_is_not_completed_by_a_wallet_without_view_only() {
     // a paying page pairs the same wallet, which says it takes access
     let (mut a, _, p) = pair_from(offer(), access_hello());
     assert!(!a.view_only() && p.access);
-    assert!(a.request_payment(vec![Payee::new(orchard(1), 10, None)]).is_ok());
+    assert!(a.request_payment(vec![Payee::new(orchard(1), 10, None)], None).is_ok());
 }

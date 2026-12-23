@@ -30,7 +30,7 @@ fn wallet(multi: bool) -> WalletHello {
     wallet_caps(multi, true)
 }
 fn wallet_caps(multi: bool, nu63: bool) -> WalletHello {
-    WalletHello { wallet_name: "Test Wallet".into(), network: Network::Test, multi_recipient: multi, nu63, queries: true, max_payments: 0, swaps: false, handoff_return: false, access: false, view_only: false }
+    WalletHello { wallet_name: "Test Wallet".into(), network: Network::Test, multi_recipient: multi, nu63, queries: true, max_payments: 0, swaps: false, handoff_return: false, access: false, view_only: false, lifecycle: false }
 }
 fn orchard_sapling_ua(b: u8) -> String {
     let items = vec![Uitem::Data(Receiver::Orchard([b; 43])), Uitem::Data(Receiver::Sapling([b; 43]))];
@@ -78,7 +78,7 @@ fn pair_settle_two_payees_and_answer() {
         .request_payment(vec![
             PaymentSpec { address: orchard_ua(2), amount_zat: 150_000, label: None },
             PaymentSpec { address: orchard_sapling_ua(3), amount_zat: 250_000, label: None },
-        ])
+        ], 0)
         .unwrap();
     assert_eq!(a.info().unwrap().pending_requests, vec![sent.request_id.clone()]);
     assert!(w.poll_ids(4).unwrap().ids.contains(&sent.outgoing.id));
@@ -105,7 +105,7 @@ fn pair_settle_two_payees_and_answer() {
 fn every_status_crosses_the_boundary_with_its_txid_rule() {
     let (a, w, _, _) = pair(true);
     let ask = |b: u8| {
-        let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(b), amount_zat: 1000, label: None }]).unwrap();
+        let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(b), amount_zat: 1000, label: None }], 0).unwrap();
         let Event::PaymentRequest { request_id, .. } = w.receive(got(&sent.outgoing)).unwrap() else { panic!() };
         request_id
     };
@@ -148,7 +148,7 @@ fn persistence_round_trip_keeps_working() {
     let a2 = Session::from_bytes(a.to_bytes().unwrap()).unwrap();
     let w2 = Session::from_bytes(w.to_bytes().unwrap()).unwrap();
     assert_eq!(a2.info().unwrap(), a.info().unwrap());
-    let sent = a2.request_payment(vec![PaymentSpec { address: orchard_ua(4), amount_zat: 1, label: None }]).unwrap();
+    let sent = a2.request_payment(vec![PaymentSpec { address: orchard_ua(4), amount_zat: 1, label: None }], 0).unwrap();
     assert!(matches!(w2.receive(got(&sent.outgoing)).unwrap(), Event::PaymentRequest { .. }));
     assert!(matches!(Session::from_bytes(SessionBytes { bytes: vec![1, 2, 3] }), Err(ConnectError::Malformed { .. })));
 }
@@ -161,7 +161,9 @@ fn rekey_and_revoke_cross_the_boundary() {
     assert_eq!(a.receive(got(&acc)).unwrap(), Event::Rekeyed { epoch: 1, reply: None });
     let rv = w.revoke().unwrap();
     assert!(w.info().unwrap().revoked);
-    assert_eq!(a.receive(got(&rv)).unwrap(), Event::Revoked);
+    // the wallet holds its accept: the Revoke comes in epoch 0, behind the app's (§5.4)
+    assert_eq!(a.receive(got(&rv)).unwrap(), Event::RevokeBehind);
+    a.accept_revoke().unwrap();
     assert!(a.info().unwrap().revoked);
 }
 
@@ -174,17 +176,17 @@ fn multi_payee_refused_unless_declared() {
         PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None },
         PaymentSpec { address: orchard_ua(3), amount_zat: 1, label: None },
     ];
-    assert_eq!(a.request_payment(two).unwrap_err(), ConnectError::MultiRecipientUnsupported);
+    assert_eq!(a.request_payment(two, 0).unwrap_err(), ConnectError::MultiRecipientUnsupported);
     assert!(a.info().unwrap().pending_requests.is_empty());
     // honest: one payee to the same wallet passes
-    a.request_payment(vec![PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None }]).unwrap();
+    a.request_payment(vec![PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None }], 0).unwrap();
 }
 
 #[test]
 fn transparent_and_tex_refused_shielded_passes() {
     let (a, ..) = pair(true);
     for bad in [transparent(), tex()] {
-        let e = a.request_payment(vec![PaymentSpec { address: bad, amount_zat: 1, label: None }]).unwrap_err();
+        let e = a.request_payment(vec![PaymentSpec { address: bad, amount_zat: 1, label: None }], 0).unwrap_err();
         assert_eq!(e, ConnectError::NotShielded);
     }
     // a shielded payee alongside a transparent one: the whole request is refused
@@ -192,7 +194,7 @@ fn transparent_and_tex_refused_shielded_passes() {
         PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None },
         PaymentSpec { address: transparent(), amount_zat: 1, label: None },
     ];
-    assert_eq!(a.request_payment(mixed).unwrap_err(), ConnectError::NotShielded);
+    assert_eq!(a.request_payment(mixed, 0).unwrap_err(), ConnectError::NotShielded);
     assert_eq!(
         single_payee_uri(PaymentSpec { address: transparent(), amount_zat: 1, label: None }, Network::Test).unwrap_err(),
         ConnectError::NotShielded
@@ -212,9 +214,9 @@ fn sapling_only_refused_orchard_and_sapling_passes() {
     };
     for bad in [sapling(1), sapling_ua(1)] {
         let one = PaymentSpec { address: bad.clone(), amount_zat: 1, label: None };
-        assert_eq!(a.request_payment(vec![one.clone()]).unwrap_err(), ConnectError::NotShielded, "{bad}");
+        assert_eq!(a.request_payment(vec![one.clone()], 0).unwrap_err(), ConnectError::NotShielded, "{bad}");
         let o = PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None };
-        assert_eq!(a.request_payment(vec![o, one.clone()]).unwrap_err(), ConnectError::NotShielded, "{bad}");
+        assert_eq!(a.request_payment(vec![o, one.clone()], 0).unwrap_err(), ConnectError::NotShielded, "{bad}");
         assert_eq!(single_payee_uri(one, Network::Test).unwrap_err(), ConnectError::NotShielded, "{bad}");
         assert_eq!(check_payee(bad.clone(), Network::Test, true).unwrap_err(), ConnectError::NotShielded, "{bad}");
         assert_eq!(check_payee(bad, Network::Test, false).unwrap_err(), ConnectError::NotShielded);
@@ -224,7 +226,7 @@ fn sapling_only_refused_orchard_and_sapling_passes() {
         .request_payment(vec![
             PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None },
             PaymentSpec { address: orchard_sapling_ua(3), amount_zat: 2, label: None },
-        ])
+        ], 0)
         .unwrap();
     assert!(matches!(w.receive(got(&sent.outgoing)).unwrap(), Event::PaymentRequest { .. }));
 }
@@ -233,7 +235,7 @@ fn sapling_only_refused_orchard_and_sapling_passes() {
 fn orchard_payee_refused_unless_nu63_declared() {
     let (a, ..) = pair_with(wallet_caps(true, false));
     for bad in [orchard_ua(2), orchard_sapling_ua(3)] {
-        let e = a.request_payment(vec![PaymentSpec { address: bad, amount_zat: 1, label: None }]).unwrap_err();
+        let e = a.request_payment(vec![PaymentSpec { address: bad, amount_zat: 1, label: None }], 0).unwrap_err();
         assert_eq!(e, ConnectError::OrchardNeedsNu63);
     }
     // variant: the second of two payees; nothing is payable to this wallet
@@ -241,16 +243,16 @@ fn orchard_payee_refused_unless_nu63_declared() {
         PaymentSpec { address: orchard_sapling_ua(1), amount_zat: 1, label: None },
         PaymentSpec { address: orchard_ua(2), amount_zat: 1, label: None },
     ];
-    assert_eq!(a.request_payment(mixed).unwrap_err(), ConnectError::OrchardNeedsNu63);
+    assert_eq!(a.request_payment(mixed, 0).unwrap_err(), ConnectError::OrchardNeedsNu63);
     // rule 1 decides first: a Sapling payee is NotShielded here too
-    let e = a.request_payment(vec![PaymentSpec { address: sapling(1), amount_zat: 1, label: None }]).unwrap_err();
+    let e = a.request_payment(vec![PaymentSpec { address: sapling(1), amount_zat: 1, label: None }], 0).unwrap_err();
     assert_eq!(e, ConnectError::NotShielded);
     assert!(a.info().unwrap().pending_requests.is_empty());
 
     // honest: a wallet that declared nu63 takes both Orchard forms
     let (a, w, ..) = pair_with(wallet_caps(false, true));
     for good in [orchard_ua(2), orchard_sapling_ua(3)] {
-        let sent = a.request_payment(vec![PaymentSpec { address: good, amount_zat: 1, label: None }]).unwrap();
+        let sent = a.request_payment(vec![PaymentSpec { address: good, amount_zat: 1, label: None }], 0).unwrap();
         assert!(matches!(w.receive(got(&sent.outgoing)).unwrap(), Event::PaymentRequest { .. }));
     }
 }
@@ -258,7 +260,7 @@ fn orchard_payee_refused_unless_nu63_declared() {
 #[test]
 fn byte_lengths_checked_at_the_boundary() {
     let (a, w, ..) = pair(false);
-    let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(2), amount_zat: 5, label: None }]).unwrap();
+    let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(2), amount_zat: 5, label: None }], 0).unwrap();
     // mailbox id: 15 and 17 bytes refused, 16 accepted
     for n in [0usize, 15, 17] {
         let e = w.receive(Fetched { id: vec![0; n], frame: sent.outgoing.frame.clone() }).unwrap_err();
@@ -308,7 +310,7 @@ fn bad_inputs_refused_not_panicking() {
     assert!(matches!(AppPairing::new(route(), over, NOW, 60), Err(ConnectError::Amount { .. })));
     assert!(WalletPairing::from_offer_text("zeconnect1:garbage".into(), NOW, wallet(false)).is_err());
     let (_, w, ..) = pair(false);
-    assert_eq!(w.request_payment(vec![]).unwrap_err(), ConnectError::WrongDirection);
+    assert_eq!(w.request_payment(vec![], 0).unwrap_err(), ConnectError::WrongDirection);
 }
 
 #[test]
@@ -390,7 +392,7 @@ fn request_status_query_crosses_the_boundary() {
     // only a request this session sent (§6.4)
     assert_eq!(a.query_request_status(RequestId { request_id: vec![0x5a; 16] }).unwrap_err(), ConnectError::UnknownRequest);
     assert!(a.info().unwrap().pending_queries.is_empty());
-    let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: None }]).unwrap();
+    let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: None }], 0).unwrap();
     w.receive(got(&sent.outgoing)).unwrap();
     // the same frame again, as a reader that crashed before its DELETE would feed it
     assert_eq!(w.receive(got(&sent.outgoing)).unwrap_err(), ConnectError::Crypto);
@@ -407,6 +409,7 @@ fn request_status_query_crosses_the_boundary() {
         state: RequestState::Unknown,
         txid: vec![0; 32],
         height: 0,
+        swap: None,
     };
     assert!(matches!(w.answer_request_status(unknown.clone()), Err(ConnectError::State { .. })));
     let ans = RequestStatusAnswer { state: RequestState::Mined, txid: vec![0xab; 32], height: 3_000_000, ..unknown };
@@ -461,7 +464,7 @@ fn queries_refused_to_a_wallet_that_did_not_declare_them() {
     assert_eq!(a.query_request_status(RequestId { request_id: vec![1; 16] }).unwrap_err(), ConnectError::QueriesUnsupported);
     assert_eq!(a.query_tx_status(TxIds { txids: vec![vec![1; 32]] }).unwrap_err(), ConnectError::QueriesUnsupported);
     // honest: payments still work
-    let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: None }]).unwrap();
+    let sent = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: None }], 0).unwrap();
     assert!(matches!(w.receive(got(&sent.outgoing)).unwrap(), Event::PaymentRequest { .. }));
 }
 
@@ -472,13 +475,13 @@ fn labels_cross_the_boundary_and_are_checked() {
         .request_payment(vec![
             PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: Some("Zoë ✓".into()) },
             PaymentSpec { address: orchard_sapling_ua(2), amount_zat: 20, label: None },
-        ])
+        ], 0)
         .unwrap();
     let Event::PaymentRequest { payments, .. } = w.receive(got(&sent.outgoing)).unwrap() else { panic!() };
     assert_eq!(payments[0].label.as_deref(), Some("Zoë ✓"));
     assert_eq!(payments[1].label, None);
     for bad in ["", "a\u{7}", "x\u{202E}y", &"l".repeat(97)] {
-        let e = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 1, label: Some(bad.into()) }]);
+        let e = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 1, label: Some(bad.into()) }], 0);
         assert!(matches!(e, Err(ConnectError::Label { .. })), "{bad:?}: {e:?}");
     }
     let e = single_payee_uri(PaymentSpec { address: orchard_ua(1), amount_zat: 1, label: Some("a\n".into()) }, Network::Test);
@@ -520,9 +523,19 @@ fn check_swap_payment_is_exported() {
         asset: "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913".into(),
         recipient: "0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2".into(),
         label: "Ana".into(),
+        expires: 0,
+        owed: String::new(),
     };
     check_swap_payment(good.clone(), 1000).unwrap();
     check_swap_payment(SwapPaymentSpec { label: String::new(), ..good.clone() }, 1000).unwrap();
+    // a stored request of either wallet: with an end time, past or to come, and without
+    for expires in [1, NOW, u64::MAX] {
+        check_swap_payment(SwapPaymentSpec { expires, ..good.clone() }, 1000).unwrap();
+        assert!(check_swap_payment(SwapPaymentSpec { expires, zat: 1001, ..good.clone() }, 1000).is_err());
+        check_swap_payment(SwapPaymentSpec { expires, owed: "2.5".into(), ..good.clone() }, 1000).unwrap();
+        let e = check_swap_payment(SwapPaymentSpec { expires, owed: "2,5".into(), ..good.clone() }, 1000);
+        assert_eq!(e.unwrap_err(), ConnectError::Swap { detail: "owed".into() });
+    }
     for (what, bad) in [
         ("zero", SwapPaymentSpec { zat: 0, ..good.clone() }),
         ("past the limit", SwapPaymentSpec { zat: 1001, ..good.clone() }),
@@ -559,16 +572,16 @@ fn regtest_wallet_pairs_and_is_paid_on_regtest() {
         .request_payment(vec![
             PaymentSpec { address: r_orchard.clone(), amount_zat: 10, label: None },
             PaymentSpec { address: r_both.clone(), amount_zat: 20, label: None },
-        ])
+        ], 0)
         .unwrap();
     let Event::PaymentRequest { payments, .. } = w.receive(got(&sent.outgoing)).unwrap() else { panic!() };
     assert_eq!(payments.iter().map(|p| p.address.clone()).collect::<Vec<_>>(), vec![r_orchard.clone(), r_both]);
     // a regtest Sapling payee is refused (§6.2 rule 1)
-    let e = a.request_payment(vec![PaymentSpec { address: r_sapling.clone(), amount_zat: 1, label: None }]);
+    let e = a.request_payment(vec![PaymentSpec { address: r_sapling.clone(), amount_zat: 1, label: None }], 0);
     assert_eq!(e.err(), Some(ConnectError::NotShielded));
     assert_eq!(check_payee(r_sapling, Network::Regtest, true).unwrap_err(), ConnectError::NotShielded);
     // a test-network payee is another network to a regtest wallet
-    let e = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 1, label: None }]);
+    let e = a.request_payment(vec![PaymentSpec { address: orchard_ua(1), amount_zat: 1, label: None }], 0);
     assert_eq!(e.err(), Some(ConnectError::WrongNetwork));
     assert_eq!(check_payee(r_orchard.clone(), Network::Test, true).unwrap_err(), ConnectError::WrongNetwork);
     assert_eq!(check_payee(r_orchard.clone(), Network::Regtest, false).unwrap_err(), ConnectError::OrchardNeedsNu63);
@@ -590,21 +603,21 @@ fn max_payments_crosses_the_boundary_and_is_enforced() {
     assert_eq!(a.info().unwrap().wallet.max_payments, 2);
     assert_eq!(w.info().unwrap().wallet.max_payments, 2);
     // original: 3 payees to a wallet that takes 2
-    assert_eq!(a.request_payment(payees(3)).unwrap_err(), ConnectError::TooManyPayments { max: 2 });
+    assert_eq!(a.request_payment(payees(3), 0).unwrap_err(), ConnectError::TooManyPayments { max: 2 });
     assert!(a.info().unwrap().pending_requests.is_empty());
     // honest: 2, then the remaining 1, as an app splits its payments
     for n in [2u8, 1] {
-        let sent = a.request_payment(payees(n)).unwrap();
+        let sent = a.request_payment(payees(n), 0).unwrap();
         let Event::PaymentRequest { payments, .. } = w.receive(got(&sent.outgoing)).unwrap() else { panic!() };
         assert_eq!(payments.len(), n as usize);
     }
     // restored session keeps the limit
     let back = Session::from_bytes(a.to_bytes().unwrap()).unwrap();
-    assert_eq!(back.request_payment(payees(3)).unwrap_err(), ConnectError::TooManyPayments { max: 2 });
+    assert_eq!(back.request_payment(payees(3), 0).unwrap_err(), ConnectError::TooManyPayments { max: 2 });
     // no declared limit: 3 pass
     let (a, ..) = pair(true);
     assert_eq!(a.info().unwrap().wallet.max_payments, 0);
-    a.request_payment(payees(3)).unwrap();
+    a.request_payment(payees(3), 0).unwrap();
 }
 
 #[test]
@@ -621,7 +634,7 @@ fn bad_max_payments_refused_when_the_wallet_reads_the_offer() {
 #[test]
 fn request_code_is_the_same_on_both_sides() {
     let (a, w, ..) = pair(false);
-    let sent = a.request_payment(payees(1)).unwrap();
+    let sent = a.request_payment(payees(1), 0).unwrap();
     let rid = RequestId { request_id: sent.request_id.clone() };
     let code = a.request_code(rid.clone()).unwrap().code;
     assert_eq!(code.len(), 4);
@@ -652,6 +665,8 @@ fn swap_spec() -> SwapPaymentSpec {
         asset: "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913".into(),
         recipient: "0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2".into(),
         label: "Ana".into(),
+        expires: 0,
+        owed: String::new(),
     }
 }
 
@@ -681,6 +696,7 @@ fn swap_payment_crosses_the_boundary() {
         deposit_memo: String::new(),
         reference: String::new(),
         reason: String::new(),
+        quoted: String::new(),
     };
     // the wrong kind of result, and a broadcast with no provider, are refused
     let plain = PaymentResult {
@@ -746,7 +762,7 @@ fn debug_output_names_no_secret() {
 fn sent_request_tells_a_sent_request_from_one_never_sent() {
     let (a, w, ..) = pair(false);
     let saved = a.to_bytes().unwrap();
-    let pay = |s: &Session, b: u8| s.request_payment(vec![PaymentSpec { address: orchard_ua(b), amount_zat: 1000, label: None }]).unwrap();
+    let pay = |s: &Session, b: u8| s.request_payment(vec![PaymentSpec { address: orchard_ua(b), amount_zat: 1000, label: None }], 0).unwrap();
     let unsaved = pay(&a, 1);
     let rid = |s: &RequestSent| RequestId { request_id: s.request_id.clone() };
     assert!(a.sent_request(rid(&unsaved)).unwrap(), "pending in the live state");
@@ -983,6 +999,173 @@ fn view_only_crosses_the_boundary() {
     let (a, w) = (a.session().unwrap(), w.session().unwrap());
     assert!(a.info().unwrap().view_only && w.info().unwrap().view_only);
     let pay = vec![PaymentSpec { address: orchard_ua(2), amount_zat: 10, label: None }];
-    assert_eq!(a.request_payment(pay).err(), Some(ConnectError::Access { detail: "view-only session".into() }));
+    assert_eq!(a.request_payment(pay, 0).err(), Some(ConnectError::Access { detail: "view-only session".into() }));
     grant(&a, &w, ADDRESS);
+}
+
+/// §6.7 across the FFI: `expires` crosses with both kinds of request, a
+/// withdrawal reaches the wallet once per call, and the wallet's result ends
+/// the request.
+#[test]
+fn expiry_and_withdrawal_cross_the_boundary() {
+    let (a, w, _, _) = pair_with(WalletHello { lifecycle: true, swaps: true, ..wallet(true) });
+    assert!(a.info().unwrap().wallet.lifecycle);
+    let pay = || vec![PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: None }];
+    let zero = ConnectError::Malformed { detail: "expires".into() };
+    assert_eq!(a.request_payment(pay(), 0).unwrap_err(), zero);
+    assert_eq!(a.request_swap_payment(swap_spec()).unwrap_err(), zero);
+    let sent = a.request_payment(pay(), NOW + 900).unwrap();
+    let ev = w.receive(got(&sent.outgoing)).unwrap();
+    assert!(matches!(ev, Event::PaymentRequest { expires, .. } if expires == NOW + 900));
+    let swap = SwapPaymentSpec { expires: NOW + 60, ..swap_spec() };
+    let swap_sent = a.request_swap_payment(swap.clone()).unwrap();
+    let ev = w.receive(got(&swap_sent.outgoing)).unwrap();
+    assert_eq!(ev, Event::SwapPaymentRequest { request_id: swap_sent.request_id.clone(), payment: swap });
+    let rid = |id: &[u8]| RequestId { request_id: id.to_vec() };
+    for (id, swap) in [(&sent.request_id, false), (&swap_sent.request_id, true), (&sent.request_id, false)] {
+        let f = a.withdraw_request(rid(id)).unwrap();
+        assert_eq!(w.receive(got(&f)).unwrap(), Event::RequestWithdrawn { request_id: id.clone(), swap });
+    }
+    assert_eq!(a.info().unwrap().pending_requests.len(), 2, "a withdrawal ends no request");
+    let result = PaymentResult {
+        request_id: sent.request_id.clone(),
+        status: ResultStatus::NotBuilt,
+        txid: vec![0; 32],
+        reason: "withdrawn".into(),
+    };
+    let f = a.withdraw_request(rid(&sent.request_id)).unwrap();
+    let out = w.send_result(result.clone()).unwrap();
+    assert_eq!(w.receive(got(&f)).unwrap(), Event::Ignored);
+    assert_eq!(a.receive(got(&out)).unwrap(), Event::PaymentResult { result });
+    // answered, of another length, and from the wallet
+    assert_eq!(a.withdraw_request(rid(&sent.request_id)).unwrap_err(), ConnectError::UnknownRequest);
+    assert!(matches!(a.withdraw_request(rid(&[1; 15])), Err(ConnectError::Malformed { .. })));
+    assert_eq!(w.withdraw_request(rid(&swap_sent.request_id)).unwrap_err(), ConnectError::WrongDirection);
+}
+
+/// To a wallet that did not declare `lifecycle`, an end time and a withdrawal
+/// are refused and a request without one crosses.
+#[test]
+fn expiry_and_withdrawal_refused_unless_declared() {
+    let (a, w, _, _) = pair_with(WalletHello { swaps: true, ..wallet(true) });
+    assert!(!a.info().unwrap().wallet.lifecycle);
+    let pay = || vec![PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: None }];
+    assert_eq!(a.request_payment(pay(), NOW + 900).unwrap_err(), ConnectError::LifecycleUnsupported);
+    let swap = SwapPaymentSpec { expires: NOW + 60, ..swap_spec() };
+    assert_eq!(a.request_swap_payment(swap).unwrap_err(), ConnectError::LifecycleUnsupported);
+    let sent = a.request_payment(pay(), 0).unwrap();
+    let ev = w.receive(got(&sent.outgoing)).unwrap();
+    assert!(matches!(ev, Event::PaymentRequest { expires: 0, .. }));
+    let id = RequestId { request_id: sent.request_id };
+    assert_eq!(a.withdraw_request(id).unwrap_err(), ConnectError::LifecycleUnsupported);
+}
+
+/// Every field of the core's checked payment reaches the host, and the
+/// core's new refusals keep their names.
+#[test]
+fn checked_payment_and_errors_map_whole() {
+    let p = zeconnect::payment::CheckedPayment {
+        address: "a".into(),
+        amount_zat: 5,
+        label: Some("l".into()),
+        memo: Some("line one\nline two".into()),
+        message: Some("m".into()),
+    };
+    let want = CheckedPayment {
+        address: "a".into(),
+        amount_zat: 5,
+        label: Some("l".into()),
+        memo: Some("line one\nline two".into()),
+        message: Some("m".into()),
+    };
+    assert_eq!(CheckedPayment::from(p), want);
+    assert_eq!(ConnectError::from(zeconnect::Error::Memo("not text")), ConnectError::Memo { detail: "not text".into() });
+}
+
+/// §6.7 across the FFI: the wallet confirms the pairing, a request reads as
+/// waiting, and a lost swap result comes back in a status answer.
+#[test]
+fn confirmation_waiting_and_swap_details_cross_the_boundary() {
+    let (a, w, _, _) = pair_with(WalletHello { lifecycle: true, swaps: true, ..wallet(true) });
+    assert!(!a.info().unwrap().wallet_confirmed);
+    assert_eq!(a.receive(got(&w.confirm_pairing().unwrap())).unwrap(), Event::PairingConfirmed);
+    assert_eq!(a.receive(got(&w.confirm_pairing().unwrap())).unwrap(), Event::Ignored);
+    assert!(a.info().unwrap().wallet_confirmed && !w.info().unwrap().wallet_confirmed);
+    assert_eq!(a.confirm_pairing().unwrap_err(), ConnectError::WrongDirection);
+
+    let swap = SwapPaymentSpec { expires: NOW + 60, owed: "10".into(), ..swap_spec() };
+    let sent = a.request_swap_payment(swap.clone()).unwrap();
+    let ev = w.receive(got(&sent.outgoing)).unwrap();
+    assert_eq!(ev, Event::SwapPaymentRequest { request_id: sent.request_id.clone(), payment: swap });
+    let ask = |state, txid: u8, height, swap| {
+        let q = a.query_request_status(RequestId { request_id: sent.request_id.clone() }).unwrap();
+        w.receive(got(&q.outgoing)).unwrap();
+        let answer = RequestStatusAnswer {
+            query_id: q.query_id,
+            request_id: sent.request_id.clone(),
+            state,
+            txid: vec![txid; 32],
+            height,
+            swap,
+        };
+        let out = w.answer_request_status(answer.clone())?;
+        assert_eq!(a.receive(got(&out)).unwrap(), Event::RequestStatus { answer });
+        Ok(())
+    };
+    ask(RequestState::Waiting, 0, 0, None).unwrap();
+    let details = SwapDetails {
+        provider: "near-intents".into(),
+        deposit_address: "t1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe".into(),
+        deposit_memo: "m".into(),
+        reference: "r".into(),
+        quoted: "9.98".into(),
+    };
+    let _lost = w
+        .send_swap_result(SwapPaymentResult {
+            request_id: sent.request_id.clone(),
+            status: ResultStatus::Broadcast,
+            txid: vec![9; 32],
+            provider: details.provider.clone(),
+            deposit_address: details.deposit_address.clone(),
+            deposit_memo: details.deposit_memo.clone(),
+            reference: details.reference.clone(),
+            reason: String::new(),
+            quoted: details.quoted.clone(),
+        })
+        .unwrap();
+    ask(RequestState::Mined, 9, 7, Some(details)).unwrap();
+    ask(RequestState::Mined, 9, 7, None).unwrap();
+    assert!(matches!(ask(RequestState::Waiting, 0, 0, None), Err(ConnectError::State { .. })));
+    // `lifecycle` needs `queries`; without it there is no confirmation
+    let bad = WalletHello { lifecycle: true, queries: false, ..wallet(true) };
+    let app = AppPairing::new(route(), app(), NOW, 120).unwrap();
+    let refused = WalletPairing::from_offer_text(app.offer().unwrap().text, NOW, bad)
+        .and_then(|w| w.on_msg0(got(&app.msg0()), NOW));
+    assert_eq!(refused.unwrap_err(), ConnectError::Malformed { detail: "lifecycle needs queries".into() });
+    let (_, w, _, _) = pair_with(wallet(true));
+    assert_eq!(w.confirm_pairing().unwrap_err(), ConnectError::LifecycleUnsupported);
+}
+
+/// §5.4 across the FFI, by the steps `Event::RevokeBehind` documents.
+#[test]
+fn a_revoke_behind_a_result_is_accepted_after_it() {
+    let (a, w, _, _) = pair_with(WalletHello { lifecycle: true, ..wallet(true) });
+    let pay = vec![PaymentSpec { address: orchard_ua(1), amount_zat: 10, label: None }];
+    let sent = a.request_payment(pay, NOW + 900).unwrap();
+    w.receive(got(&sent.outgoing)).unwrap();
+    let Event::Rekeyed { reply: Some(acc), .. } = w.receive(got(&a.start_rekey(NOW).unwrap())).unwrap() else { panic!() };
+    a.receive(got(&acc)).unwrap();
+    let result =
+        PaymentResult { request_id: sent.request_id, status: ResultStatus::Broadcast, txid: vec![9; 32], reason: String::new() };
+    let out = w.send_result(result.clone()).unwrap();
+    let rv = w.revoke().unwrap();
+    let ids = a.poll_ids(1).unwrap();
+    assert_eq!((&ids.current, &ids.previous, ids.stored.len()), (&vec![out.id.clone()], &vec![rv.id.clone()], 0));
+    assert_eq!(ids.ids, [ids.current, ids.previous].concat());
+    assert!(matches!(a.accept_revoke(), Err(ConnectError::State { .. })));
+    assert_eq!(a.receive(got(&rv)).unwrap(), Event::RevokeBehind);
+    assert!(!a.info().unwrap().revoked);
+    assert_eq!(a.receive(got(&out)).unwrap(), Event::PaymentResult { result });
+    a.accept_revoke().unwrap();
+    assert!(a.info().unwrap().revoked && a.poll_ids(4).unwrap().ids.is_empty());
 }

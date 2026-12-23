@@ -14,13 +14,15 @@
 //! in use, and is seen. The page loses calls to the relay: each is,
 //! with chance one in four, never sent, and with chance one in four loses
 //! its answer after reaching the mailbox (a fixed-seed draw). Exits 0 when
-//! the page paired, got the wallet's result and the answer to its status
-//! query, the wallet saw the request the page made, the access block
-//! paired view-only, asked for the address and history and logged the
-//! wallet's answers, both kinds of lost call happened, a page with a relay
-//! of its own used only that one, a redirect and an error page in place of
-//! the key configuration were lost answers, and no request of the page
-//! reached the directory; otherwise 1, naming the step.
+//! the page paired, waited for the wallet's confirmation, got the wallet's
+//! result and the answer to its status query, took a request back, read a
+//! result sent before a Revoke it met first, the wallet saw the request the
+//! page made, the access block paired view-only, asked for the address and
+//! history and logged the wallet's answers, both kinds of lost call
+//! happened, a page with a relay of its own used only that one, a redirect
+//! and an error page in place of the key configuration were lost answers,
+//! and no request of the page reached the directory; otherwise 1, naming the
+//! step.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -41,7 +43,7 @@ use zeconnect::session::{Event, Session};
 
 type Result<T> = std::result::Result<T, String>;
 
-const TIMEOUT: Duration = Duration::from_secs(90);
+const TIMEOUT: Duration = Duration::from_secs(180);
 const AMOUNT_ZAT: u64 = 10_000;
 const TXID: [u8; 32] = [0x42; 32];
 const HEIGHT: u32 = 3_000_000;
@@ -76,17 +78,42 @@ try {
     if (d === 1) { await r.arrayBuffer(); faults.lost++; throw new TypeError("answer lost (injected)"); }
     return r;
   };
-  const { pair, pay, status } = await import("./pkg/usage.js");
+  const { pair, pay, status, withdraw } = await import("./pkg/usage.js");
   const { Payee, Session } = await import("@zeconnect/web");
   const { Mailbox } = await import("@zeconnect/web/mailbox");
   const mailbox = new Mailbox({ relay: q.get("relay"), ohttpRelay: q.get("ohttp"), keysHash: bytes(q.get("keysHash")) });
   let saved = null;
-  const page = { show: (t) => report("offer", t), confirm: (c) => report("code", c), save: async (b) => { saved = b; } };
+  const page = { show: (t) => report("offer", t), confirm: (c) => report("code", c), save: async (b) => { saved = b; }, sent: () => {} };
   const session = await pair(mailbox, "Example App", 50000000n, page);
   const r = await pay(session, mailbox, [new Payee(q.get("address"), BigInt(q.get("zat")), "Example")], page);
   await report("result", `${r.status} ${hex(r.txid)} ${hex(r.requestId)}`);
   const s = await status(Session.fromBytes(saved), mailbox, r.requestId, page);
   await report("status", `${s.status} ${s.height} ${hex(s.txid)}`);
+  // A request taken back once it is sent; then one whose result the wallet
+  // sends in epoch 1 before it revokes on epoch 0's chain, and what the page
+  // reads after it.
+  const live = Session.fromBytes(saved);
+  const one = () => [new Payee(q.get("address"), BigInt(q.get("zat")))];
+  const back = await pay(live, mailbox, one(), { ...page, sent: (id) => withdraw(live, mailbox, id, page) });
+  await report("withdrawn", `${back.status} ${back.reason}`);
+  const last = await pay(live, mailbox, one(), {
+    ...page,
+    sent: async () => {
+      const offer = live.startRekey(BigInt(Math.floor(Date.now() / 1000)));
+      await page.save(live.toBytes());
+      const again = async (op) => {
+        for (;;) {
+          try { return await op(); } catch (e) { if (!e.retry) throw e; }
+        }
+      };
+      await again(() => mailbox.put(offer.id, offer.frame));
+      // the Revoke, put last, is the second id: the accept is the first
+      const revoke = live.pollLists(2n).current[1];
+      while (!(await again(() => mailbox.get(revoke)))) await new Promise((r) => setTimeout(r, 500));
+    },
+  });
+  await report("last", `${last.status} ${hex(last.txid)}`);
+  await report("ended", await pay(live, mailbox, one(), page).then((r) => r.status, (e) => e.message));
   // A key configuration other than the offer's is refused, not retried.
   const other = bytes(q.get("keysHash"));
   other[0] ^= 1;
@@ -550,14 +577,26 @@ fn run() -> Result<()> {
     );
 
     let net = Net { agent, relay, hash: keys_hash(&keys), keys };
-    let mut w = pair_wallet(&net, &reports, CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES, end)?;
+    let mut w = pair_wallet(&net, &reports, CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_LIFECYCLE, end)?;
+    // no request before the wallet says the person confirmed (§6.7)
+    std::thread::sleep(Duration::from_secs(3));
+    for id in w.poll_ids(4) {
+        if net.call(Op::Get, &id, &[])?.0 == 200 {
+            return Err("the page sent a frame before the wallet confirmed the pairing".into());
+        }
+    }
+    let out = w.confirm_pairing().map_err(|e| format!("{e:?}"))?;
+    net.put(&out.id, &out.frame)?;
 
     // The request, and the wallet's result.
-    let Event::PaymentRequest { request_id, payments, .. } = net.next_event(&mut w, end, "payment request")? else {
+    let Event::PaymentRequest { request_id, payments, expires, .. } = net.next_event(&mut w, end, "payment request")? else {
         return Err("the wallet received something other than a payment request".into());
     };
     if payments.len() != 1 || payments[0].address != address || payments[0].amount_zat != AMOUNT_ZAT {
         return Err(format!("the wallet was asked for {payments:?}"));
+    }
+    if !(now() + 800..=now() + 900).contains(&expires) {
+        return Err(format!("the request ends at {expires}, want 15 minutes from now"));
     }
     println!("wallet: asked for {AMOUNT_ZAT} zat to the page's payee");
     let result = PaymentResult { request_id, status: ResultStatus::Broadcast, txid: TXID, reason: String::new() };
@@ -577,7 +616,7 @@ fn run() -> Result<()> {
     if q.request_id != request_id {
         return Err("the status query names another request".into());
     }
-    let answer = RequestStatusAnswer { query_id: q.query_id, request_id, state: RequestState::Mined, txid: TXID, height: HEIGHT };
+    let answer = RequestStatusAnswer { query_id: q.query_id, request_id, state: RequestState::Mined, txid: TXID, height: HEIGHT, swap: None };
     let out = w.answer_request_status(&answer).map_err(|e| format!("{e:?}"))?;
     net.put(&out.id, &out.frame)?;
     let got = expect(&reports, "status", end)?;
@@ -586,6 +625,47 @@ fn run() -> Result<()> {
         return Err(format!("the page read the status as {got}, want {want}"));
     }
     println!("page: status {got}");
+
+    // A request taken back.
+    let Event::PaymentRequest { request_id, .. } = net.next_event(&mut w, end, "request to withdraw")? else {
+        return Err("the wallet received something other than a second payment request".into());
+    };
+    let got = net.next_event(&mut w, end, "withdrawal")?;
+    if got != (Event::RequestWithdrawn { request_id, swap: false }) {
+        return Err(format!("the wallet received {got:?}, want the withdrawal"));
+    }
+    let result = PaymentResult { request_id, status: ResultStatus::NotBuilt, txid: [0; 32], reason: "withdrawn".into() };
+    let out = w.send_result(&result).map_err(|e| format!("{e:?}"))?;
+    net.put(&out.id, &out.frame)?;
+    let got = expect(&reports, "withdrawn", end)?;
+    if got != "notBuilt withdrawn" {
+        return Err(format!("the page read the withdrawn request as {got}"));
+    }
+    println!("page: withdrawn request {got}");
+
+    // A result in epoch 1 and a Revoke in epoch 0 (§5.4). The page reads
+    // nothing until the Revoke, put last, is there.
+    let Event::PaymentRequest { request_id, .. } = net.next_event(&mut w, end, "last request")? else {
+        return Err("the wallet received something other than a third payment request".into());
+    };
+    let Event::Rekeyed { reply: Some(accept), .. } = net.next_event(&mut w, end, "rekey offer")? else {
+        return Err("the wallet received something other than a rekey offer".into());
+    };
+    let result = PaymentResult { request_id, status: ResultStatus::Broadcast, txid: TXID, reason: String::new() };
+    let result = w.send_result(&result).map_err(|e| format!("{e:?}"))?;
+    let revoke = w.revoke().map_err(|e| format!("{e:?}"))?;
+    for out in [result, accept, revoke] {
+        net.put(&out.id, &out.frame)?;
+    }
+    let got = expect(&reports, "last", end)?;
+    if got != format!("broadcast {}", hex(&TXID)) {
+        return Err(format!("the page read the result sent before the Revoke as {got}"));
+    }
+    let got = expect(&reports, "ended", end)?;
+    if got != "the wallet revoked the session" {
+        return Err(format!("after the Revoke the page got {got}"));
+    }
+    println!("page: result read before the Revoke ended the session");
     let mismatch = expect(&reports, "mismatch", end)?;
     if mismatch != "retry false" {
         return Err(format!("a key configuration other than the offer's gave {mismatch}, want a refusal not to retry"));

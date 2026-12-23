@@ -474,24 +474,36 @@ class CheckedPayee {
   int get hashCode => address.hashCode;
 }
 
-/// A payee that passed every §6.2 rule. `label` is the app's claim, not
-/// checked against the address.
+/// A payee that passed every §6.2 rule. The approval screen shows all of it
+/// (rule 13). `label` is the app's claim, not checked against the address.
 class CheckedPayment {
   const CheckedPayment({
     required this.address,
     required this.amountZat,
     required this.label,
+    /// The text the payee receives with the payment, up to 512 bytes; it may
+    /// hold line feeds. `None` for no memo. A wallet that sends it has shown it.
+    required this.memo,
+    /// The app's text for the payer, sent to nobody. `None` for none.
+    required this.message,
   });
 
   final String address;
   final int amountZat;
   final String? label;
+  /// The text the payee receives with the payment, up to 512 bytes; it may
+  /// hold line feeds. `None` for no memo. A wallet that sends it has shown it.
+  final String? memo;
+  /// The app's text for the payer, sent to nobody. `None` for none.
+  final String? message;
 
   Map<String, dynamic> toJson() {
     return {
       'address': this.address,
       'amountZat': this.amountZat,
       'label': this.label,
+      'memo': this.memo,
+      'message': this.message,
     };
   }
 
@@ -500,6 +512,8 @@ class CheckedPayment {
       address: json['address'] as String,
       amountZat: (json['amountZat'] as num).toInt(),
       label: json['label'] == null ? null : json['label'] as String,
+      memo: json['memo'] == null ? null : json['memo'] as String,
+      message: json['message'] == null ? null : json['message'] as String,
     );
   }
 
@@ -507,26 +521,30 @@ class CheckedPayment {
     String? address,
     int? amountZat,
     Object? label = _sentinel,
+    Object? memo = _sentinel,
+    Object? message = _sentinel,
   }) {
     return CheckedPayment(
       address: address ?? this.address,
       amountZat: amountZat ?? this.amountZat,
       label: label == _sentinel ? this.label : label as String?,
+      memo: memo == _sentinel ? this.memo : memo as String?,
+      message: message == _sentinel ? this.message : message as String?,
     );
   }
 
   @override
   String toString() {
-    return 'CheckedPayment(address: $address, amountZat: $amountZat, label: $label)';
+    return 'CheckedPayment(address: $address, amountZat: $amountZat, label: $label, memo: $memo, message: $message)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is CheckedPayment && address == other.address && amountZat == other.amountZat && label == other.label;
+      other is CheckedPayment && address == other.address && amountZat == other.amountZat && label == other.label && memo == other.memo && message == other.message;
 
   @override
-  int get hashCode => Object.hash(address, amountZat, label);
+  int get hashCode => Object.hash(address, amountZat, label, memo, message);
 }
 
 /// A frame fetched from mailbox `id` (16 bytes).
@@ -1253,46 +1271,81 @@ class PaymentSpec {
   int get hashCode => Object.hash(address, amountZat, label);
 }
 
-/// Mailbox ids to fetch, skipped ids first.
+/// Mailbox ids to fetch. `ids` holds all of them; the other three hold the
+/// same ids by how often each is worth a read (§5.2).
 class PollIds {
   const PollIds({
+    /// Of the current epoch, then of the previous one while it is kept: ids
+    /// of stored keys, then the next `window`.
     required this.ids,
+    /// The next `window` ids (at most 65) of the current epoch, in the order
+    /// the peer uses them.
+    required this.current,
+    /// The same of the previous epoch, empty when none is kept. Read before
+    /// `current`: a rekey opened in the current epoch ends the previous one.
+    required this.previous,
+    /// Ids of keys stored for skipped frames of either epoch, at most 64
+    /// each. A read about once a minute is enough.
+    required this.stored,
   });
 
+  /// Of the current epoch, then of the previous one while it is kept: ids
+  /// of stored keys, then the next `window`.
   final List<Uint8List> ids;
+  /// The next `window` ids (at most 65) of the current epoch, in the order
+  /// the peer uses them.
+  final List<Uint8List> current;
+  /// The same of the previous epoch, empty when none is kept. Read before
+  /// `current`: a rekey opened in the current epoch ends the previous one.
+  final List<Uint8List> previous;
+  /// Ids of keys stored for skipped frames of either epoch, at most 64
+  /// each. A read about once a minute is enough.
+  final List<Uint8List> stored;
 
   Map<String, dynamic> toJson() {
     return {
       'ids': this.ids.map((item) => base64Encode(item)).toList(),
+      'current': this.current.map((item) => base64Encode(item)).toList(),
+      'previous': this.previous.map((item) => base64Encode(item)).toList(),
+      'stored': this.stored.map((item) => base64Encode(item)).toList(),
     };
   }
 
   factory PollIds.fromJson(Map<String, dynamic> json) {
     return PollIds(
       ids: (json['ids'] as List).map((item) => base64Decode(item as String)).toList(),
+      current: (json['current'] as List).map((item) => base64Decode(item as String)).toList(),
+      previous: (json['previous'] as List).map((item) => base64Decode(item as String)).toList(),
+      stored: (json['stored'] as List).map((item) => base64Decode(item as String)).toList(),
     );
   }
 
   PollIds copyWith({
     List<Uint8List>? ids,
+    List<Uint8List>? current,
+    List<Uint8List>? previous,
+    List<Uint8List>? stored,
   }) {
     return PollIds(
       ids: ids ?? this.ids,
+      current: current ?? this.current,
+      previous: previous ?? this.previous,
+      stored: stored ?? this.stored,
     );
   }
 
   @override
   String toString() {
-    return 'PollIds(ids: $ids)';
+    return 'PollIds(ids: $ids, current: $current, previous: $previous, stored: $stored)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is PollIds && ids == other.ids;
+      other is PollIds && ids == other.ids && current == other.current && previous == other.previous && stored == other.stored;
 
   @override
-  int get hashCode => ids.hashCode;
+  int get hashCode => Object.hash(ids, current, previous, stored);
 }
 
 /// A query sealed for the wallet.
@@ -1481,6 +1534,9 @@ class RequestSent {
 /// `request_id` are 16 bytes, `txid` 32 bytes in explorer byte order:
 /// non-zero for Broadcast, Mined, Expired; the built id or all zero for
 /// BuiltUnsent; all zero otherwise. `height` is above zero only for Mined.
+/// `swap` is given by a wallet that declared `lifecycle`, for a swap payment
+/// request in state Broadcast, BuiltUnsent, Mined or Expired whose details
+/// it still holds, so a lost SwapPaymentResult is recovered (SWAP §2).
 class RequestStatusAnswer {
   const RequestStatusAnswer({
     required this.queryId,
@@ -1488,6 +1544,7 @@ class RequestStatusAnswer {
     required this.state,
     required this.txid,
     required this.height,
+    this.swap = null,
   });
 
   final Uint8List queryId;
@@ -1495,6 +1552,7 @@ class RequestStatusAnswer {
   final RequestState state;
   final Uint8List txid;
   final int height;
+  final SwapDetails? swap;
 
   Map<String, dynamic> toJson() {
     return {
@@ -1503,6 +1561,7 @@ class RequestStatusAnswer {
       'state': RequestStateFfiCodec.encode(this.state),
       'txid': base64Encode(this.txid),
       'height': this.height,
+      'swap': this.swap == null ? null : (() { final __tmp = this.swap!; return __tmp.toJson(); })(),
     };
   }
 
@@ -1513,6 +1572,7 @@ class RequestStatusAnswer {
       state: RequestStateFfiCodec.decode(json['state'] as String),
       txid: base64Decode(json['txid'] as String),
       height: (json['height'] as num).toInt(),
+      swap: json.containsKey('swap') ? json['swap'] == null ? null : (() { final __tmp = json['swap']; return SwapDetails.fromJson(__tmp as Map<String, dynamic>); })() : null,
     );
   }
 
@@ -1522,6 +1582,7 @@ class RequestStatusAnswer {
     RequestState? state,
     Uint8List? txid,
     int? height,
+    Object? swap = _sentinel,
   }) {
     return RequestStatusAnswer(
       queryId: queryId ?? this.queryId,
@@ -1529,21 +1590,22 @@ class RequestStatusAnswer {
       state: state ?? this.state,
       txid: txid ?? this.txid,
       height: height ?? this.height,
+      swap: swap == _sentinel ? this.swap : swap as SwapDetails?,
     );
   }
 
   @override
   String toString() {
-    return 'RequestStatusAnswer(queryId: $queryId, requestId: $requestId, state: $state, txid: $txid, height: $height)';
+    return 'RequestStatusAnswer(queryId: $queryId, requestId: $requestId, state: $state, txid: $txid, height: $height, swap: $swap)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is RequestStatusAnswer && queryId == other.queryId && requestId == other.requestId && state == other.state && txid == other.txid && height == other.height;
+      other is RequestStatusAnswer && queryId == other.queryId && requestId == other.requestId && state == other.state && txid == other.txid && height == other.height && swap == other.swap;
 
   @override
-  int get hashCode => Object.hash(queryId, requestId, state, txid, height);
+  int get hashCode => Object.hash(queryId, requestId, state, txid, height, swap);
 }
 
 /// What a scanned offer says, and the ids the wallet uses.
@@ -1678,6 +1740,10 @@ class SessionInfo {
     required this.supported,
     /// `fullHistory`'s start while granted, else 0.
     required this.fullHistorySince,
+    /// App: a frame from the wallet has opened in this session, which shows
+    /// that the person confirmed the pairing there (§6.7). Read from the
+    /// saved session. Always false for a wallet, and once revoked.
+    required this.walletConfirmed,
   });
 
   final Role role;
@@ -1698,6 +1764,10 @@ class SessionInfo {
   final int supported;
   /// `fullHistory`'s start while granted, else 0.
   final int fullHistorySince;
+  /// App: a frame from the wallet has opened in this session, which shows
+  /// that the person confirmed the pairing there (§6.7). Read from the
+  /// saved session. Always false for a wallet, and once revoked.
+  final bool walletConfirmed;
 
   Map<String, dynamic> toJson() {
     return {
@@ -1712,6 +1782,7 @@ class SessionInfo {
       'granted': this.granted,
       'supported': this.supported,
       'fullHistorySince': this.fullHistorySince,
+      'walletConfirmed': this.walletConfirmed,
     };
   }
 
@@ -1728,6 +1799,7 @@ class SessionInfo {
       granted: (json['granted'] as num).toInt(),
       supported: (json['supported'] as num).toInt(),
       fullHistorySince: (json['fullHistorySince'] as num).toInt(),
+      walletConfirmed: json['walletConfirmed'] as bool,
     );
   }
 
@@ -1743,6 +1815,7 @@ class SessionInfo {
     int? granted,
     int? supported,
     int? fullHistorySince,
+    bool? walletConfirmed,
   }) {
     return SessionInfo(
       role: role ?? this.role,
@@ -1756,21 +1829,22 @@ class SessionInfo {
       granted: granted ?? this.granted,
       supported: supported ?? this.supported,
       fullHistorySince: fullHistorySince ?? this.fullHistorySince,
+      walletConfirmed: walletConfirmed ?? this.walletConfirmed,
     );
   }
 
   @override
   String toString() {
-    return 'SessionInfo(role: $role, epoch: $epoch, revoked: $revoked, wallet: $wallet, app: $app, pendingRequests: $pendingRequests, pendingQueries: $pendingQueries, viewOnly: $viewOnly, granted: $granted, supported: $supported, fullHistorySince: $fullHistorySince)';
+    return 'SessionInfo(role: $role, epoch: $epoch, revoked: $revoked, wallet: $wallet, app: $app, pendingRequests: $pendingRequests, pendingQueries: $pendingQueries, viewOnly: $viewOnly, granted: $granted, supported: $supported, fullHistorySince: $fullHistorySince, walletConfirmed: $walletConfirmed)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is SessionInfo && role == other.role && epoch == other.epoch && revoked == other.revoked && wallet == other.wallet && app == other.app && pendingRequests == other.pendingRequests && pendingQueries == other.pendingQueries && viewOnly == other.viewOnly && granted == other.granted && supported == other.supported && fullHistorySince == other.fullHistorySince;
+      other is SessionInfo && role == other.role && epoch == other.epoch && revoked == other.revoked && wallet == other.wallet && app == other.app && pendingRequests == other.pendingRequests && pendingQueries == other.pendingQueries && viewOnly == other.viewOnly && granted == other.granted && supported == other.supported && fullHistorySince == other.fullHistorySince && walletConfirmed == other.walletConfirmed;
 
   @override
-  int get hashCode => Object.hash(role, epoch, revoked, wallet, app, pendingRequests, pendingQueries, viewOnly, granted, supported, fullHistorySince);
+  int get hashCode => Object.hash(role, epoch, revoked, wallet, app, pendingRequests, pendingQueries, viewOnly, granted, supported, fullHistorySince, walletConfirmed);
 }
 
 /// Wallet: the person's decision on a sign-in. With `approved`, signs with
@@ -1916,10 +1990,82 @@ class SignInRequest {
   int get hashCode => Object.hash(queryId, origin, nonce, issuedAt, expires, algs);
 }
 
+/// The swap that carries a payment, as its SwapPaymentResult has it (SWAP
+/// §2). `provider` and `deposit_address` are not empty. `quoted` is the
+/// amount of the asset the quote delivers, a decimal in whole units, or
+/// empty when unknown.
+class SwapDetails {
+  const SwapDetails({
+    required this.provider,
+    required this.depositAddress,
+    required this.depositMemo,
+    required this.reference,
+    required this.quoted,
+  });
+
+  final String provider;
+  final String depositAddress;
+  final String depositMemo;
+  final String reference;
+  final String quoted;
+
+  Map<String, dynamic> toJson() {
+    return {
+      'provider': this.provider,
+      'depositAddress': this.depositAddress,
+      'depositMemo': this.depositMemo,
+      'reference': this.reference,
+      'quoted': this.quoted,
+    };
+  }
+
+  factory SwapDetails.fromJson(Map<String, dynamic> json) {
+    return SwapDetails(
+      provider: json['provider'] as String,
+      depositAddress: json['depositAddress'] as String,
+      depositMemo: json['depositMemo'] as String,
+      reference: json['reference'] as String,
+      quoted: json['quoted'] as String,
+    );
+  }
+
+  SwapDetails copyWith({
+    String? provider,
+    String? depositAddress,
+    String? depositMemo,
+    String? reference,
+    String? quoted,
+  }) {
+    return SwapDetails(
+      provider: provider ?? this.provider,
+      depositAddress: depositAddress ?? this.depositAddress,
+      depositMemo: depositMemo ?? this.depositMemo,
+      reference: reference ?? this.reference,
+      quoted: quoted ?? this.quoted,
+    );
+  }
+
+  @override
+  String toString() {
+    return 'SwapDetails(provider: $provider, depositAddress: $depositAddress, depositMemo: $depositMemo, reference: $reference, quoted: $quoted)';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SwapDetails && provider == other.provider && depositAddress == other.depositAddress && depositMemo == other.depositMemo && reference == other.reference && quoted == other.quoted;
+
+  @override
+  int get hashCode => Object.hash(provider, depositAddress, depositMemo, reference, quoted);
+}
+
 /// A wallet's answer to one swap payment request (SWAP §2). `status` and
 /// `txid` (the deposit's) as in [`PaymentResult`]. For `Broadcast` and
 /// `BuiltUnsent`, `provider` and `deposit_address` are not empty; for
-/// `Declined` and `NotBuilt`, every swap field is empty.
+/// `Declined` and `NotBuilt`, every swap field is empty. `quoted` is the
+/// amount of the asset the quote delivers to the recipient, a decimal in
+/// whole units; empty when unknown, and always from a wallet that did not
+/// declare `lifecycle`.
 class SwapPaymentResult {
   const SwapPaymentResult({
     required this.requestId,
@@ -1930,6 +2076,7 @@ class SwapPaymentResult {
     required this.depositMemo,
     required this.reference,
     required this.reason,
+    this.quoted = '',
   });
 
   final Uint8List requestId;
@@ -1940,6 +2087,7 @@ class SwapPaymentResult {
   final String depositMemo;
   final String reference;
   final String reason;
+  final String quoted;
 
   Map<String, dynamic> toJson() {
     return {
@@ -1951,6 +2099,7 @@ class SwapPaymentResult {
       'depositMemo': this.depositMemo,
       'reference': this.reference,
       'reason': this.reason,
+      'quoted': this.quoted,
     };
   }
 
@@ -1964,6 +2113,7 @@ class SwapPaymentResult {
       depositMemo: json['depositMemo'] as String,
       reference: json['reference'] as String,
       reason: json['reason'] as String,
+      quoted: json.containsKey('quoted') ? json['quoted'] as String : '',
     );
   }
 
@@ -1976,6 +2126,7 @@ class SwapPaymentResult {
     String? depositMemo,
     String? reference,
     String? reason,
+    String? quoted,
   }) {
     return SwapPaymentResult(
       requestId: requestId ?? this.requestId,
@@ -1986,21 +2137,22 @@ class SwapPaymentResult {
       depositMemo: depositMemo ?? this.depositMemo,
       reference: reference ?? this.reference,
       reason: reason ?? this.reason,
+      quoted: quoted ?? this.quoted,
     );
   }
 
   @override
   String toString() {
-    return 'SwapPaymentResult(requestId: $requestId, status: $status, txid: $txid, provider: $provider, depositAddress: $depositAddress, depositMemo: $depositMemo, reference: $reference, reason: $reason)';
+    return 'SwapPaymentResult(requestId: $requestId, status: $status, txid: $txid, provider: $provider, depositAddress: $depositAddress, depositMemo: $depositMemo, reference: $reference, reason: $reason, quoted: $quoted)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is SwapPaymentResult && requestId == other.requestId && status == other.status && txid == other.txid && provider == other.provider && depositAddress == other.depositAddress && depositMemo == other.depositMemo && reference == other.reference && reason == other.reason;
+      other is SwapPaymentResult && requestId == other.requestId && status == other.status && txid == other.txid && provider == other.provider && depositAddress == other.depositAddress && depositMemo == other.depositMemo && reference == other.reference && reason == other.reason && quoted == other.quoted;
 
   @override
-  int get hashCode => Object.hash(requestId, status, txid, provider, depositAddress, depositMemo, reference, reason);
+  int get hashCode => Object.hash(requestId, status, txid, provider, depositAddress, depositMemo, reference, reason, quoted);
 }
 
 /// A payment made by a swap (SWAP §2): exactly `zat` sent to the provider's
@@ -2010,18 +2162,26 @@ class SwapPaymentResult {
 /// `recipient` is a CAIP-10 account_address on that chain. In both, a byte
 /// outside `[-.a-zA-Z0-9]` is written `%` and two upper-case hex digits
 /// (`_` as `%5F`), and no other byte is. `label` is who is paid, or empty.
+/// `expires` is as [`Session::request_payment`]'s. `owed` is the amount of
+/// `asset` the debt comes to, the app's figure: a decimal in whole units, at
+/// most 40 bytes, not zero, or empty for none; always empty to a wallet that
+/// did not declare `lifecycle`.
 class SwapPaymentSpec {
   const SwapPaymentSpec({
     required this.zat,
     required this.asset,
     required this.recipient,
     required this.label,
+    required this.expires,
+    this.owed = '',
   });
 
   final int zat;
   final String asset;
   final String recipient;
   final String label;
+  final int expires;
+  final String owed;
 
   Map<String, dynamic> toJson() {
     return {
@@ -2029,6 +2189,8 @@ class SwapPaymentSpec {
       'asset': this.asset,
       'recipient': this.recipient,
       'label': this.label,
+      'expires': this.expires,
+      'owed': this.owed,
     };
   }
 
@@ -2038,6 +2200,8 @@ class SwapPaymentSpec {
       asset: json['asset'] as String,
       recipient: json['recipient'] as String,
       label: json['label'] as String,
+      expires: (json['expires'] as num).toInt(),
+      owed: json.containsKey('owed') ? json['owed'] as String : '',
     );
   }
 
@@ -2046,27 +2210,31 @@ class SwapPaymentSpec {
     String? asset,
     String? recipient,
     String? label,
+    int? expires,
+    String? owed,
   }) {
     return SwapPaymentSpec(
       zat: zat ?? this.zat,
       asset: asset ?? this.asset,
       recipient: recipient ?? this.recipient,
       label: label ?? this.label,
+      expires: expires ?? this.expires,
+      owed: owed ?? this.owed,
     );
   }
 
   @override
   String toString() {
-    return 'SwapPaymentSpec(zat: $zat, asset: $asset, recipient: $recipient, label: $label)';
+    return 'SwapPaymentSpec(zat: $zat, asset: $asset, recipient: $recipient, label: $label, expires: $expires, owed: $owed)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is SwapPaymentSpec && zat == other.zat && asset == other.asset && recipient == other.recipient && label == other.label;
+      other is SwapPaymentSpec && zat == other.zat && asset == other.asset && recipient == other.recipient && label == other.label && expires == other.expires && owed == other.owed;
 
   @override
-  int get hashCode => Object.hash(zat, asset, recipient, label);
+  int get hashCode => Object.hash(zat, asset, recipient, label, expires, owed);
 }
 
 /// Transaction ids for `query_tx_status`, 32 bytes each, explorer byte order.
@@ -2291,6 +2459,10 @@ class WalletHello {
     /// Pairs an app that asks for no payments, `max_zat` 0 (`viewOnly`,
     /// ACCESS §3).
     this.viewOnly = false,
+    /// Confirms the pairing with `Session.confirm_pairing`, takes an end time
+    /// with each request and its withdrawal, and answers a status query about
+    /// one still waiting (`lifecycle`, §6.7). Needs `queries`.
+    this.lifecycle = false,
   });
 
   final String walletName;
@@ -2317,6 +2489,10 @@ class WalletHello {
   /// Pairs an app that asks for no payments, `max_zat` 0 (`viewOnly`,
   /// ACCESS §3).
   final bool viewOnly;
+  /// Confirms the pairing with `Session.confirm_pairing`, takes an end time
+  /// with each request and its withdrawal, and answers a status query about
+  /// one still waiting (`lifecycle`, §6.7). Needs `queries`.
+  final bool lifecycle;
 
   Map<String, dynamic> toJson() {
     return {
@@ -2330,6 +2506,7 @@ class WalletHello {
       'handoffReturn': this.handoffReturn,
       'access': this.access,
       'viewOnly': this.viewOnly,
+      'lifecycle': this.lifecycle,
     };
   }
 
@@ -2345,6 +2522,7 @@ class WalletHello {
       handoffReturn: json['handoffReturn'] as bool,
       access: json.containsKey('access') ? json['access'] as bool : false,
       viewOnly: json.containsKey('viewOnly') ? json['viewOnly'] as bool : false,
+      lifecycle: json.containsKey('lifecycle') ? json['lifecycle'] as bool : false,
     );
   }
 
@@ -2359,6 +2537,7 @@ class WalletHello {
     bool? handoffReturn,
     bool? access,
     bool? viewOnly,
+    bool? lifecycle,
   }) {
     return WalletHello(
       walletName: walletName ?? this.walletName,
@@ -2371,21 +2550,22 @@ class WalletHello {
       handoffReturn: handoffReturn ?? this.handoffReturn,
       access: access ?? this.access,
       viewOnly: viewOnly ?? this.viewOnly,
+      lifecycle: lifecycle ?? this.lifecycle,
     );
   }
 
   @override
   String toString() {
-    return 'WalletHello(walletName: $walletName, network: $network, multiRecipient: $multiRecipient, nu63: $nu63, queries: $queries, maxPayments: $maxPayments, swaps: $swaps, handoffReturn: $handoffReturn, access: $access, viewOnly: $viewOnly)';
+    return 'WalletHello(walletName: $walletName, network: $network, multiRecipient: $multiRecipient, nu63: $nu63, queries: $queries, maxPayments: $maxPayments, swaps: $swaps, handoffReturn: $handoffReturn, access: $access, viewOnly: $viewOnly, lifecycle: $lifecycle)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is WalletHello && walletName == other.walletName && network == other.network && multiRecipient == other.multiRecipient && nu63 == other.nu63 && queries == other.queries && maxPayments == other.maxPayments && swaps == other.swaps && handoffReturn == other.handoffReturn && access == other.access && viewOnly == other.viewOnly;
+      other is WalletHello && walletName == other.walletName && network == other.network && multiRecipient == other.multiRecipient && nu63 == other.nu63 && queries == other.queries && maxPayments == other.maxPayments && swaps == other.swaps && handoffReturn == other.handoffReturn && access == other.access && viewOnly == other.viewOnly && lifecycle == other.lifecycle;
 
   @override
-  int get hashCode => Object.hash(walletName, network, multiRecipient, nu63, queries, maxPayments, swaps, handoffReturn, access, viewOnly);
+  int get hashCode => Object.hash(walletName, network, multiRecipient, nu63, queries, maxPayments, swaps, handoffReturn, access, viewOnly, lifecycle);
 }
 
 /// Wallet side: a pairing that completed on message 2. The session is
@@ -2873,34 +3053,80 @@ final class ConnectErrorAccessUnsupported extends ConnectError {
   int get hashCode => runtimeType.hashCode;
 }
 
-/// What a received frame meant.
-sealed class Event {
-  const Event();
-}
-
-/// Wallet side: a request that passed every §6.2 rule.
-final class EventPaymentRequest extends Event {
-  const EventPaymentRequest({
-    required this.requestId,
-    required this.uri,
-    required this.payments,
+/// A payment's memo is not text the wallet can show (§6.2 rule 6).
+final class ConnectErrorMemo extends ConnectError {
+  const ConnectErrorMemo({
+    required this.detail,
   });
-  final Uint8List requestId;
-  final String uri;
-  final List<CheckedPayment> payments;
+  final String detail;
 
   @override
   String toString() {
-    return 'EventPaymentRequest(requestId: $requestId, uri: $uri, payments: $payments)';
+    return 'ConnectErrorMemo(detail: $detail)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is EventPaymentRequest && requestId == other.requestId && uri == other.uri && payments == other.payments;
+      other is ConnectErrorMemo && detail == other.detail;
 
   @override
-  int get hashCode => Object.hash(requestId, uri, payments);
+  int get hashCode => detail.hashCode;
+}
+
+/// A field or message of §6.7 to or from a wallet that did not declare
+/// `lifecycle`.
+final class ConnectErrorLifecycleUnsupported extends ConnectError {
+  const ConnectErrorLifecycleUnsupported();
+
+  @override
+  String toString() {
+    return 'ConnectErrorLifecycleUnsupported()';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConnectErrorLifecycleUnsupported;
+
+  @override
+  int get hashCode => runtimeType.hashCode;
+}
+
+/// What a received frame meant.
+sealed class Event {
+  const Event();
+}
+
+/// Wallet side: a request that passed every §6.2 rule. `expires` is unix
+/// seconds, 0 exactly when this wallet did not declare `lifecycle`. A
+/// request already past it is reported too: once the wallet's clock is
+/// past `expires` it neither offers the request nor begins to sign it,
+/// and answers `NotBuilt` (§6.7).
+final class EventPaymentRequest extends Event {
+  const EventPaymentRequest({
+    required this.requestId,
+    required this.uri,
+    required this.payments,
+    required this.expires,
+  });
+  final Uint8List requestId;
+  final String uri;
+  final List<CheckedPayment> payments;
+  final int expires;
+
+  @override
+  String toString() {
+    return 'EventPaymentRequest(requestId: $requestId, uri: $uri, payments: $payments, expires: $expires)';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EventPaymentRequest && requestId == other.requestId && uri == other.uri && payments == other.payments && expires == other.expires;
+
+  @override
+  int get hashCode => Object.hash(requestId, uri, payments, expires);
 }
 
 /// App side: the outcome of a request this session sent.
@@ -2925,7 +3151,8 @@ final class EventPaymentResult extends Event {
 }
 
 /// Wallet side: a swap payment request that passed every SWAP §2 rule.
-/// Answer with `send_swap_result`.
+/// Answer with `send_swap_result`. `payment.expires` is held to as a
+/// PaymentRequest's.
 final class EventSwapPaymentRequest extends Event {
   const EventSwapPaymentRequest({
     required this.requestId,
@@ -2967,6 +3194,54 @@ final class EventSwapPaymentResult extends Event {
 
   @override
   int get hashCode => result.hashCode;
+}
+
+/// Wallet side: the app takes back a request received without a result,
+/// a swap payment request when `swap` (§6.7). It stays pending: take it
+/// off the approval screen, sign nothing for it and answer `NotBuilt`
+/// with `send_result` or `send_swap_result`. When signing had begun, the
+/// withdrawal changes nothing. May arrive more than once.
+final class EventRequestWithdrawn extends Event {
+  const EventRequestWithdrawn({
+    required this.requestId,
+    required this.swap,
+  });
+  final Uint8List requestId;
+  final bool swap;
+
+  @override
+  String toString() {
+    return 'EventRequestWithdrawn(requestId: $requestId, swap: $swap)';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EventRequestWithdrawn && requestId == other.requestId && swap == other.swap;
+
+  @override
+  int get hashCode => Object.hash(requestId, swap);
+}
+
+/// App side: the person confirmed the pairing on the wallet (§6.7).
+/// Reported for the wallet's first frame; any frame shows as much, so
+/// `SessionInfo.wallet_confirmed` decides whether a payment request may
+/// be sent.
+final class EventPairingConfirmed extends Event {
+  const EventPairingConfirmed();
+
+  @override
+  String toString() {
+    return 'EventPairingConfirmed()';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EventPairingConfirmed;
+
+  @override
+  int get hashCode => runtimeType.hashCode;
 }
 
 /// Wallet side: the app asks what became of `request_id` (§6.4).
@@ -3276,6 +3551,31 @@ final class EventRevoked extends Event {
   int get hashCode => runtimeType.hashCode;
 }
 
+/// The peer revoked in the previous epoch, and frames it sent before may
+/// wait in the current one, a payment's result among them (§5.4). The
+/// session is unchanged and the Revoke unread. Fetch every id in
+/// `current` and `stored` of `poll_ids(65)`, `receive` each frame and act
+/// on the results and answers, and fetch again after a round in which a
+/// frame other than the Revoke opened; then call `accept_revoke`. Every
+/// send is refused from here on, answers to queries included; drop a
+/// request found there unshown. Returned again if the Revoke is read again.
+final class EventRevokeBehind extends Event {
+  const EventRevokeBehind();
+
+  @override
+  String toString() {
+    return 'EventRevokeBehind()';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EventRevokeBehind;
+
+  @override
+  int get hashCode => runtimeType.hashCode;
+}
+
 /// At `epoch` after a rekey; `reply`, when present, must be sent. A
 /// reply with the epoch unchanged is a copy of an accept already sent,
 /// for an offer the peer sent again (§5.3).
@@ -3301,7 +3601,10 @@ final class EventRekeyed extends Event {
   int get hashCode => Object.hash(epoch, reply);
 }
 
-/// A rekey offer dropped by the tie rule.
+/// A rekey offer dropped by the tie rule or after `RevokeBehind`, a
+/// withdrawal of a request that is answered or was never received, a
+/// repeated PairingConfirmed, or a `Waiting` for a request that has a
+/// result (§6.7).
 final class EventIgnored extends Event {
   const EventIgnored();
 
@@ -3355,6 +3658,9 @@ enum RequestState {
   expired,
   /// No record: never received or forgotten. The wallet will never act on it.
   unknown,
+  /// Received and not decided, nothing signed. Only from a wallet that
+  /// declared `lifecycle`, for a request still pending (§6.7).
+  waiting,
 }
 
 /// What became of a request (§6.3). Only `Broadcast` is a payment; only
@@ -3692,6 +3998,30 @@ final class ConnectErrorExceptionAccessUnsupported extends ConnectErrorException
   }
 }
 
+/// A payment's memo is not text the wallet can show (§6.2 rule 6).
+final class ConnectErrorExceptionMemo extends ConnectErrorException {
+  const ConnectErrorExceptionMemo({
+    required this.detail,
+  });
+  final String detail;
+
+  @override
+  String toString() {
+    return 'ConnectErrorExceptionMemo(detail: $detail)';
+  }
+}
+
+/// A field or message of §6.7 to or from a wallet that did not declare
+/// `lifecycle`.
+final class ConnectErrorExceptionLifecycleUnsupported extends ConnectErrorException {
+  const ConnectErrorExceptionLifecycleUnsupported();
+
+  @override
+  String toString() {
+    return 'ConnectErrorExceptionLifecycleUnsupported()';
+  }
+}
+
 ConnectErrorException _uniffiLiftConnectErrorException(Uint8List bytes) {
   final ConnectError value = _uniffiDecodeConnectError(bytes);
   if (value is ConnectErrorMalformed) {
@@ -3745,6 +4075,12 @@ ConnectErrorException _uniffiLiftConnectErrorException(Uint8List bytes) {
     );
   }
   if (value is ConnectErrorAccessUnsupported) return const ConnectErrorExceptionAccessUnsupported();
+  if (value is ConnectErrorMemo) {
+    return ConnectErrorExceptionMemo(
+      detail: value.detail,
+    );
+  }
+  if (value is ConnectErrorLifecycleUnsupported) return const ConnectErrorExceptionLifecycleUnsupported();
   throw StateError('Unknown ConnectError error variant while lifting exception: $value');
 }
 
@@ -3871,6 +4207,17 @@ String _encodeConnectError(ConnectError value) {
       'tag': 'accessUnsupported',
     });
   }
+  if (value is ConnectErrorMemo) {
+    return jsonEncode({
+      'tag': 'memo',
+      'detail': value.detail,
+    });
+  }
+  if (value is ConnectErrorLifecycleUnsupported) {
+    return jsonEncode({
+      'tag': 'lifecycleUnsupported',
+    });
+  }
   throw StateError('Unknown ConnectError variant instance: $value');
 }
 
@@ -3954,6 +4301,13 @@ ConnectError _decodeConnectError(String raw) {
     case 'accessUnsupported':
       return ConnectErrorAccessUnsupported(
       );
+    case 'memo':
+      return ConnectErrorMemo(
+        detail: map['detail'] as String,
+      );
+    case 'lifecycleUnsupported':
+      return ConnectErrorLifecycleUnsupported(
+      );
     default:
       throw StateError('Unknown ConnectError variant tag: $tag');
   }
@@ -3966,6 +4320,7 @@ String _encodeEvent(Event value) {
       'requestId': base64Encode(value.requestId),
       'uri': value.uri,
       'payments': value.payments.map((item) => item.toJson()).toList(),
+      'expires': value.expires,
     });
   }
   if (value is EventPaymentResult) {
@@ -3985,6 +4340,18 @@ String _encodeEvent(Event value) {
     return jsonEncode({
       'tag': 'swapPaymentResult',
       'result': value.result.toJson(),
+    });
+  }
+  if (value is EventRequestWithdrawn) {
+    return jsonEncode({
+      'tag': 'requestWithdrawn',
+      'requestId': base64Encode(value.requestId),
+      'swap': value.swap,
+    });
+  }
+  if (value is EventPairingConfirmed) {
+    return jsonEncode({
+      'tag': 'pairingConfirmed',
     });
   }
   if (value is EventRequestStatusQuery) {
@@ -4076,6 +4443,11 @@ String _encodeEvent(Event value) {
       'tag': 'revoked',
     });
   }
+  if (value is EventRevokeBehind) {
+    return jsonEncode({
+      'tag': 'revokeBehind',
+    });
+  }
   if (value is EventRekeyed) {
     return jsonEncode({
       'tag': 'rekeyed',
@@ -4100,6 +4472,7 @@ Event _decodeEvent(String raw) {
         requestId: base64Decode(map['requestId'] as String),
         uri: map['uri'] as String,
         payments: (map['payments'] as List).map((item) => CheckedPayment.fromJson(item as Map<String, dynamic>)).toList(),
+        expires: (map['expires'] as num).toInt(),
       );
     case 'paymentResult':
       return EventPaymentResult(
@@ -4113,6 +4486,14 @@ Event _decodeEvent(String raw) {
     case 'swapPaymentResult':
       return EventSwapPaymentResult(
         result: SwapPaymentResult.fromJson(map['result'] as Map<String, dynamic>),
+      );
+    case 'requestWithdrawn':
+      return EventRequestWithdrawn(
+        requestId: base64Decode(map['requestId'] as String),
+        swap: map['swap'] as bool,
+      );
+    case 'pairingConfirmed':
+      return EventPairingConfirmed(
       );
     case 'requestStatusQuery':
       return EventRequestStatusQuery(
@@ -4174,6 +4555,9 @@ Event _decodeEvent(String raw) {
       );
     case 'revoked':
       return EventRevoked(
+      );
+    case 'revokeBehind':
+      return EventRevokeBehind(
       );
     case 'rekeyed':
       return EventRekeyed(
@@ -4248,6 +4632,7 @@ String _encodeRequestState(RequestState value) {
     RequestState.mined => 'mined',
     RequestState.expired => 'expired',
     RequestState.unknown => 'unknown',
+    RequestState.waiting => 'waiting',
   };
 }
 
@@ -4260,6 +4645,7 @@ RequestState _decodeRequestState(String raw) {
     'mined' => RequestState.mined,
     'expired' => RequestState.expired,
     'unknown' => RequestState.unknown,
+    'waiting' => RequestState.waiting,
     _ => throw StateError('Unknown RequestState variant: $raw'),
   };
 }
@@ -4485,6 +4871,17 @@ String _encodeConnectErrorException(ConnectErrorException value) {
       'tag': 'accessUnsupported',
     });
   }
+  if (value is ConnectErrorExceptionMemo) {
+    return jsonEncode({
+      'tag': 'memo',
+      'detail': value.detail,
+    });
+  }
+  if (value is ConnectErrorExceptionLifecycleUnsupported) {
+    return jsonEncode({
+      'tag': 'lifecycleUnsupported',
+    });
+  }
   throw StateError('Unknown ConnectErrorException exception instance: $value');
 }
 
@@ -4552,6 +4949,12 @@ ConnectErrorException _decodeConnectErrorException(Object? raw) {
       );
     case 'accessUnsupported':
       return const ConnectErrorExceptionAccessUnsupported();
+    case 'memo':
+      return ConnectErrorExceptionMemo(
+        detail: map['detail'] as String,
+      );
+    case 'lifecycleUnsupported':
+      return const ConnectErrorExceptionLifecycleUnsupported();
     default:
       throw StateError('Unknown ConnectErrorException exception tag: $tag');
   }
@@ -4967,6 +5370,18 @@ void _uniffiWriteCheckedPayment(CheckedPayment value, _UniFfiBinaryWriter writer
     writer.writeI8(1);
     writer.writeString(value.label!);
   }
+  if (value.memo == null) {
+    writer.writeI8(0);
+  } else {
+    writer.writeI8(1);
+    writer.writeString(value.memo!);
+  }
+  if (value.message == null) {
+    writer.writeI8(0);
+  } else {
+    writer.writeI8(1);
+    writer.writeString(value.message!);
+  }
 }
 
 Uint8List _uniffiEncodeCheckedPayment(CheckedPayment value) {
@@ -4980,6 +5395,8 @@ CheckedPayment _uniffiReadCheckedPayment(_UniFfiBinaryReader reader) {
     address: reader.readString(),
     amountZat: reader.readU64(),
     label: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return reader.readString(); })(),
+    memo: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return reader.readString(); })(),
+    message: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return reader.readString(); })(),
   );
 }
 
@@ -5402,6 +5819,21 @@ void _uniffiWritePollIds(PollIds value, _UniFfiBinaryWriter writer) {
     writer.writeI32(item.length);
     writer.writeBytes(item);
   }
+  writer.writeI32(value.current.length);
+  for (final item in value.current) {
+    writer.writeI32(item.length);
+    writer.writeBytes(item);
+  }
+  writer.writeI32(value.previous.length);
+  for (final item in value.previous) {
+    writer.writeI32(item.length);
+    writer.writeBytes(item);
+  }
+  writer.writeI32(value.stored.length);
+  for (final item in value.stored) {
+    writer.writeI32(item.length);
+    writer.writeBytes(item);
+  }
 }
 
 Uint8List _uniffiEncodePollIds(PollIds value) {
@@ -5413,6 +5845,9 @@ Uint8List _uniffiEncodePollIds(PollIds value) {
 PollIds _uniffiReadPollIds(_UniFfiBinaryReader reader) {
   return PollIds(
     ids: (() { final int __len = reader.readI32(); final out = <Uint8List>[]; for (var i = 0; i < __len; i++) { out.add((() { final int __len = reader.readI32(); return reader.readBytes(__len); })()); } return out; })(),
+    current: (() { final int __len = reader.readI32(); final out = <Uint8List>[]; for (var i = 0; i < __len; i++) { out.add((() { final int __len = reader.readI32(); return reader.readBytes(__len); })()); } return out; })(),
+    previous: (() { final int __len = reader.readI32(); final out = <Uint8List>[]; for (var i = 0; i < __len; i++) { out.add((() { final int __len = reader.readI32(); return reader.readBytes(__len); })()); } return out; })(),
+    stored: (() { final int __len = reader.readI32(); final out = <Uint8List>[]; for (var i = 0; i < __len; i++) { out.add((() { final int __len = reader.readI32(); return reader.readBytes(__len); })()); } return out; })(),
   );
 }
 
@@ -5541,6 +5976,12 @@ void _uniffiWriteRequestStatusAnswer(RequestStatusAnswer value, _UniFfiBinaryWri
   writer.writeI32(value.txid.length);
   writer.writeBytes(value.txid);
   writer.writeU32(value.height);
+  if (value.swap == null) {
+    writer.writeI8(0);
+  } else {
+    writer.writeI8(1);
+    _uniffiWriteSwapDetails(value.swap!, writer);
+  }
 }
 
 Uint8List _uniffiEncodeRequestStatusAnswer(RequestStatusAnswer value) {
@@ -5556,6 +5997,7 @@ RequestStatusAnswer _uniffiReadRequestStatusAnswer(_UniFfiBinaryReader reader) {
     state: _uniffiReadRequestState(reader),
     txid: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
     height: reader.readU32(),
+    swap: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return _uniffiReadSwapDetails(reader); })(),
   );
 }
 
@@ -5649,6 +6091,7 @@ void _uniffiWriteSessionInfo(SessionInfo value, _UniFfiBinaryWriter writer) {
   writer.writeU32(value.granted);
   writer.writeU32(value.supported);
   writer.writeU64(value.fullHistorySince);
+  writer.writeBool(value.walletConfirmed);
 }
 
 Uint8List _uniffiEncodeSessionInfo(SessionInfo value) {
@@ -5670,6 +6113,7 @@ SessionInfo _uniffiReadSessionInfo(_UniFfiBinaryReader reader) {
     granted: reader.readU32(),
     supported: reader.readU32(),
     fullHistorySince: reader.readU64(),
+    walletConfirmed: reader.readBool(),
   );
 }
 
@@ -5757,6 +6201,39 @@ SignInRequest _uniffiDecodeSignInRequest(Uint8List bytes) {
   return value;
 }
 
+void _uniffiWriteSwapDetails(SwapDetails value, _UniFfiBinaryWriter writer) {
+  writer.writeString(value.provider);
+  writer.writeString(value.depositAddress);
+  writer.writeString(value.depositMemo);
+  writer.writeString(value.reference);
+  writer.writeString(value.quoted);
+}
+
+Uint8List _uniffiEncodeSwapDetails(SwapDetails value) {
+  final writer = _UniFfiBinaryWriter();
+  _uniffiWriteSwapDetails(value, writer);
+  return writer.toBytes();
+}
+
+SwapDetails _uniffiReadSwapDetails(_UniFfiBinaryReader reader) {
+  return SwapDetails(
+    provider: reader.readString(),
+    depositAddress: reader.readString(),
+    depositMemo: reader.readString(),
+    reference: reader.readString(),
+    quoted: reader.readString(),
+  );
+}
+
+SwapDetails _uniffiDecodeSwapDetails(Uint8List bytes) {
+  final reader = _UniFfiBinaryReader(bytes);
+  final value = _uniffiReadSwapDetails(reader);
+  if (!reader.isDone) {
+    throw StateError('extra bytes remaining while decoding SwapDetails');
+  }
+  return value;
+}
+
 void _uniffiWriteSwapPaymentResult(SwapPaymentResult value, _UniFfiBinaryWriter writer) {
   writer.writeI32(value.requestId.length);
   writer.writeBytes(value.requestId);
@@ -5768,6 +6245,7 @@ void _uniffiWriteSwapPaymentResult(SwapPaymentResult value, _UniFfiBinaryWriter 
   writer.writeString(value.depositMemo);
   writer.writeString(value.reference);
   writer.writeString(value.reason);
+  writer.writeString(value.quoted);
 }
 
 Uint8List _uniffiEncodeSwapPaymentResult(SwapPaymentResult value) {
@@ -5786,6 +6264,7 @@ SwapPaymentResult _uniffiReadSwapPaymentResult(_UniFfiBinaryReader reader) {
     depositMemo: reader.readString(),
     reference: reader.readString(),
     reason: reader.readString(),
+    quoted: reader.readString(),
   );
 }
 
@@ -5803,6 +6282,8 @@ void _uniffiWriteSwapPaymentSpec(SwapPaymentSpec value, _UniFfiBinaryWriter writ
   writer.writeString(value.asset);
   writer.writeString(value.recipient);
   writer.writeString(value.label);
+  writer.writeU64(value.expires);
+  writer.writeString(value.owed);
 }
 
 Uint8List _uniffiEncodeSwapPaymentSpec(SwapPaymentSpec value) {
@@ -5817,6 +6298,8 @@ SwapPaymentSpec _uniffiReadSwapPaymentSpec(_UniFfiBinaryReader reader) {
     asset: reader.readString(),
     recipient: reader.readString(),
     label: reader.readString(),
+    expires: reader.readU64(),
+    owed: reader.readString(),
   );
 }
 
@@ -5962,6 +6445,7 @@ void _uniffiWriteWalletHello(WalletHello value, _UniFfiBinaryWriter writer) {
   writer.writeBool(value.handoffReturn);
   writer.writeBool(value.access);
   writer.writeBool(value.viewOnly);
+  writer.writeBool(value.lifecycle);
 }
 
 Uint8List _uniffiEncodeWalletHello(WalletHello value) {
@@ -5982,6 +6466,7 @@ WalletHello _uniffiReadWalletHello(_UniFfiBinaryReader reader) {
     handoffReturn: reader.readBool(),
     access: reader.readBool(),
     viewOnly: reader.readBool(),
+    lifecycle: reader.readBool(),
   );
 }
 
@@ -6100,6 +6585,13 @@ void _uniffiWriteConnectError(ConnectError value, _UniFfiBinaryWriter writer) {
   else if (value is ConnectErrorAccessUnsupported) {
     writer.writeI32(23);
   }
+  else if (value is ConnectErrorMemo) {
+    writer.writeI32(24);
+    writer.writeString(value.detail);
+  }
+  else if (value is ConnectErrorLifecycleUnsupported) {
+    writer.writeI32(25);
+  }
   else {
     throw StateError('Unknown ConnectError variant instance: $value');
   }
@@ -6174,6 +6666,12 @@ ConnectError _uniffiReadConnectError(_UniFfiBinaryReader reader) {
       );
     case 23:
       return const ConnectErrorAccessUnsupported();
+    case 24:
+      return ConnectErrorMemo(
+        detail: reader.readString(),
+      );
+    case 25:
+      return const ConnectErrorLifecycleUnsupported();
     default:
       throw StateError('Unknown ConnectError variant tag: $tag');
   }
@@ -6198,6 +6696,7 @@ void _uniffiWriteEvent(Event value, _UniFfiBinaryWriter writer) {
     for (final item in value.payments) {
       _uniffiWriteCheckedPayment(item, writer);
     }
+    writer.writeU64(value.expires);
   }
   else if (value is EventPaymentResult) {
     writer.writeI32(2);
@@ -6213,15 +6712,24 @@ void _uniffiWriteEvent(Event value, _UniFfiBinaryWriter writer) {
     writer.writeI32(4);
     _uniffiWriteSwapPaymentResult(value.result, writer);
   }
-  else if (value is EventRequestStatusQuery) {
+  else if (value is EventRequestWithdrawn) {
     writer.writeI32(5);
+    writer.writeI32(value.requestId.length);
+    writer.writeBytes(value.requestId);
+    writer.writeBool(value.swap);
+  }
+  else if (value is EventPairingConfirmed) {
+    writer.writeI32(6);
+  }
+  else if (value is EventRequestStatusQuery) {
+    writer.writeI32(7);
     writer.writeI32(value.queryId.length);
     writer.writeBytes(value.queryId);
     writer.writeI32(value.requestId.length);
     writer.writeBytes(value.requestId);
   }
   else if (value is EventTxStatusQuery) {
-    writer.writeI32(6);
+    writer.writeI32(8);
     writer.writeI32(value.queryId.length);
     writer.writeBytes(value.queryId);
     writer.writeI32(value.txids.length);
@@ -6231,63 +6739,66 @@ void _uniffiWriteEvent(Event value, _UniFfiBinaryWriter writer) {
     }
   }
   else if (value is EventRequestStatus) {
-    writer.writeI32(7);
+    writer.writeI32(9);
     _uniffiWriteRequestStatusAnswer(value.answer, writer);
   }
   else if (value is EventTxStatus) {
-    writer.writeI32(8);
+    writer.writeI32(10);
     _uniffiWriteTxStatusAnswer(value.answer, writer);
   }
   else if (value is EventAccessRequest) {
-    writer.writeI32(9);
+    writer.writeI32(11);
     writer.writeI32(value.requestId.length);
     writer.writeBytes(value.requestId);
     writer.writeU32(value.modules);
   }
   else if (value is EventAccessGrant) {
-    writer.writeI32(10);
+    writer.writeI32(12);
     _uniffiWriteAccessGrant(value.grant, writer);
   }
   else if (value is EventAddressQuery) {
-    writer.writeI32(11);
+    writer.writeI32(13);
     writer.writeI32(value.queryId.length);
     writer.writeBytes(value.queryId);
   }
   else if (value is EventAddress) {
-    writer.writeI32(12);
+    writer.writeI32(14);
     _uniffiWriteAddressAnswer(value.answer, writer);
   }
   else if (value is EventSignInRequest) {
-    writer.writeI32(13);
+    writer.writeI32(15);
     _uniffiWriteSignInRequest(value.request, writer);
   }
   else if (value is EventSignInPending) {
-    writer.writeI32(14);
+    writer.writeI32(16);
     writer.writeI32(value.queryId.length);
     writer.writeBytes(value.queryId);
   }
   else if (value is EventSignIn) {
-    writer.writeI32(15);
+    writer.writeI32(17);
     writer.writeI32(value.queryId.length);
     writer.writeBytes(value.queryId);
     _uniffiWriteSignInOutcome(value.outcome, writer);
   }
   else if (value is EventHistoryQuery) {
-    writer.writeI32(16);
+    writer.writeI32(18);
     writer.writeI32(value.queryId.length);
     writer.writeBytes(value.queryId);
     writer.writeU64(value.cursor);
     writer.writeBool(value.full);
   }
   else if (value is EventHistory) {
-    writer.writeI32(17);
+    writer.writeI32(19);
     _uniffiWriteHistoryAnswer(value.answer, writer);
   }
   else if (value is EventRevoked) {
-    writer.writeI32(18);
+    writer.writeI32(20);
+  }
+  else if (value is EventRevokeBehind) {
+    writer.writeI32(21);
   }
   else if (value is EventRekeyed) {
-    writer.writeI32(19);
+    writer.writeI32(22);
     writer.writeU32(value.epoch);
     if (value.reply == null) {
       writer.writeI8(0);
@@ -6297,7 +6808,7 @@ void _uniffiWriteEvent(Event value, _UniFfiBinaryWriter writer) {
     }
   }
   else if (value is EventIgnored) {
-    writer.writeI32(20);
+    writer.writeI32(23);
   }
   else {
     throw StateError('Unknown Event variant instance: $value');
@@ -6318,6 +6829,7 @@ Event _uniffiReadEvent(_UniFfiBinaryReader reader) {
         requestId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
         uri: reader.readString(),
         payments: (() { final int __len = reader.readI32(); final out = <CheckedPayment>[]; for (var i = 0; i < __len; i++) { out.add(_uniffiReadCheckedPayment(reader)); } return out; })(),
+        expires: reader.readU64(),
       );
     case 2:
       return EventPaymentResult(
@@ -6333,71 +6845,80 @@ Event _uniffiReadEvent(_UniFfiBinaryReader reader) {
         result: _uniffiReadSwapPaymentResult(reader),
       );
     case 5:
+      return EventRequestWithdrawn(
+        requestId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
+        swap: reader.readBool(),
+      );
+    case 6:
+      return const EventPairingConfirmed();
+    case 7:
       return EventRequestStatusQuery(
         queryId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
         requestId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
       );
-    case 6:
+    case 8:
       return EventTxStatusQuery(
         queryId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
         txids: (() { final int __len = reader.readI32(); final out = <Uint8List>[]; for (var i = 0; i < __len; i++) { out.add((() { final int __len = reader.readI32(); return reader.readBytes(__len); })()); } return out; })(),
       );
-    case 7:
+    case 9:
       return EventRequestStatus(
         answer: _uniffiReadRequestStatusAnswer(reader),
       );
-    case 8:
+    case 10:
       return EventTxStatus(
         answer: _uniffiReadTxStatusAnswer(reader),
       );
-    case 9:
+    case 11:
       return EventAccessRequest(
         requestId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
         modules: reader.readU32(),
       );
-    case 10:
+    case 12:
       return EventAccessGrant(
         grant: _uniffiReadAccessGrant(reader),
       );
-    case 11:
+    case 13:
       return EventAddressQuery(
         queryId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
       );
-    case 12:
+    case 14:
       return EventAddress(
         answer: _uniffiReadAddressAnswer(reader),
       );
-    case 13:
+    case 15:
       return EventSignInRequest(
         request: _uniffiReadSignInRequest(reader),
       );
-    case 14:
+    case 16:
       return EventSignInPending(
         queryId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
       );
-    case 15:
+    case 17:
       return EventSignIn(
         queryId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
         outcome: _uniffiReadSignInOutcome(reader),
       );
-    case 16:
+    case 18:
       return EventHistoryQuery(
         queryId: (() { final int __len = reader.readI32(); return reader.readBytes(__len); })(),
         cursor: reader.readU64(),
         full: reader.readBool(),
       );
-    case 17:
+    case 19:
       return EventHistory(
         answer: _uniffiReadHistoryAnswer(reader),
       );
-    case 18:
+    case 20:
       return const EventRevoked();
-    case 19:
+    case 21:
+      return const EventRevokeBehind();
+    case 22:
       return EventRekeyed(
         epoch: reader.readU32(),
         reply: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return _uniffiReadOutgoing(reader); })(),
       );
-    case 20:
+    case 23:
       return const EventIgnored();
     default:
       throw StateError('Unknown Event variant tag: $tag');
@@ -6536,6 +7057,7 @@ void _uniffiWriteRequestState(RequestState value, _UniFfiBinaryWriter writer) {
     RequestState.mined => 5,
     RequestState.expired => 6,
     RequestState.unknown => 7,
+    RequestState.waiting => 8,
   };
   writer.writeI32(tag);
 }
@@ -6563,6 +7085,8 @@ RequestState _uniffiReadRequestState(_UniFfiBinaryReader reader) {
       return RequestState.expired;
     case 7:
       return RequestState.unknown;
+    case 8:
+      return RequestState.waiting;
     default:
       throw StateError('Unknown RequestState variant tag: $tag');
   }
@@ -6807,8 +7331,8 @@ class ZeconnectFfiFfi {
     } catch (err) {
       throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_func_check_swap_payment`: $err');
     }
-    if (_checksum_uniffi_zeconnect_ffi_checksum_func_check_swap_payment != 59351) {
-      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_check_swap_payment`: expected 59351, got $_checksum_uniffi_zeconnect_ffi_checksum_func_check_swap_payment');
+    if (_checksum_uniffi_zeconnect_ffi_checksum_func_check_swap_payment != 37024) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_check_swap_payment`: expected 37024, got $_checksum_uniffi_zeconnect_ffi_checksum_func_check_swap_payment');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_func_handoff_wake_link;
     try {
@@ -6930,6 +7454,16 @@ class ZeconnectFfiFfi {
     if (_checksum_uniffi_zeconnect_ffi_checksum_method_ohttprequest_open != 36445) {
       throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_ohttprequest_open`: expected 36445, got $_checksum_uniffi_zeconnect_ffi_checksum_method_ohttprequest_open');
     }
+    final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_accept_revoke;
+    try {
+      final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_method_session_accept_revoke');
+      _checksum_uniffi_zeconnect_ffi_checksum_method_session_accept_revoke = checksumFn();
+    } catch (err) {
+      throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_method_session_accept_revoke`: $err');
+    }
+    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_accept_revoke != 36748) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_accept_revoke`: expected 36748, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_accept_revoke');
+    }
     final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_address;
     try {
       final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_method_session_answer_address');
@@ -6979,6 +7513,16 @@ class ZeconnectFfiFfi {
     }
     if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_tx_status != 6562) {
       throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_answer_tx_status`: expected 6562, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_tx_status');
+    }
+    final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_confirm_pairing;
+    try {
+      final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_method_session_confirm_pairing');
+      _checksum_uniffi_zeconnect_ffi_checksum_method_session_confirm_pairing = checksumFn();
+    } catch (err) {
+      throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_method_session_confirm_pairing`: $err');
+    }
+    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_confirm_pairing != 40541) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_confirm_pairing`: expected 40541, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_confirm_pairing');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_grant_access;
     try {
@@ -7097,8 +7641,8 @@ class ZeconnectFfiFfi {
     } catch (err) {
       throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_method_session_request_payment`: $err');
     }
-    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_request_payment != 16890) {
-      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_request_payment`: expected 16890, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_request_payment');
+    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_request_payment != 48371) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_request_payment`: expected 48371, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_request_payment');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_request_sign_in;
     try {
@@ -7127,8 +7671,8 @@ class ZeconnectFfiFfi {
     } catch (err) {
       throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_method_session_revoke`: $err');
     }
-    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_revoke != 6374) {
-      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_revoke`: expected 6374, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_revoke');
+    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_revoke != 26936) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_revoke`: expected 26936, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_revoke');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_send_result;
     try {
@@ -7179,6 +7723,16 @@ class ZeconnectFfiFfi {
     }
     if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_to_bytes != 64263) {
       throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_to_bytes`: expected 64263, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_to_bytes');
+    }
+    final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_withdraw_request;
+    try {
+      final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_method_session_withdraw_request');
+      _checksum_uniffi_zeconnect_ffi_checksum_method_session_withdraw_request = checksumFn();
+    } catch (err) {
+      throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_method_session_withdraw_request`: $err');
+    }
+    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_withdraw_request != 21460) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_withdraw_request`: expected 21460, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_withdraw_request');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_method_walletpairing_approve_handoff;
     try {
@@ -8891,6 +9445,73 @@ class ZeconnectFfiFfi {
     }
   }
 
+  late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _sessionAcceptRevokeFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_method_session_accept_revoke');
+
+  void sessionInvokeAcceptRevoke(int handle) {
+    final ffi.Pointer<_UniFfiFfiBufferElement> argBuf = calloc<_UniFfiFfiBufferElement>(1);
+    final ffi.Pointer<_UniFfiFfiBufferElement> returnBuf = calloc<_UniFfiFfiBufferElement>(4);
+    final foreignArgPtrs = <ffi.Pointer<ffi.Uint8>>[];
+    final rustRetBufferPtrs = <ffi.Pointer<_UniFfiRustBuffer>>[];
+    try {
+      final int clonedHandle;
+      {
+        final cloneStatusPtr = calloc<_UniFfiRustCallStatus>();
+        try {
+          cloneStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+          cloneStatusPtr.ref.errorBuf
+            ..capacity = 0
+            ..len = 0
+            ..data = ffi.nullptr;
+          clonedHandle = _sessionClone(handle, cloneStatusPtr);
+          if (cloneStatusPtr.ref.code != _uniFfiRustCallStatusSuccess) {
+            throw StateError('UniFFI clone failed with status ${cloneStatusPtr.ref.code}');
+          }
+        } finally {
+          calloc.free(cloneStatusPtr);
+        }
+      }
+      (argBuf + 0).ref.u64 = clonedHandle;
+      _sessionAcceptRevokeFfiBuffer(argBuf, returnBuf);
+      final int statusCode = (returnBuf + 0).ref.i8;
+      if (statusCode != _uniFfiRustCallStatusSuccess) {
+        final ffi.Pointer<_UniFfiRustBuffer> errBufPtr = calloc<_UniFfiRustBuffer>();
+        errBufPtr.ref
+          ..capacity = (returnBuf + 1).ref.u64
+          ..len = (returnBuf + 2).ref.u64
+          ..data = (returnBuf + 3).ref.ptr.cast<ffi.Uint8>();
+        rustRetBufferPtrs.add(errBufPtr);
+        if (statusCode == _uniFfiRustCallStatusError) {
+          final Uint8List errBytes = errBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(errBufPtr.ref.data.asTypedList(errBufPtr.ref.len));
+          throw _uniffiLiftConnectErrorException(errBytes);
+        }
+        throw StateError('UniFFI ffibuffer call failed with status $statusCode');
+      }
+      return;
+    } finally {
+      for (final ptr in foreignArgPtrs) {
+        if (ptr != ffi.nullptr) {
+          calloc.free(ptr);
+        }
+      }
+      for (final bufPtr in rustRetBufferPtrs) {
+        if (bufPtr.ref.data == ffi.nullptr && bufPtr.ref.len == 0 && bufPtr.ref.capacity == 0) {
+          continue;
+        }
+        final ffi.Pointer<_UniFfiRustCallStatus> freeStatusPtr = calloc<_UniFfiRustCallStatus>();
+        freeStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+        freeStatusPtr.ref.errorBuf
+          ..capacity = 0
+          ..len = 0
+          ..data = ffi.nullptr;
+        _uniFfiRustBufferFree(bufPtr.ref, freeStatusPtr);
+        calloc.free(freeStatusPtr);
+        calloc.free(bufPtr);
+      }
+      calloc.free(argBuf);
+      calloc.free(returnBuf);
+    }
+  }
+
   late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _sessionAnswerAddressFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_method_session_answer_address');
 
   Outgoing sessionInvokeAnswerAddress(int handle, AddressAnswer answer) {
@@ -9369,6 +9990,80 @@ class ZeconnectFfiFfi {
       (argBuf + 2).ref.u64 = answerRustBuffer.len;
       (argBuf + 3).ref.ptr = answerRustBuffer.data.cast<ffi.Void>();
       _sessionAnswerTxStatusFfiBuffer(argBuf, returnBuf);
+      final int statusCode = (returnBuf + 3).ref.i8;
+      if (statusCode != _uniFfiRustCallStatusSuccess) {
+        final ffi.Pointer<_UniFfiRustBuffer> errBufPtr = calloc<_UniFfiRustBuffer>();
+        errBufPtr.ref
+          ..capacity = (returnBuf + 4).ref.u64
+          ..len = (returnBuf + 5).ref.u64
+          ..data = (returnBuf + 6).ref.ptr.cast<ffi.Uint8>();
+        rustRetBufferPtrs.add(errBufPtr);
+        if (statusCode == _uniFfiRustCallStatusError) {
+          final Uint8List errBytes = errBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(errBufPtr.ref.data.asTypedList(errBufPtr.ref.len));
+          throw _uniffiLiftConnectErrorException(errBytes);
+        }
+        throw StateError('UniFFI ffibuffer call failed with status $statusCode');
+      }
+      final ffi.Pointer<_UniFfiRustBuffer> retBufPtr = calloc<_UniFfiRustBuffer>();
+      retBufPtr.ref
+        ..capacity = (returnBuf + 0).ref.u64
+        ..len = (returnBuf + 1).ref.u64
+        ..data = (returnBuf + 2).ref.ptr.cast<ffi.Uint8>();
+      rustRetBufferPtrs.add(retBufPtr);
+      final Uint8List retBytes = retBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(retBufPtr.ref.data.asTypedList(retBufPtr.ref.len));
+      return _uniffiDecodeOutgoing(retBytes);
+    } finally {
+      for (final ptr in foreignArgPtrs) {
+        if (ptr != ffi.nullptr) {
+          calloc.free(ptr);
+        }
+      }
+      for (final bufPtr in rustRetBufferPtrs) {
+        if (bufPtr.ref.data == ffi.nullptr && bufPtr.ref.len == 0 && bufPtr.ref.capacity == 0) {
+          continue;
+        }
+        final ffi.Pointer<_UniFfiRustCallStatus> freeStatusPtr = calloc<_UniFfiRustCallStatus>();
+        freeStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+        freeStatusPtr.ref.errorBuf
+          ..capacity = 0
+          ..len = 0
+          ..data = ffi.nullptr;
+        _uniFfiRustBufferFree(bufPtr.ref, freeStatusPtr);
+        calloc.free(freeStatusPtr);
+        calloc.free(bufPtr);
+      }
+      calloc.free(argBuf);
+      calloc.free(returnBuf);
+    }
+  }
+
+  late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _sessionConfirmPairingFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_method_session_confirm_pairing');
+
+  Outgoing sessionInvokeConfirmPairing(int handle) {
+    final ffi.Pointer<_UniFfiFfiBufferElement> argBuf = calloc<_UniFfiFfiBufferElement>(1);
+    final ffi.Pointer<_UniFfiFfiBufferElement> returnBuf = calloc<_UniFfiFfiBufferElement>(7);
+    final foreignArgPtrs = <ffi.Pointer<ffi.Uint8>>[];
+    final rustRetBufferPtrs = <ffi.Pointer<_UniFfiRustBuffer>>[];
+    try {
+      final int clonedHandle;
+      {
+        final cloneStatusPtr = calloc<_UniFfiRustCallStatus>();
+        try {
+          cloneStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+          cloneStatusPtr.ref.errorBuf
+            ..capacity = 0
+            ..len = 0
+            ..data = ffi.nullptr;
+          clonedHandle = _sessionClone(handle, cloneStatusPtr);
+          if (cloneStatusPtr.ref.code != _uniFfiRustCallStatusSuccess) {
+            throw StateError('UniFFI clone failed with status ${cloneStatusPtr.ref.code}');
+          }
+        } finally {
+          calloc.free(cloneStatusPtr);
+        }
+      }
+      (argBuf + 0).ref.u64 = clonedHandle;
+      _sessionConfirmPairingFfiBuffer(argBuf, returnBuf);
       final int statusCode = (returnBuf + 3).ref.i8;
       if (statusCode != _uniFfiRustCallStatusSuccess) {
         final ffi.Pointer<_UniFfiRustBuffer> errBufPtr = calloc<_UniFfiRustBuffer>();
@@ -10384,8 +11079,8 @@ class ZeconnectFfiFfi {
 
   late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _sessionRequestPaymentFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_method_session_request_payment');
 
-  RequestSent sessionInvokeRequestPayment(int handle, List<PaymentSpec> payments) {
-    final ffi.Pointer<_UniFfiFfiBufferElement> argBuf = calloc<_UniFfiFfiBufferElement>(4);
+  RequestSent sessionInvokeRequestPayment(int handle, List<PaymentSpec> payments, int expires) {
+    final ffi.Pointer<_UniFfiFfiBufferElement> argBuf = calloc<_UniFfiFfiBufferElement>(5);
     final ffi.Pointer<_UniFfiFfiBufferElement> returnBuf = calloc<_UniFfiFfiBufferElement>(7);
     final foreignArgPtrs = <ffi.Pointer<ffi.Uint8>>[];
     final rustRetBufferPtrs = <ffi.Pointer<_UniFfiRustBuffer>>[];
@@ -10444,6 +11139,7 @@ class ZeconnectFfiFfi {
       (argBuf + 1).ref.u64 = paymentsRustBuffer.capacity;
       (argBuf + 2).ref.u64 = paymentsRustBuffer.len;
       (argBuf + 3).ref.ptr = paymentsRustBuffer.data.cast<ffi.Void>();
+      (argBuf + 4).ref.u64 = expires;
       _sessionRequestPaymentFfiBuffer(argBuf, returnBuf);
       final int statusCode = (returnBuf + 3).ref.i8;
       if (statusCode != _uniFfiRustCallStatusSuccess) {
@@ -11208,6 +11904,111 @@ class ZeconnectFfiFfi {
       rustRetBufferPtrs.add(retBufPtr);
       final Uint8List retBytes = retBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(retBufPtr.ref.data.asTypedList(retBufPtr.ref.len));
       return _uniffiDecodeSessionBytes(retBytes);
+    } finally {
+      for (final ptr in foreignArgPtrs) {
+        if (ptr != ffi.nullptr) {
+          calloc.free(ptr);
+        }
+      }
+      for (final bufPtr in rustRetBufferPtrs) {
+        if (bufPtr.ref.data == ffi.nullptr && bufPtr.ref.len == 0 && bufPtr.ref.capacity == 0) {
+          continue;
+        }
+        final ffi.Pointer<_UniFfiRustCallStatus> freeStatusPtr = calloc<_UniFfiRustCallStatus>();
+        freeStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+        freeStatusPtr.ref.errorBuf
+          ..capacity = 0
+          ..len = 0
+          ..data = ffi.nullptr;
+        _uniFfiRustBufferFree(bufPtr.ref, freeStatusPtr);
+        calloc.free(freeStatusPtr);
+        calloc.free(bufPtr);
+      }
+      calloc.free(argBuf);
+      calloc.free(returnBuf);
+    }
+  }
+
+  late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _sessionWithdrawRequestFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_method_session_withdraw_request');
+
+  Outgoing sessionInvokeWithdrawRequest(int handle, RequestId request) {
+    final ffi.Pointer<_UniFfiFfiBufferElement> argBuf = calloc<_UniFfiFfiBufferElement>(4);
+    final ffi.Pointer<_UniFfiFfiBufferElement> returnBuf = calloc<_UniFfiFfiBufferElement>(7);
+    final foreignArgPtrs = <ffi.Pointer<ffi.Uint8>>[];
+    final rustRetBufferPtrs = <ffi.Pointer<_UniFfiRustBuffer>>[];
+    try {
+      final int clonedHandle;
+      {
+        final cloneStatusPtr = calloc<_UniFfiRustCallStatus>();
+        try {
+          cloneStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+          cloneStatusPtr.ref.errorBuf
+            ..capacity = 0
+            ..len = 0
+            ..data = ffi.nullptr;
+          clonedHandle = _sessionClone(handle, cloneStatusPtr);
+          if (cloneStatusPtr.ref.code != _uniFfiRustCallStatusSuccess) {
+            throw StateError('UniFFI clone failed with status ${cloneStatusPtr.ref.code}');
+          }
+        } finally {
+          calloc.free(cloneStatusPtr);
+        }
+      }
+      (argBuf + 0).ref.u64 = clonedHandle;
+      final Uint8List requestBytes = _uniffiEncodeRequestId(request);
+      final ffi.Pointer<ffi.Uint8> requestPtr = requestBytes.isEmpty ? ffi.nullptr : calloc<ffi.Uint8>(requestBytes.length);
+      if (requestBytes.isNotEmpty) { requestPtr.asTypedList(requestBytes.length).setAll(0, requestBytes); }
+      foreignArgPtrs.add(requestPtr);
+      final ffi.Pointer<_UniFfiRustCallStatus> requestFromBytesStatusPtr = calloc<_UniFfiRustCallStatus>();
+      requestFromBytesStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+      requestFromBytesStatusPtr.ref.errorBuf
+        ..capacity = 0
+        ..len = 0
+        ..data = ffi.nullptr;
+      final ffi.Pointer<_UniFfiForeignBytes> requestForeignPtr = calloc<_UniFfiForeignBytes>();
+      requestForeignPtr.ref
+        ..len = requestBytes.length
+        ..data = requestPtr;
+      final _UniFfiRustBuffer requestRustBuffer = _uniFfiRustBufferFromBytes(requestForeignPtr.ref, requestFromBytesStatusPtr);
+      calloc.free(requestForeignPtr);
+      final int requestFromBytesCode = requestFromBytesStatusPtr.ref.code;
+      final _UniFfiRustBuffer requestFromBytesErrBuf = requestFromBytesStatusPtr.ref.errorBuf;
+      calloc.free(requestFromBytesStatusPtr);
+      if (requestFromBytesCode != _uniFfiRustCallStatusSuccess) {
+        final ffi.Pointer<_UniFfiRustBuffer> requestFromBytesErrBufPtr = calloc<_UniFfiRustBuffer>();
+        requestFromBytesErrBufPtr.ref
+          ..capacity = requestFromBytesErrBuf.capacity
+          ..len = requestFromBytesErrBuf.len
+          ..data = requestFromBytesErrBuf.data;
+        rustRetBufferPtrs.add(requestFromBytesErrBufPtr);
+        throw StateError('UniFFI rustbuffer_from_bytes failed with status $requestFromBytesCode');
+      }
+      (argBuf + 1).ref.u64 = requestRustBuffer.capacity;
+      (argBuf + 2).ref.u64 = requestRustBuffer.len;
+      (argBuf + 3).ref.ptr = requestRustBuffer.data.cast<ffi.Void>();
+      _sessionWithdrawRequestFfiBuffer(argBuf, returnBuf);
+      final int statusCode = (returnBuf + 3).ref.i8;
+      if (statusCode != _uniFfiRustCallStatusSuccess) {
+        final ffi.Pointer<_UniFfiRustBuffer> errBufPtr = calloc<_UniFfiRustBuffer>();
+        errBufPtr.ref
+          ..capacity = (returnBuf + 4).ref.u64
+          ..len = (returnBuf + 5).ref.u64
+          ..data = (returnBuf + 6).ref.ptr.cast<ffi.Uint8>();
+        rustRetBufferPtrs.add(errBufPtr);
+        if (statusCode == _uniFfiRustCallStatusError) {
+          final Uint8List errBytes = errBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(errBufPtr.ref.data.asTypedList(errBufPtr.ref.len));
+          throw _uniffiLiftConnectErrorException(errBytes);
+        }
+        throw StateError('UniFFI ffibuffer call failed with status $statusCode');
+      }
+      final ffi.Pointer<_UniFfiRustBuffer> retBufPtr = calloc<_UniFfiRustBuffer>();
+      retBufPtr.ref
+        ..capacity = (returnBuf + 0).ref.u64
+        ..len = (returnBuf + 1).ref.u64
+        ..data = (returnBuf + 2).ref.ptr.cast<ffi.Uint8>();
+      rustRetBufferPtrs.add(retBufPtr);
+      final Uint8List retBytes = retBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(retBufPtr.ref.data.asTypedList(retBufPtr.ref.len));
+      return _uniffiDecodeOutgoing(retBytes);
     } finally {
       for (final ptr in foreignArgPtrs) {
         if (ptr != ffi.nullptr) {
@@ -12062,6 +12863,15 @@ final class Session {
     return _bindings().sessionCreateFromBytes(saved);
   }
 
+  /// Deletes the session keys on the peer's Revoke of the previous epoch,
+  /// once the current epoch's frames are read (`Event::RevokeBehind`).
+  /// Refused unless that event was returned since the session was made or
+  /// loaded.
+  void acceptRevoke() {
+    _ensureOpen();
+    _ffi.sessionInvokeAcceptRevoke(_handle);
+  }
+
   /// Wallet: answers an AddressQuery with a unified address of the
   /// session's own account, with an Orchard receiver and no transparent
   /// one (ACCESS §4).
@@ -12092,6 +12902,14 @@ final class Session {
   Outgoing answerTxStatus(TxStatusAnswer answer) {
     _ensureOpen();
     return _ffi.sessionInvokeAnswerTxStatus(_handle, answer);
+  }
+
+  /// Wallet: tells the app that the person confirmed the pairing here
+  /// (§6.7): the first frame a wallet that declared `lifecycle` sends, and
+  /// sent before it receives any. Neither is checked here.
+  Outgoing confirmPairing() {
+    _ensureOpen();
+    return _ffi.sessionInvokeConfirmPairing(_handle);
   }
 
   /// Wallet: answers an AccessRequest, or reports a withdrawal (ACCESS §2.3).
@@ -12167,9 +12985,18 @@ final class Session {
   }
 
   /// App: one request paying every payee in one transaction (§6.2).
-  RequestSent requestPayment(List<PaymentSpec> payments) {
+  /// `expires` is unix seconds, at most 14 days ahead, to a wallet that
+  /// declared `lifecycle`, and 0 to any other; the wallet does not begin to
+  /// sign the request after it (§6.7). Either one to the other wallet is
+  /// refused.
+  ///
+  /// To a wallet that declared `lifecycle`, a payment or swap payment
+  /// request is sent only once `SessionInfo.wallet_confirmed` is true or
+  /// the wallet's return (§2.2) was taken. The return does not reach the
+  /// session, so the host holds to that rule; it is not checked here.
+  RequestSent requestPayment(List<PaymentSpec> payments, int expires) {
     _ensureOpen();
-    return _ffi.sessionInvokeRequestPayment(_handle, payments);
+    return _ffi.sessionInvokeRequestPayment(_handle, payments, expires);
   }
 
   /// App: asks for a sign-in (ACCESS §5). `request.query_id` is ignored;
@@ -12186,7 +13013,9 @@ final class Session {
     return _ffi.sessionInvokeRequestSwapPayment(_handle, payment);
   }
 
-  /// Sends Revoke and deletes the session keys (§5.4).
+  /// Sends Revoke and deletes the session keys (§5.4). A wallet first
+  /// answers every pending request; an app withdraws them and waits, or
+  /// tells the person their outcome will not be known.
   Outgoing revoke() {
     _ensureOpen();
     return _ffi.sessionInvokeRevoke(_handle);
@@ -12222,6 +13051,16 @@ final class Session {
   SessionBytes toBytes() {
     _ensureOpen();
     return _ffi.sessionInvokeToBytes(_handle);
+  }
+
+  /// App: takes back a request without a result, a payment or a swap (§6.7).
+  /// Only to a wallet that declared `lifecycle`. The request stays pending,
+  /// neither paid nor unpaid, until its result or a status answer says
+  /// which: `Broadcast` for a withdrawn request means it was paid. May be
+  /// called again until then.
+  Outgoing withdrawRequest(RequestId request) {
+    _ensureOpen();
+    return _ffi.sessionInvokeWithdrawRequest(_handle, request);
   }
 
 }
@@ -12352,7 +13191,8 @@ CheckedPayee checkPayee(String address, Network network, bool nu63) {
 
 /// SWAP §2 rules 2-4 and the message's field lengths for one swap payment:
 /// what `receive` holds a request to, for a request stored earlier.
-/// `max_zat` is the limit the app declared at pairing.
+/// `max_zat` is the limit the app declared at pairing. `expires` is not
+/// compared with a clock; 0 is a request to a wallet without `lifecycle`.
 void checkSwapPayment(SwapPaymentSpec payment, int maxZat) {
   _bindings().checkSwapPayment(payment, maxZat);
 }

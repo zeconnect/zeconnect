@@ -21,6 +21,7 @@ fn hello() -> f::WalletHello {
         handoff_return: true,
         access: true,
         view_only: true,
+        lifecycle: true,
     }
 }
 
@@ -72,11 +73,19 @@ fuzz_target!(|data: &[u8]| {
                 let _ = ws.request_code(f::RequestId { request_id: rid.clone() });
                 let _ = ws.answer_request_status(f::RequestStatusAnswer {
                     query_id: qid.clone(),
-                    request_id: rid,
+                    request_id: rid.clone(),
                     state: f::RequestState::Mined,
                     txid: txid.clone(),
                     height: 1,
+                    swap: (sel & 8 != 0).then(|| f::SwapDetails {
+                        provider: s(&qid),
+                        deposit_address: s(&txid),
+                        deposit_memo: String::new(),
+                        reference: s(&rid),
+                        quoted: s(&rid),
+                    }),
                 });
+                let _ = ws.confirm_pairing();
                 let _ = ws.answer_tx_status(f::TxStatusAnswer {
                     query_id: qid,
                     entries: vec![f::TxStatus { txid, state: f::TxState::Waiting, height: 0, received_zat: 0 }],
@@ -92,6 +101,8 @@ fuzz_target!(|data: &[u8]| {
                 let entry = f::HistoryEntry { txid: inp.take(33).to_vec(), state: f::HistoryState::Mined, height: bits, time: since, in_zat: since, out_zat: 0 };
                 let _ = ws.answer_history(f::HistoryAnswer { query_id: aid, read: true, since, next: 0, entries: vec![entry] });
                 let a = app.session().unwrap();
+                let _ = a.withdraw_request(f::RequestId { request_id: rid });
+                let _ = a.accept_revoke();
                 let _ = a.request_access(bits);
                 let _ = a.request_sign_in(f::SignInRequest { query_id: vec![], origin: s(inp.take(40)), nonce: inp.take(33).to_vec(), issued_at: since, expires: since.wrapping_add(bits as u64), algs: vec![bits as u16] });
                 let txids: Vec<Vec<u8>> = inp.0.chunks(31).map(|c| c.to_vec()).collect();

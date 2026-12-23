@@ -44,6 +44,11 @@ pub enum Error {
     Access(&'static str),
     /// An access message to a wallet that did not declare `access`, or received by one (ACCESS §1).
     AccessUnsupported,
+    /// A payment's memo is not text the wallet can show (§6.2 rule 6).
+    Memo(&'static str),
+    /// A field or message of §6.7 to or from a wallet that did not declare
+    /// `lifecycle`.
+    LifecycleUnsupported,
 }
 
 /// A frame to PUT at a mailbox id.

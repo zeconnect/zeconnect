@@ -3,7 +3,7 @@
 
 use zeconnect::crypto::{Entropy, sha256};
 use zeconnect::handshake::{AppPairing, Paired, WalletPairing};
-use zeconnect::messages::{AppHello, CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, Network, WalletHello};
+use zeconnect::messages::{AppHello, CAP_LIFECYCLE, CAP_MULTI_RECIPIENT, CAP_NU63, CAP_QUERIES, CAP_SWAPS, Network, WalletHello};
 
 pub const NOW: u64 = 1_800_000_000;
 
@@ -21,6 +21,11 @@ impl Entropy for Seeded {
 
 pub fn wh() -> WalletHello {
     WalletHello { wallet_name: "w".into(), network: Network::Test, caps: CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES, max_payments: 0 }
+}
+
+/// [`wh`] that also declares `lifecycle` (§6.7) and `swaps`.
+pub fn lifecycle_wh() -> WalletHello {
+    WalletHello { caps: wh().caps | CAP_LIFECYCLE | CAP_SWAPS, ..wh() }
 }
 
 pub fn ah() -> AppHello {

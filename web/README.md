@@ -37,12 +37,15 @@ throws an `Error` whose message names the core's error, for example
 | `pairing.msg0()` | `{id, frame}` to PUT before the offer is shown |
 | `pairing.offerText()` | the `zeconnect1:` offer, for a QR code or a link |
 | `pairing.msg1Id()` | the id to GET until message 1 is there |
-| `pairing.onMsg1(id, frame, now)` | `{walletName, network, multiRecipient, nu63, queries, maxPayments, access, viewOnly, confirmationCode, msg2}` |
+| `pairing.onMsg1(id, frame, now)` | `{walletName, network, multiRecipient, nu63, queries, maxPayments, access, viewOnly, lifecycle, confirmationCode, msg2}` |
 | `pairing.takeSession()` | the `Session`, once |
 | `new Payee(address, amountZat, label?)` | one payee |
-| `session.requestPayment([payee, …])` | `{id, outgoing}`: every payee in one transaction |
+| `session.lifecycle()`, `session.walletConfirmed()` | whether the wallet declared `lifecycle`, and whether a frame from it has opened, which shows the person confirmed the pairing there |
+| `session.requestPayment([payee, …], expires?)` | `{id, outgoing}`: every payee in one transaction; `expires` exactly when the wallet declared `lifecycle` |
+| `session.withdrawRequest(requestId)` | a frame `{id, frame}` to PUT that takes back a request without a result; only when the wallet declared `lifecycle` |
 | `session.queryRequestStatus(requestId)` | `{id, outgoing}`; only when the wallet declared `queries` |
 | `session.pollIds(window)` | ids to GET for the wallet's frames |
+| `session.pollLists(window)` | the same ids as `{current, previous, stored}`: the next ones of each epoch, and those of skipped frames, worth a read once a minute |
 | `session.receive(id, frame)` | an event: `{kind, requestId, queryId, status, txid, height, reason, epoch, reply}` |
 | `session.requestCode(requestId)` | the code the wallet also shows for that request |
 | `session.toBytes()`, `Session.fromBytes(bytes)` | every session secret, to store and restore |
@@ -52,13 +55,15 @@ throws an `Error` whose message names the core's error, for example
 | `session.requestSignIn(origin, nonce, issuedAt, expires, algs)` | `{id, outgoing}`; needs `signIn` granted |
 | `session.queryHistory(cursor)` | `{id, outgoing}`; `cursor` `0n` for the newest page; needs `appHistory` or `fullHistory` |
 | `session.rekeyDue(now)`, `session.startRekey(now)`, `session.revoke()` | rekey (§5.3) and revoke (§5.4) |
+| `session.acceptRevoke()` | ends the session after `revokeBehind` |
+| `session.isRevoked()` | whether either side's Revoke ended it |
 | `new Mailbox({relay, ohttpRelay, keysHash}, {ohttpRelay})`, the second your own relay (optional) | `put(id, frame)`, `get(id)` (null when empty), `delete(id)` |
 | `devRelay()` | true in a build that accepts `http://` relays; a deployed page refuses it |
 
 `kind` is `paymentResult` (`status`: `broadcast`, `declined`, `notBuilt`,
 `builtUnsent`), `requestStatus` (the same, or `mined`, `expired`,
-`unknown`), `rekeyed`, `revoked` or `ignored`, or one of the access
-module answers below. `txid` is in explorer byte
+`unknown`, `waiting`), `pairingConfirmed`, `rekeyed`, `revokeBehind`,
+`revoked` or `ignored`, or one of the access module answers below. `txid` is in explorer byte
 order. The route is the mailbox operator's: its directory URL, its
 Oblivious HTTP relay, and the 32-byte hash its gateway prints at start.
 
@@ -66,7 +71,8 @@ Oblivious HTTP relay, and the 32-byte hash its gateway prints at start.
 
 Pair, ask for one payment, and ask later what became of it. `page.show`
 displays the offer, `page.confirm` the confirmation code the wallet also
-shows, and `page.save` stores the session; a frame is sent only after the
+shows, `page.sent` is given the id of each request once it is sent, and
+`page.save` stores the session; a frame is sent only after the
 change that sealed it is stored (CONNECT §3). A mailbox call that got no
 answer is made again (`retry`): on a phone the browser pauses the page
 while the wallet is open, and every mailbox operation is safe to repeat
@@ -113,31 +119,84 @@ export async function pair(mailbox, appName, maxZat, page) {
   return session;
 }
 
-// The next event from the wallet; a rekey reply is sent.
+// What the wallet left at `id`, or null.
+async function take(session, mailbox, id, page) {
+  return open(session, mailbox, id, await retry(() => mailbox.get(id)), page);
+}
+
+// The event of the frame fetched from `id`, if any; a rekey reply is sent.
+async function open(session, mailbox, id, frame, page) {
+  if (!frame) return null;
+  const ev = session.receive(id, frame);
+  if (ev.kind === "revokeBehind") return ev; // still unread
+  await page.save(session.toBytes());
+  await retry(() => mailbox.delete(id));
+  if (ev.reply) await retry(() => mailbox.put(ev.reply.id, ev.reply.frame));
+  return ev;
+}
+
+// Events read while a session ended, not returned yet.
+const unread = new WeakMap();
+
+// The wallet revoked, and frames it sent before may be unread: they are
+// read, then the session ends (CONNECT §5.4).
+async function end(session, mailbox, revokeId, page) {
+  const events = [];
+  for (let found = true; found; ) {
+    found = false;
+    const { current, stored } = session.pollLists(65n);
+    const ids = [...current, ...stored].filter((id) => String(id) !== String(revokeId));
+    const frames = await Promise.all(ids.map((id) => retry(() => mailbox.get(id))));
+    for (const [k, id] of ids.entries()) {
+      const ev = await open(session, mailbox, id, frames[k], page);
+      if (!ev) continue;
+      events.push(ev);
+      found = true;
+    }
+  }
+  unread.set(session, events);
+  session.acceptRevoke();
+  await page.save(session.toBytes());
+  await retry(() => mailbox.delete(revokeId));
+}
+
+// The next event from the wallet.
 async function next(session, mailbox, page) {
   for (;;) {
-    for (const id of session.pollIds(4n)) {
-      const frame = await retry(() => mailbox.get(id));
-      if (!frame) continue;
-      const ev = session.receive(id, frame);
-      await page.save(session.toBytes());
-      await retry(() => mailbox.delete(id));
-      if (ev.reply) await retry(() => mailbox.put(ev.reply.id, ev.reply.frame));
-      if (ev.kind === "revoked") throw new Error("the wallet revoked the session");
-      return ev;
+    const ev = unread.get(session)?.shift();
+    if (ev) return ev;
+    if (session.isRevoked()) throw new Error("the wallet revoked the session");
+    const { stored, previous, current } = session.pollLists(4n);
+    for (const id of [...stored, ...previous, ...current]) {
+      const ev = await take(session, mailbox, id, page);
+      if (!ev) continue;
+      if (ev.kind !== "revokeBehind" && ev.kind !== "revoked") return ev;
+      if (ev.kind === "revokeBehind") await end(session, mailbox, id, page);
+      break;
     }
-    await sleep(1000);
+    if (!session.isRevoked()) await sleep(1000);
   }
 }
 
 export async function pay(session, mailbox, payees, page) {
-  const sent = session.requestPayment(payees);
+  // The person confirms the pairing on the wallet too, and it says so.
+  while (session.lifecycle() && !session.walletConfirmed()) await next(session, mailbox, page);
+  const expires = session.lifecycle() ? now() + 900n : undefined; // 15 minutes
+  const sent = session.requestPayment(payees, expires);
   await page.save(session.toBytes());
   await retry(() => mailbox.put(sent.outgoing.id, sent.outgoing.frame));
+  await page.sent(sent.id);
   for (;;) {
     const ev = await next(session, mailbox, page);
     if (ev.kind === "paymentResult" && same(ev.requestId, sent.id)) return ev;
   }
+}
+
+// Takes a request back; `pay` still returns what became of it.
+export async function withdraw(session, mailbox, requestId, page) {
+  const out = session.withdrawRequest(requestId);
+  await page.save(session.toBytes());
+  await retry(() => mailbox.put(out.id, out.frame));
 }
 
 export async function status(session, mailbox, requestId, page) {
@@ -162,6 +221,21 @@ const session = await pair(mailbox, "Example Shop", 50_000_000n, page);
 const result = await pay(session, mailbox, [new Payee(address, 10_000n, "Order 17")], page);
 // result.status === "broadcast": result.txid is the transaction
 ```
+
+A wallet that declared `lifecycle` (CONNECT §6.7) says when the person has
+confirmed the pairing on it; until then the page shows that it has not and
+sends no request. It takes an end time with each request, and
+`withdrawRequest` takes one back. Neither ends a request: the end is judged
+by the wallet's clock, and a withdrawal can cross the person's approval. The
+page neither records a request as unpaid nor asks for the payment again until
+its result, or a status answer, is `declined`, `notBuilt`, `expired` or
+`unknown`. `broadcast` for a withdrawn request means it was paid. To a wallet
+without `lifecycle` a request has no end time and cannot be taken back, and
+`expires` is left out.
+
+A page that stays open reads less often than the block above while no answer
+is likely: the next id of each epoch, those in `stored` once a minute, and
+65 ahead when it starts and every 30 minutes (CONNECT §5.2).
 
 ## Access modules: explorers, dapps, sign-in
 

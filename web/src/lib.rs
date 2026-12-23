@@ -1,7 +1,7 @@
 //! The app side of zeconnect (docs/CONNECT.md) for a web page, through
 //! wasm-bindgen: pairing (§2, §4), payment requests and their results
-//! (§6.2, §6.3), request status queries (§6.4), rekey (§5.3) and revoke
-//! (§5.4), the access modules of docs/ACCESS.md (address, sign-in,
+//! (§6.2, §6.3), request status queries (§6.4), end times and withdrawal
+//! (§6.7), rekey (§5.3) and revoke (§5.4), the access modules of docs/ACCESS.md (address, sign-in,
 //! history; view-only pairing), and the Oblivious HTTP sealing of
 //! mailbox operations (§3.1). The wallet side is not here.
 //!
@@ -68,6 +68,10 @@ pub struct Paired {
     /// The wallet pairs a page that asks for no payments (ACCESS §3).
     #[wasm_bindgen(js_name = viewOnly)]
     pub view_only: bool,
+    /// The wallet confirms the pairing with a frame of its own, takes an end
+    /// time with each request and its withdrawal, and answers "waiting" for
+    /// one it has not decided (§6.7).
+    pub lifecycle: bool,
     /// Shown beside the wallet's; the person confirms they match (§4.5).
     #[wasm_bindgen(js_name = confirmationCode)]
     pub confirmation_code: String,
@@ -157,6 +161,7 @@ impl AppPairing {
             max_payments: h.max_payments(),
             access: h.access(),
             view_only: h.view_only(),
+            lifecycle: h.lifecycle(),
             confirmation_code: paired.confirmation_code,
             msg2: msg2.into(),
         };
@@ -199,8 +204,14 @@ pub struct Sent {
 ///   builtUnsent), `txid` (32 bytes, explorer order; all zero when there
 ///   is none), `reason`;
 /// - "requestStatus": `queryId`, `requestId`, `status` (as above, or mined,
-///   expired, unknown), `txid`, `height` (above zero for mined);
+///   expired, unknown, waiting), `txid`, `height` (above zero for mined);
+/// - "pairingConfirmed": the wallet's first frame, sent once the person
+///   confirmed the pairing there (§6.7);
 /// - "rekeyed": `epoch`, and `reply` when there is a frame to PUT;
+/// - "revokeBehind": the wallet revoked, and frames it sent before may be
+///   unread (§5.4). The session is unchanged and the Revoke unread: read every id in `current` and `stored` of
+///   `pollLists(65n)`, again after a round in which another frame opened,
+///   then call `acceptRevoke`. Every send is refused from here on;
 /// - "revoked", "ignored";
 /// - "accessGrant": `requestId` (all zero for a withdrawal, ACCESS §2.3),
 ///   `modules` (granted), `supported`, `since` (fullHistory's start, else 0);
@@ -301,6 +312,7 @@ fn request_state(s: core::messages::RequestState) -> &'static str {
         S::Mined => "mined",
         S::Expired => "expired",
         S::Unknown => "unknown",
+        S::Waiting => "waiting",
     }
 }
 
@@ -326,6 +338,8 @@ impl From<core::session::Event> for Event {
             E::Rekeyed { epoch, reply } => {
                 Event { epoch: Some(epoch), reply: reply.map(Into::into), ..Event::kind("rekeyed") }
             }
+            E::PairingConfirmed => Event::kind("pairingConfirmed"),
+            E::RevokeBehind => Event::kind("revokeBehind"),
             E::Revoked => Event::kind("revoked"),
             E::Ignored => Event::kind("ignored"),
             E::SwapPaymentResult(_) => Event::kind("swapPaymentResult"),
@@ -333,6 +347,7 @@ impl From<core::session::Event> for Event {
             // Wallet-side events: an app session refuses their frames.
             E::PaymentRequest { .. } => Event::kind("paymentRequest"),
             E::SwapPaymentRequest(_) => Event::kind("swapPaymentRequest"),
+            E::RequestWithdrawn { .. } => Event::kind("requestWithdrawn"),
             E::RequestStatusQuery(_) => Event::kind("requestStatusQuery"),
             E::TxStatusQuery(_) => Event::kind("txStatusQuery"),
             E::AccessGrant(g) => Event {
@@ -397,6 +412,18 @@ impl From<core::session::Event> for Event {
     }
 }
 
+/// Mailbox ids to GET, by how often each is worth a read (§5.2).
+#[wasm_bindgen(getter_with_clone)]
+pub struct PollIds {
+    /// The next ids of the current epoch, in the order the wallet uses them.
+    pub current: Vec<Uint8Array>,
+    /// The same of the previous epoch, empty when none is kept. Read before
+    /// `current`: a rekey opened in the current epoch ends the previous one.
+    pub previous: Vec<Uint8Array>,
+    /// Ids of keys stored for skipped frames, worth a read once a minute.
+    pub stored: Vec<Uint8Array>,
+}
+
 /// A paired session, app side.
 #[wasm_bindgen]
 pub struct Session {
@@ -424,18 +451,52 @@ impl Session {
         self.inner.poll_ids(window).iter().map(|id| Uint8Array::from(&id[..])).collect()
     }
 
+    /// The ids of `pollIds`, by kind.
+    #[wasm_bindgen(js_name = pollLists)]
+    pub fn poll_lists(&self, window: u64) -> PollIds {
+        let bytes = |ids: Vec<[u8; 16]>| ids.iter().map(|id| Uint8Array::from(&id[..])).collect();
+        let core::session::PollIds { current, previous, stored } = self.inner.poll_lists(window);
+        PollIds { current: bytes(current), previous: bytes(previous), stored: bytes(stored) }
+    }
+
     /// Opens a frame fetched from mailbox `id` (16 bytes).
     pub fn receive(&mut self, id: &[u8], frame: &[u8]) -> Result<Event, JsError> {
         let id = fixed::<16>(id, "mailbox id")?;
         Ok(self.inner.receive(&id, frame, &mut OsEntropy).map_err(err)?.into())
     }
 
-    /// One request paying every payee in one transaction (§6.2).
+    /// True when the wallet declared `lifecycle` (§6.7).
+    pub fn lifecycle(&self) -> bool {
+        self.inner.wallet_hello().lifecycle()
+    }
+
+    /// True once a frame from the wallet has opened in this session, which
+    /// shows that the person confirmed the pairing there (§6.7). Read from
+    /// the saved session. False once revoked.
+    #[wasm_bindgen(js_name = walletConfirmed)]
+    pub fn wallet_confirmed(&self) -> bool {
+        self.inner.wallet_confirmed()
+    }
+
+    /// One request paying every payee in one transaction (§6.2). `expires`,
+    /// Unix seconds at most 14 days ahead, is given exactly to a wallet that
+    /// declared `lifecycle`: it does not begin to sign the request after it.
+    /// Such a wallet is sent a request only once `walletConfirmed()` is true;
+    /// that is the page's to hold to, and is not checked here (§6.7).
     #[wasm_bindgen(js_name = requestPayment)]
-    pub fn request_payment(&mut self, payees: Vec<Payee>) -> Result<Sent, JsError> {
+    pub fn request_payment(&mut self, payees: Vec<Payee>, expires: Option<u64>) -> Result<Sent, JsError> {
         let specs: Vec<_> = payees.into_iter().map(|p| p.inner).collect();
-        let (id, out) = self.inner.request_payment(&specs, &mut OsEntropy).map_err(err)?;
+        let (id, out) = self.inner.request_payment(&specs, expires.unwrap_or(0), &mut OsEntropy).map_err(err)?;
         Ok(Sent { id: id.to_vec(), outgoing: out.into() })
+    }
+
+    /// Takes back a request that has no result yet (§6.7); only when the
+    /// wallet declared `lifecycle`. The request stays pending until its result
+    /// or a status answer: "broadcast" for a withdrawn request means it was
+    /// paid.
+    #[wasm_bindgen(js_name = withdrawRequest)]
+    pub fn withdraw_request(&mut self, request_id: &[u8]) -> Result<Outgoing, JsError> {
+        Ok(self.inner.withdraw_request(&fixed(request_id, "request id")?).map_err(err)?.into())
     }
 
     /// The request code (§6.2.1) the wallet also shows for `request_id`.
@@ -527,9 +588,25 @@ impl Session {
         Ok(self.inner.start_rekey(now, &mut OsEntropy).map_err(err)?.into())
     }
 
-    /// A Revoke to PUT; the session keys are deleted (§5.4).
+    /// A Revoke to PUT; the session keys are deleted (§5.4). A pending
+    /// request loses its answer: withdraw it and wait first, or tell the
+    /// person.
     pub fn revoke(&mut self) -> Result<Outgoing, JsError> {
         Ok(self.inner.revoke().map_err(err)?.into())
+    }
+
+    /// True once either side's Revoke ended the session (§5.4).
+    #[wasm_bindgen(js_name = isRevoked)]
+    pub fn is_revoked(&self) -> bool {
+        self.inner.is_revoked()
+    }
+
+    /// Deletes the session keys after "revokeBehind", once the frames
+    /// behind it are read (§5.4). Refused unless that event was returned
+    /// since the session was made or restored.
+    #[wasm_bindgen(js_name = acceptRevoke)]
+    pub fn accept_revoke(&mut self) -> Result<(), JsError> {
+        self.inner.accept_revoke().map_err(err)
     }
 }
 
