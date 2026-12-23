@@ -132,6 +132,10 @@ class MyApp extends StatelessWidget {
 }
 ```
 
+Keep what `SecretStrings` stores out of backups and device transfers:
+section 4 gives the Keychain options and the Android manifest entries, and
+why.
+
 Call `session.pause()` when the wallet locks and `session.openForRequests()`
 when it unlocks, and return false from the surfacer's `canSurface` while
 locked; an offer handed over meanwhile waits until it turns true. Open
@@ -449,7 +453,15 @@ import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 class SecureWalletStore implements WalletStore {
   SecureWalletStore(this.key);
   final String key; // one key per paired app
-  final _s = const FlutterSecureStorage();
+  final _s = const FlutterSecureStorage(
+    // iOS: a ThisDeviceOnly Keychain item, not synchronized to iCloud.
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+      synchronizable: false,
+    ),
+    // Android: a failed read throws; the default erases the storage.
+    aOptions: AndroidOptions(resetOnError: false),
+  );
 
   @override
   Future<Uint8List?> read() async {
@@ -466,7 +478,60 @@ class SecureWalletStore implements WalletStore {
 ```
 
 (`flutter_secure_storage` is your wallet's dependency, not this package's;
-any store with an atomic single-key write works.)
+any store with an atomic single-key write works. The options above are those
+of 11.2.0.)
+
+**Keep the session out of backups and device transfers.** Each frame the
+wallet sends is encrypted under a key and nonce derived from the session's
+message counter. A session brought back as it was earlier, by a restored
+backup, a copied phone or a synced keychain, counts from the older value and
+encrypts a different message under a ChaCha20-Poly1305 key and nonce already
+used: whoever holds both frames, such as the mailbox directory, learns how
+the two messages differ (CONNECT §3). A person who moves to another phone
+pairs again. This holds for the blob here and for what `ZeconnectSession`
+writes through your `SecretStrings`.
+
+iOS: the two `iOptions` above. The plugin's default accessibility is
+`unlocked`, whose items can move to a new device.
+
+Android: the plugin keeps its items in shared preferences, which Auto Backup
+and device transfer copy unless your manifest says otherwise. In
+`android/app/src/main/AndroidManifest.xml`:
+
+```xml
+<application
+    android:allowBackup="false"
+    android:fullBackupContent="false"
+    android:dataExtractionRules="@xml/data_extraction_rules">
+```
+
+In `android/app/src/main/res/xml/data_extraction_rules.xml`:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>
+```
+
+`allowBackup="false"` alone is not enough: on Android 12 and later some
+manufacturers' phones still copy the app's data to a new phone, and the
+`device-transfer` rules are what excludes it. A wallet that backs up other
+data leaves `allowBackup` on and excludes the `sharedpref` domain in both
+sections, and in a `fullBackupContent` file for Android 11 and earlier.
 
 ## 5. Create and open a connector
 
@@ -496,8 +561,19 @@ if (opened is Refused) {
   // connector refuses everything else and leaves the store as it is. To
   // start over, delete the entry through your store and create a new one.
 }
-connector.start(); // polls the mailbox every 2 s; stop() / dispose() end it
+connector.start(); // polls the mailbox; stop() / dispose() end it
 ```
+
+`start()` polls every 2 s during a pairing, while a frame waits to be sent,
+and for 120 s after `start()`, `onForeground()`, a confirmed pairing or a
+frame sent or received; otherwise every 5 s. A poll reads the next mailbox
+id, and goes on while it finds frames. To find frames past ones the directory
+lost, every 60 s one reads the next four ids and those passed over, and at
+the start and every 30 minutes one reads the next 65. Reading an id costs
+9511 bytes (CONNECT §5.2), so an hour with nothing happening costs about
+9.7 MB, and twice that once the session has rekeyed, when each poll reads the
+ids of two epochs. Call `stop()` when the wallet locks or leaves the screen.
+Answers do not wait for a poll.
 
 `network`: `Network.main`, `Network.test`, or `Network.regtest` for a local
 development chain (CONNECT §6.1). Regtest addresses are checked against
@@ -639,6 +715,12 @@ bytes). Pay each address's Orchard receiver into Ironwood, never its
 Sapling or transparent receiver (CONNECT §6.2 rules 1, 7, 9). A `label` is
 the app's name for the payee and is not verified: show it beside the
 address, never instead of it.
+
+Nothing tells the wallet that a request waits: there is no push (CONNECT
+§3), so it learns of one only when it reads the mailbox. Call
+`connector.onForeground()` on `AppLifecycleState.resumed` and when the wallet
+unlocks (with a `ZeconnectSession`, `ZeconnectRequestSurfacer` does the first
+and `openForRequests()` starts polling at the second).
 
 Each pairing names the app's mailbox route in the offer: the directory URL,
 an Oblivious HTTP relay, and the hash of the directory gateway's key

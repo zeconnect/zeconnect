@@ -9,6 +9,13 @@ import 'ffi/zeconnect_ffi.dart';
 /// Where the connector's state lives. The blob holds every session secret:
 /// store it only in Keychain (iOS) or Keystore-wrapped (Android) storage.
 ///
+/// It must stay on this device: no backup, device transfer or synced
+/// keychain may copy it, and one session never runs from two copies. An
+/// older copy brought back encrypts another message under a
+/// ChaCha20-Poly1305 key and nonce already used (CONNECT §3). On iOS use a
+/// `ThisDeviceOnly` Keychain item that is not synchronizable; on Android
+/// exclude the storage from backup and device transfer in the manifest.
+///
 /// [write] replaces the whole blob atomically; the connector relies on that
 /// to keep the session, the fetched-frame inbox, the outbox, the pending
 /// mailbox deletes and the request queue consistent with one another.

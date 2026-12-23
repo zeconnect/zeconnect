@@ -22,6 +22,9 @@ import 'state.dart';
 /// A store that cannot be read, such as a locked one, throws rather than
 /// reading as empty: an open is then refused and nothing stored is
 /// overwritten.
+///
+/// What is written here holds the session: it must stay on this device, out
+/// of backups, device transfers and synced keychains, as [WalletStore] says.
 abstract interface class SecretStrings {
   Future<String?> read(String key);
   Future<void> write(String key, String value);

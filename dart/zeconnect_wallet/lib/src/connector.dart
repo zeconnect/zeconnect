@@ -323,6 +323,10 @@ class WalletConnector extends ChangeNotifier {
   /// Answers HistoryQuery (ACCESS §6, §7).
   final HistoryHandler? history;
   final WalletStore store;
+
+  /// Time between the timer's polls ([start]) while an answer is likely: a
+  /// pairing under way, a frame waiting to be sent, and the [activeFor]
+  /// seconds after activity. At other times polls are [idlePollEvery] apart.
   final Duration pollEvery;
 
   /// How long after reading an offer the wallet waits for message 2, at
@@ -343,6 +347,14 @@ class WalletConnector extends ChangeNotifier {
   /// Clock time of the last poll over every id the session can still open,
   /// null until this run's first session poll.
   int? _lastWidePoll;
+
+  /// Clock time of the last poll over [shortPollWindow] or more ids that
+  /// read all it had to, null until this run's first.
+  int? _lastShortPoll;
+
+  /// Clock time of the last activity: a frame sent or received, a pairing
+  /// confirmed, [start] or [onForeground].
+  int? _lastActive;
 
   WalletPhase phase = WalletPhase.idle;
 
@@ -443,7 +455,11 @@ class WalletConnector extends ChangeNotifier {
   MailboxException? _deleteFailure;
   Uint8List? _saved;
 
+  /// The next timer poll, and the delay it was set with; [_running] from
+  /// [start] to [stop].
   Timer? _timer;
+  Duration _timerDelay = Duration.zero;
+  bool _running = false;
   bool _disposed = false;
 
   /// Set once [open] has read the store; every other action refuses until
@@ -544,6 +560,7 @@ class WalletConnector extends ChangeNotifier {
         lastError = e;
         o = Refused(e);
       }
+      _arm();
       _notify();
       c.complete(o);
     });
@@ -920,6 +937,7 @@ class WalletConnector extends ChangeNotifier {
     if (!_msg1Sent) {
       await mb.put(_msg1!.id, _msg1!.frame);
       _msg1Sent = true;
+      _active();
     }
     // §2.2: once message 1 is stored the app takes its turn. The wallet
     // wakes it and reads nothing more until it is in front again.
@@ -974,9 +992,11 @@ class WalletConnector extends ChangeNotifier {
   /// The wallet is in front again: from a wake ([isWakeExtra],
   /// [isWakeLink]) or because the person switched to it. A pairing of §2.2
   /// waiting for message 2 reads it now; anything else polls as [poll]
-  /// does. A wake carries nothing, so this is all it does.
+  /// does, and the timer's polls are [pollEvery] apart for [activeFor]
+  /// seconds. A wake carries nothing, so this is all it does.
   Future<Outcome<void>> onForeground() {
     _parked = false;
+    _active();
     return poll();
   }
 
@@ -1018,6 +1038,7 @@ class WalletConnector extends ChangeNotifier {
         handoff = false;
         _handedOver = false;
         phase = WalletPhase.paired;
+        _active();
         return Done(ret);
       });
 
@@ -1057,6 +1078,7 @@ class WalletConnector extends ChangeNotifier {
       final f = _outbox.first;
       try {
         await _mailbox(f.relay).put(f.id, f.frame);
+        _active();
       } on MailboxException catch (e) {
         if (!e.idTaken) rethrow;
         lastError = e;
@@ -1301,70 +1323,128 @@ class WalletConnector extends ChangeNotifier {
     if (relay == null) return;
     final now = _clock();
     final window = _pollWindow(now);
-    final ids = s.pollIds(window).ids;
+    final mailbox = _mailbox(relay);
     // An action waiting its turn ends the poll once one id is read: a wide
     // poll over Tor takes tens of seconds, and what it leaves unread stays
     // at the mailbox for the next one.
     var read = 0;
     bool go() => _session == s && _relay == relay && !_disposed && (read == 0 || _waiting == 0);
-    final fetch = _Fetches(_mailbox(relay), ids, getsInFlight, go);
-    try {
-      for (var i = 0; i < ids.length; i++) {
-        if (!go()) return;
-        final id = ids[i];
-        final frame = await fetch.answer(i);
-        read++;
-        if (frame == null) continue;
-        // The frame stays at the mailbox until it is persisted here: a GET
-        // whose answer was lost, or a crash before this save, fetches it
-        // again. Only after the save is it deleted at the mailbox.
-        final f = StoredFrame(relay, id, frame);
-        _inbox.add(f);
-        _deletes.add(MailboxRef(relay, id));
-        await _save();
-        await _flushDeletes();
-        await _process(f);
+    final stored = <String>{}, seen = <String>{};
+    var first = true;
+    // Rounds, until one finds no frame.
+    while (true) {
+      final ids = _roundIds(s, first ? window : nextPollWindow, first: first, stored: stored, seen: seen);
+      var found = false;
+      final fetch = _Fetches(mailbox, ids, getsInFlight, go);
+      try {
+        for (var i = 0; i < ids.length; i++) {
+          if (!go()) return;
+          final id = ids[i];
+          final frame = await fetch.answer(i);
+          read++;
+          if (frame == null) continue;
+          found = true;
+          _active();
+          // The frame stays at the mailbox until it is persisted here: a GET
+          // whose answer was lost, or a crash before this save, fetches it
+          // again. Only after the save is it deleted at the mailbox.
+          final f = StoredFrame(relay, id, frame);
+          _inbox.add(f);
+          _deletes.add(MailboxRef(relay, id));
+          await _save();
+          await _flushDeletes();
+          await _process(f);
+        }
+      } finally {
+        fetch.stop();
       }
-    } finally {
-      fetch.stop();
+      if (_session != s || _disposed) return;
+      // Only a wide poll that read every id counts; one that failed or was
+      // cut short leaves the next poll wide.
+      if (first && window == widePollWindow && _waiting == 0) _lastWidePoll = now;
+      first = false;
+      if (!found) break;
+      // Answers to what was read go out before the next round trip.
+      if (_waiting == 0) await _flush();
     }
-    // Only a wide poll that read every id counts; one that failed or was
-    // cut short leaves the next poll wide.
-    if (window == widePollWindow && go()) _lastWidePoll = now;
-    final live = _session;
-    if (live == null) return;
+    if (window != nextPollWindow) _lastShortPoll = now;
     // Due at the epoch's interval, or when this side's offer has gone 14
     // days unaccepted and is sent again with the same key (§5.3).
-    if (live.rekeyDue(_clock())) {
-      final out = live.startRekey(_clock());
-      _outbox.add(StoredFrame(_relay!, out.id, out.frame));
+    if (s.rekeyDue(_clock())) {
+      final out = s.startRekey(_clock());
+      _outbox.add(StoredFrame(relay, out.id, out.frame));
     }
     // rekey_due records the epoch start on first call; persist it.
     await _save();
     await _flush();
   }
 
-  /// The ids a poll reads: the next [shortPollWindow], or once per run and
-  /// every [widePollEvery] seconds after, every id the session can still
-  /// open (`poll_ids` caps the window at MAX_SKIP + 1, core/src/session.rs).
-  /// A frame lost at the directory (a restart of its store, or retention,
-  /// §3) leaves the next id empty; four lost in a row put every later frame
-  /// past a short poll, and only the wide one reaches them.
-  int _pollWindow(int now) {
-    final last = _lastWidePoll;
-    // A clock set back counts as the interval passed.
-    if (last != null && now >= last && now - last < widePollEvery) return shortPollWindow;
-    return widePollWindow;
+  /// The ids one round of a poll reads, of each live epoch: one epoch, or
+  /// two while the one before the last rekey is kept (§5.3).
+  ///
+  /// The [first] round reads the next [window] ids, and with a window above
+  /// [nextPollWindow] the ids of stored keys, those a later frame passed over
+  /// (§5.2). A later round reads the next id when this poll has not read it
+  /// yet, and once each id a frame of this poll passed over: frames are
+  /// stored in the order they are sent, so by then it holds its frame, or the
+  /// frame is lost. No id is read a third time, so what a directory answers
+  /// cannot keep a poll going.
+  ///
+  /// [stored] and [seen] hold what earlier rounds met, and are added to.
+  static List<Uint8List> _roundIds(Session s, int window,
+      {required bool first, required Set<String> stored, required Set<String> seen}) {
+    final skipped = {for (final id in s.pollIds(0).ids) hexOf(id)};
+    final ids = <Uint8List>[];
+    for (final id in s.pollIds(window).ids) {
+      final key = hexOf(id);
+      if (skipped.contains(key)) {
+        final passedNow = stored.add(key);
+        if (first ? window > nextPollWindow : passedNow) ids.add(id);
+      } else if (seen.add(key)) {
+        ids.add(id);
+      }
+    }
+    return ids;
   }
 
-  /// Ids a regular poll reads.
+  /// The ids a poll starts with (§5.2). A regular poll reads the next id of
+  /// each live epoch, and after a frame the one that follows. A frame lost at
+  /// the directory (a restart of its store, or retention, §3) leaves the next
+  /// id empty for good, so every [shortPollEvery] seconds a poll reads the
+  /// next [shortPollWindow] and the ids of stored keys; and once per run and
+  /// every [widePollEvery] seconds after, one reads every id the session can
+  /// still open (`poll_ids` caps the window at MAX_SKIP + 1,
+  /// core/src/session.rs), for frames past that many lost in a row.
+  int _pollWindow(int now) {
+    if (_due(_lastWidePoll, now, widePollEvery)) return widePollWindow;
+    if (_due(_lastShortPoll, now, shortPollEvery)) return shortPollWindow;
+    return nextPollWindow;
+  }
+
+  /// A clock set back counts as the interval passed.
+  static bool _due(int? last, int now, int every) => last == null || now < last || now - last >= every;
+
+  /// Ids of each live epoch a regular poll starts with.
+  static const int nextPollWindow = 1;
+
+  /// Ids of each live epoch read every [shortPollEvery] seconds.
   static const int shortPollWindow = 4;
+
+  /// Seconds between polls over [shortPollWindow] ids.
+  static const int shortPollEvery = 60;
 
   /// A window above `poll_ids`'s cap, so the session returns all it can open.
   static const int widePollWindow = 1 << 16;
 
   /// Seconds between wide polls in one run.
   static const int widePollEvery = 1800;
+
+  /// Time between the timer's polls while nothing has happened for
+  /// [activeFor] seconds; [pollEvery] when that is longer.
+  static const Duration idlePollEvery = Duration(seconds: 5);
+
+  /// Seconds after activity during which polls are [pollEvery] apart.
+  static const int activeFor = 120;
 
   /// GETs of one poll out at once. Each is a round trip through the
   /// Oblivious HTTP relay; in sequence, a wide poll of `MAX_SKIP` + 1 ids
@@ -1552,22 +1632,59 @@ class WalletConnector extends ChangeNotifier {
 
   // ------------------------------------------------------------- timer
 
-  /// Polls every [pollEvery] until [stop] or [dispose]. A tick while the
-  /// previous tick's poll is queued or running is skipped, so at most one
-  /// timer poll waits ahead of any other action.
+  /// Polls until [stop] or [dispose]: every [pollEvery] during a pairing,
+  /// while a frame waits to be sent, and for [activeFor] seconds after a
+  /// frame was sent or received, a pairing was confirmed, this call or
+  /// [onForeground]; otherwise every [idlePollEvery]. Actions of the wallet
+  /// do not wait for the timer. A tick while the previous tick's poll is
+  /// queued or running is skipped, so at most one timer poll waits ahead of
+  /// any other action.
   void start() {
-    _timer?.cancel();
-    _timer = Timer.periodic(pollEvery, (_) {
-      if (_ticking) return;
-      _ticking = true;
-      poll().whenComplete(() => _ticking = false);
-    });
+    stop();
+    _running = true;
+    _active();
   }
 
   /// A poll started by the timer is queued or running.
   bool _ticking = false;
 
+  void _tick() {
+    _timer = null;
+    _arm();
+    if (_ticking) return;
+    _ticking = true;
+    poll().whenComplete(() => _ticking = false);
+  }
+
+  /// Marks activity: the next [activeFor] seconds poll every [pollEvery].
+  void _active() {
+    _lastActive = _clock();
+    _arm();
+  }
+
+  /// Sets the timer for the next poll; one already set is replaced only when
+  /// polls are now closer together than when it was set.
+  void _arm() {
+    if (!_running || _disposed) return;
+    final delay = _delay;
+    if (_timer != null && delay >= _timerDelay) return;
+    _timer?.cancel();
+    _timerDelay = delay;
+    _timer = Timer(delay, _tick);
+  }
+
+  Duration get _delay {
+    final last = _lastActive;
+    final now = _clock();
+    final fast = phase == WalletPhase.handshaking ||
+        phase == WalletPhase.confirming ||
+        _outbox.isNotEmpty ||
+        (last != null && now >= last && now - last < activeFor);
+    return fast || pollEvery > idlePollEvery ? pollEvery : idlePollEvery;
+  }
+
   void stop() {
+    _running = false;
     _timer?.cancel();
     _timer = null;
   }

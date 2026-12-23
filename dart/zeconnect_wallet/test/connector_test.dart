@@ -323,7 +323,7 @@ void main() {
       for (var i = 0; i < 4; i++)
         await app.request([PaymentSpec(address: orchardUa2, amountZat: 3000 + i, label: null)])
     ];
-    client.getsFailFrom = client.gets + 2; // the short window's four GETs start first
+    client.getsFailFrom = client.gets + 2; // the third id's GET
     final o = await w.poll();
     expect(o, isA<Deferred<void>>());
     expect([for (final r in w.requests) hexOf(r.requestId)], [hexOf(ids[0]), hexOf(ids[1])]);
@@ -1249,6 +1249,7 @@ void main() {
     // honest: a request the app sent whose frame never reached the wallet
     final never = app.requestLost([const PaymentSpec(address: orchardUa2, amountZat: 8, label: null)]);
     await app.queryRequest(never);
+    now += WalletConnector.shortPollEvery; // the poll that reads past the lost frame
     final ev2 = await answerOf(w, app) as EventRequestStatus;
     expect(ev2.answer.state, RequestState.unknown);
     expect(ev2.answer.requestId, never);
