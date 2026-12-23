@@ -935,11 +935,12 @@ epoch e+1, while the previous epoch opens for it whether it has switched
 
 A Revoke can open under the previous epoch while frames sent before it wait
 in the current one, a payment's result among them. A receiver that opens one
-there MUST first read the current epoch's next `MAX_SKIP` + 1 ids, as its
-first poll does (§5.2), again after each read that found a frame, and act on
-what they hold; then it deletes the session. It sends nothing more: a
-RekeyOffer or a query found there has no answer. When the accept itself was
-lost at the directory, the offerer cannot derive the epoch it began, and what
+there MUST first read the current epoch's next `MAX_SKIP` + 1 ids and the ids
+of its stored keys, as its first poll does (§5.2), again after each read in
+which a frame opened, and act on the results and answers they hold; then it
+deletes the session. It sends nothing more, so a RekeyOffer or a query found
+there has no answer, and W drops a request found there unshown. When the
+accept itself was lost at the directory, the offerer cannot derive the epoch it began, and what
 was sent in it is lost with it: the Revoke then opens under the offerer's
 current epoch, and requests without a result stay undecided (§6.3).
 
@@ -1442,8 +1443,9 @@ without it they carry none of them:
 
 **Pairing confirmed.** W MUST send PairingConfirmed once the person confirms
 the pairing on W, in a pairing of §2.2 too, before any other frame of the
-session; a W that declines sends Revoke and no PairingConfirmed. The codes are
-confirmed on each side separately, so A's own confirmation says nothing about
+session. It reads no frame of the session until then, so a RekeyOffer that
+waits is accepted after it; a W that declines sends Revoke and no
+PairingConfirmed. The codes are confirmed on each side separately, so A's own confirmation says nothing about
 W's. To a W that set `lifecycle`, A MUST NOT send
 a payment request of either kind until it has opened a frame from W in this
 session or taken W's return (§2.2); until then it shows that the wallet has
@@ -1461,7 +1463,8 @@ as it would have (§6.3), under the in-doubt rule.
 yet; it MAY send it again. W acts on it by what it has done with the request:
 
 - Pending, and signing not begun: W MUST take it off its approval screen,
-  MUST NOT sign it afterwards, and answers it with status 2.
+  MUST NOT sign it afterwards, and answers it with status 2, or 1 when the
+  person had already declined it.
 - Signing begun, or a transaction signed: the withdrawal changes nothing. W
   answers the request as it would have (§6.3), under the in-doubt rule.
 - Answered already: ignored.
@@ -1474,8 +1477,10 @@ W MUST refuse a RequestWithdraw when it did not set `lifecycle`.
 **Waiting.** To a RequestStatusQuery about a request that is pending and for
 which signing has not begun, W answers state 7, waiting: the txid is all
 zero, the height 0 and every added field empty. A request that expired or was
-withdrawn before signing began is no longer waiting: W answers 2, also before
-its result is sent. State 7 says only what was so when W sealed it: A ignores
+withdrawn before signing began is no longer waiting: W answers as its result
+will say, also before that is sent. Such an answer takes nothing off the
+pending count (§6.2 rule 12): the request is pending until its result, which A
+accepts as any other. State 7 says only what was so when W sealed it: A ignores
 one for a request it holds a result or a txid for. State 7 MUST be refused from
 a W that did not set `lifecycle`; such a W has no answer for this case and
 sends none until the request is decided.

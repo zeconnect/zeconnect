@@ -236,7 +236,7 @@ A result that was lost is recovered with a RequestStatusQuery. When W set
 `lifecycle`, the answer to a query about a swap request in state 0, 3, 4 or 5
 carries `provider`, `deposit_address`, `deposit_memo`, `reference` and `quoted`
 as the SwapPaymentResult does, or all five empty when W no longer holds them.
-W MUST NOT answer with other values than its result carried; A keeps the ones
+W MUST NOT answer with other values than its result carried (`quoted` as a number); A keeps the ones
 it received first. They are empty in
 every other state and for a payment request.
 
