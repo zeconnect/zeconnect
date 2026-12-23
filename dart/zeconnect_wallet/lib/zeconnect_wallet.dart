@@ -16,7 +16,9 @@ export 'src/ffi/zeconnect_ffi.dart'
         ConnectErrorExceptionCrypto,
         ConnectErrorExceptionExpired,
         ConnectErrorExceptionLabel,
+        ConnectErrorExceptionLifecycleUnsupported,
         ConnectErrorExceptionMalformed,
+        ConnectErrorExceptionMemo,
         ConnectErrorExceptionMultiRecipientUnsupported,
         ConnectErrorExceptionNotShielded,
         ConnectErrorExceptionOrchardNeedsNu63,
@@ -48,7 +50,15 @@ export 'src/native.dart';
 export 'src/records.dart';
 export 'src/session.dart';
 export 'src/state.dart'
-    show IncomingAccessRequest, IncomingRequest, IncomingSignIn, IncomingSwapRequest, MemoryWalletStore, WalletStore, hexOf;
+    show
+        IncomingAccessRequest,
+        IncomingRequest,
+        IncomingSignIn,
+        IncomingSwapRequest,
+        MemoryWalletStore,
+        PendingRequest,
+        WalletStore,
+        hexOf;
 export 'src/ui/connect_screen.dart';
 export 'src/ui/keys.dart';
 export 'src/ui/review.dart';

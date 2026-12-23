@@ -89,6 +89,7 @@ ZeconnectSession startZeconnect(MyWallet wallet) {
           maxPayments: 0,
           swaps: false,
           handoffReturn: true,
+          lifecycle: true,
         ),
     },
     secrets: wallet,
@@ -152,6 +153,39 @@ Every string they show, and every reason they send the app, is a member of
 `ZeconnectWalletUi.strings` to translate them. `ZeconnectKeys` names the
 widgets for the wallet's own widget and device tests.
 
+What a wallet that adopts this must do, beyond the hooks below:
+
+- **Hello.** Set `queries` and `lifecycle`. The app then gives each request an
+  end time, can take one back, and hears that the pairing was confirmed and
+  that a request still waits (CONNECT §6.7).
+- **Ledger.** Answer `WalletLedger` from your own scanned state, never from a
+  server; every txid is lower-case hex in explorer byte order:
+
+  | Method | Answers |
+  |---|---|
+  | `Future<Map<String, HistoryTx>> history(String account)` | every transaction by txid: `HistoryTx(minedHeight:, expired:, balanceDelta:)`; throws when it cannot be read |
+  | `bool fullyScanned(String account)` | scanned to the chain tip |
+  | `Future<int> scannedTo(String account)` | the height up to which no block is missing |
+  | `Future<int> expiryHeight(String account)` | the expiry height of a transaction built now |
+  | `Future<List<MinedPayment>> paying(String account, List<(String, int)> outputs)` | the mined transactions, `(txid:, height:)`, that pay every one of these addresses and zatoshi |
+
+  The last three settle a request whose signing was cut off (§6.3, "Doubt
+  ends"). Nothing is signed when `expiryHeight` throws or is not above
+  `scannedTo`. Never build a transaction without an expiry height for a
+  request.
+- **Send.** Build nothing and sign nothing outside the `send` you return: it
+  runs only after the request passed the one gate that stops an expired,
+  withdrawn, answered or ended request.
+- **Memos.** Send each payee the `memo` in `request.payments`, which the review
+  shows whole, and no other.
+- **Swaps.** Give `SwapDeposit.quoted`, the amount the quote delivers, when you
+  know it. The review shows it beside the amount the app says is owed.
+- **Erasing.** Before the wallet or the pairing's account is erased, await
+  `session.disconnect()`: the app hears the outcome of each open request.
+  `Refused` means the pairing is still there. `Deferred` means the end is
+  stored and still to be sent: keep the store, and call `openForRequests()`,
+  until `session.connector!.outboxLength` is 0.
+
 What the hooks of `ZeconnectWalletUi` do:
 
 | Hook | Required | What it does |
@@ -168,8 +202,9 @@ What the screens decide, so the wallet does not:
 - The proposal or quote is taken when a review opens, so the fee shown is
   the fee signed. Until it arrives only Decline acts.
 - Each payee is shown with its amount and address; a label is the app's
-  claim and is shown above the address, never instead of it. The request
-  code of §6.2.1 is shown on both reviews.
+  claim and is shown above the address, never instead of it. Its whole memo
+  and message are shown, and the app's name as the name it gave itself. The
+  request code of §6.2.1 is shown on both reviews.
 - Approving records the request as being signed before `send` runs
   (`payAndAnswer`, `paySwapAndAnswer`); Back is refused until the answer is
   sent. Leaving a review before answering releases the proposal and
@@ -179,7 +214,10 @@ What the screens decide, so the wallet does not:
   anything is signed. A swap approved while the request records cannot be
   read signs nothing and answers nothing (`paySwapAndAnswer` throws
   `RecordsUnreadable`); its review says so and the request stays listed.
-- A request the app ends while its review is open sends nothing.
+- A request that expires, is withdrawn or ends with the pairing while its
+  review is open sends nothing, and the review says which happened. The app
+  hears notBuilt for the first two; one that ended the pairing hears nothing
+  more.
 - One review is open at a time; the next opens when it closes.
 
 Sections 1–3 below add the package and load the native library; sections 4–10
@@ -549,10 +587,12 @@ final connector = WalletConnector(
     maxPayments: 0,       // most payees you sign in one transaction; 0 = no limit
     swaps: false,         // you run USDC swaps for the app (docs/SWAP.md)
     handoffReturn: false, // you return to the app by its link (section 2.2)
+    lifecycle: true,      // you honour end times and withdrawals (section 7); needs queries
   ),
   store: SecureWalletStore('zeconnect.app1'),
   requestStatus: myRequestStatus, // required when queries is true
   txStatus: myTxStatus,           // required when queries is true
+  recordedAnswer: myRecordedAnswer, // required when lifecycle is true (section 7)
 );
 
 final opened = await connector.open();
@@ -565,8 +605,8 @@ connector.start(); // polls the mailbox; stop() / dispose() end it
 ```
 
 `start()` polls every 2 s during a pairing, while a frame waits to be sent,
-and for 120 s after `start()`, `onForeground()`, a confirmed pairing or a
-frame sent or received; otherwise every 5 s. A poll reads the next mailbox
+and for 120 s after `start()`, `onForeground()`, a confirmed pairing, a
+frame sent or a frame from the app; otherwise every 5 s. A poll reads the next mailbox
 id, and goes on while it finds frames. To find frames past ones the directory
 lost, every 60 s one reads the next four ids and those passed over, and at
 the start and every 30 minutes one reads the next 65. Reading an id costs
@@ -611,7 +651,8 @@ await connector.confirm(); // codes match: the session is persisted
 await connector.reject();  // codes differ: the app is told to forget it
 ```
 
-Nothing is written to the store before `confirm()`.
+Nothing is written to the store before `confirm()`. With `lifecycle` it also
+tells the app that you confirmed (§6.7), before anything else is sent or read.
 
 ### Same-device handoff
 
@@ -708,13 +749,23 @@ person that two apps tried to connect at once.
 
 `connector.requests` is the queue for your approval screen, oldest first.
 Each `IncomingRequest` has `requestId`, `uri` (ZIP 321, with any memos) and
-`payments` (address, `amountZat` and `label` for every payee, already
-checked by the core: a Unified Address with an Orchard receiver, your
+`payments` (address, `amountZat`, `label`, `memo` and `message` for every
+payee, already checked by the core: a Unified Address with an Orchard receiver, your
 network, within the app's declared limit, a clean label of at most 96
 bytes). Pay each address's Orchard receiver into Ironwood, never its
 Sapling or transparent receiver (CONNECT §6.2 rules 1, 7, 9). A `label` is
 the app's name for the payee and is not verified: show it beside the
-address, never instead of it.
+address, never instead of it. Show the whole memo, which the payee receives,
+and the whole message; the total and the fee; and `connector.app!.appName` as
+a name the app gave itself (rule 13). Answer `NotBuilt` for a request you
+cannot show whole.
+
+A request can end by itself: it expires, the app withdraws it, or the pairing
+ends. It then leaves `requests`; close its approval screen, which
+`connector.signingBar(requestId)` tells why. Before you sign, call
+`connector.markSigning(requestId)` and sign only on `Done`. It is the one check
+that nothing ended the request meanwhile. Once it passes, signing has begun,
+and only your answer ends the request.
 
 Nothing tells the wallet that a request waits: there is no push (CONNECT
 §3), so it learns of one only when it reads the mailbox. Call
@@ -760,8 +811,9 @@ address its amount, one output per payment, nothing merged, split or added
 besides your change and the fee (CONNECT §6.2 rule 9). If your wallet cannot
 build exactly that transaction, answer `NotBuilt`.
 
-Write down that a request is being signed, durably, before anything
-irreversible happens, and write each answer before you send it. A process
+Write down that a request is being signed, durably, before you call
+`markSigning`, with a height after which nothing you sign for it can be
+mined, and write each answer before you send it. A process
 that dies between signing and answering then finds the request still in
 `connector.requests` on restart (it stays there until answered) together
 with your record, and answers from the record: `BuiltUnsent` (with the
@@ -777,28 +829,59 @@ for (final r in connector.requests) {
 }
 
 for (final r in connector.requests) {
+  if (connector.signingBar(r.requestId) != null) continue;
   final decision = await showApproval(r.payments);
   if (!decision.approved) {
     await myRecords.write(r.requestId, const Declined());
     await connector.answer(r.requestId, const Declined());
     continue;
   }
-  await myRecords.markSigning(r.requestId); // durable, before signing
+  // durable, before signing: the scanned height, the last height the
+  // transaction can be mined at, and what it pays
+  await myRecords.markSigning(r.requestId, await myWallet.signingWindow(r.payments));
+  if (await connector.markSigning(r.requestId) is! Done) {
+    // expired, withdrawn, or the pairing ended: nothing was signed
+    await myRecords.write(r.requestId, const NotBuilt('ended before signing'));
+    continue; // the next poll answers it
+  }
   final built = await myWallet.buildAndSign(r.payments);
   if (!built.ok) {
     // stopped before any transaction was signed
+    await myRecords.write(r.requestId, NotBuilt(built.error));
     await connector.answer(r.requestId, NotBuilt(built.error));
     continue;
   }
   final sent = await myWallet.broadcast(built.tx);
-  await connector.answer(
-    r.requestId,
-    sent.ok
-        ? Broadcast(built.txid)
-        : BuiltUnsent(txid: built.txid, reason: sent.error),
-  );
+  final answer = sent.ok ? Broadcast(built.txid) : BuiltUnsent(txid: built.txid, reason: sent.error);
+  await myRecords.write(r.requestId, answer);
+  await connector.answer(r.requestId, answer);
 }
 ```
+
+A request you did not decide is answered by the connector, from your record:
+one that ended by itself, one an earlier version saved and the rules now
+refuse, and every open one when you disconnect. Record the `NotBuilt` you
+return, so a later status query reads the same:
+
+```dart
+Future<RecordedAnswer> myRecordedAnswer(PendingRequest r, String reason) async {
+  final rec = await myRecords.read(r.requestId); // throwing answers in doubt
+  if (rec == null && !r.signing) {
+    final answer = NotBuilt(reason);
+    await myRecords.write(r.requestId, answer);
+    return (answer: answer, deposit: null);
+  }
+  if (rec == null || rec.signing) {
+    return (answer: BuiltUnsent(txid: rec?.txid, reason: 'interrupted'), deposit: rec?.deposit);
+  }
+  return (answer: rec.answer, deposit: rec.deposit);
+}
+```
+
+`deposit` is a swap's, with `BuiltUnsent` and `Broadcast` only. A swap in doubt
+without one cannot be answered, so it waits; when the pairing ends it is
+answered with `unknownSwapDeposit`, so the app still hears that a deposit may
+have been signed.
 
 | Answer | Use when | The app |
 |---|---|---|
@@ -822,18 +905,22 @@ the app may ask about it later (section 8).
 ### Requests saved by an earlier version
 
 `open()` checks every saved payment request against the current payee rules.
-One with a payee they refuse is never in `requests`; the next poll answers
+One with a payee they refuse, or with a memo or message that version did not
+keep, is never in `requests`; the next poll answers
 it. `ZeconnectSession` sends what your record says, or not built when there
 is no record, since it records a request before it signs. A `WalletConnector`
-of your own asks `refusedRequest(requestId)`; without that handler it uses
+of your own asks `recordedAnswer`; without that handler it uses
 `requestStatus`, and answers built-unsent (in doubt) for a request reported
 unknown. Return `NotBuilt` only when you know nothing was signed.
 
 Saved swap requests are checked the same way. One the rules refuse has
 `refused` set in `swapRequests`: never offer it for approval. The next poll
-answers it when your record says declined or not built; with any other record
-it stays there for you to answer with `answerSwap`, because a built deposit is
-answered with its address. `ZeconnectSession` does both.
+answers it from your record; when that says a deposit was built and not where
+it went, it stays there for you to answer with `answerSwap`.
+
+A pairing saved by a version without `lifecycle` keeps working as it was made:
+its requests have no end time and cannot be withdrawn. An earlier version
+cannot read the state this one saves.
 
 ## 8. Answer status queries
 
@@ -852,7 +939,7 @@ queried txid or send it; matched unreversed, every transaction reads as
 ```dart
 Future<RequestReport> myRequestStatus(Uint8List requestId) async {
   final rec = await myWallet.recordForRequest(requestId); // what you stored when you answered
-  if (rec == null) return const RequestReport(RequestState.unknown);
+  if (rec == null) return const RequestReport(RequestState.unknown); // the connector says waiting when it still is
   if (!rec.signed) {
     return RequestReport(rec.declined ? RequestState.declined : RequestState.notBuilt);
   }
@@ -883,13 +970,21 @@ Future<List<TxReport>> myTxStatus(List<Uint8List> txids) async {
 }
 ```
 
+Return a swap's `SwapDeposit` as `RequestReport(deposit: ...)`, exactly as its
+answer carried it.
+
+A doubt must end (CONNECT §6.3): `settleDoubt` does it for a record that kept a
+`SigningWindow`, once you scanned past the last height the transaction could be
+mined at. It finds the transaction in your history, or says not built.
+`ZeconnectSession` calls it on each query.
+
 **In doubt, answer `builtUnsent` and `unread`.** Those two are the answers
 that cannot make the app pay twice:
 
 | Query | Answer | Only when |
 |---|---|---|
 | request | `declined`, `notBuilt` | you know no signed transaction for it exists |
-| request | `unknown` | you hold no record and never received it; the core refuses `unknown` for a request this session received, and afterwards refuses that request if it arrives |
+| request | `unknown` | you hold no record; the connector answers `waiting` while the request is undecided, the core refuses `unknown` for a request this session received, and afterwards refuses that request if it arrives |
 | request | `builtUnsent` (txid or none) | anything else you cannot place: signed but outcome unknown, or your record cannot be read |
 | request | `broadcast`, `mined`, `expired` | your history shows that transaction so |
 | tx | `absent` | you read your whole history and it holds no such transaction |
@@ -1005,12 +1100,19 @@ mailbox (while handshaking or paired) and gets its answers.
 ## 10. Disconnect
 
 ```dart
-await connector.revoke(); // sends Revoke and deletes the session here
+await connector.revoke(); // answers what is open, sends Revoke, deletes the session here
 ```
+
+It reads the mailbox once, answers every request without a result from
+`recordedAnswer` (section 7), and then revokes, in that order; offline all of
+it is stored and the next poll sends it. Call it also before you erase the
+wallet or the account the pairing pays from.
 
 When the app revokes, the next poll sets `phase` to `WalletPhase.idle`,
 `ended` to `SessionEnd.byApp`, clears the queue and deletes the store
-entry. Rekeys (§5.3) are answered and started automatically, and an offer
+entry. When frames the app sent before its Revoke are still unread, that poll
+reads them first; if it is cut short, `endingByApp` is true, no request is
+offered or passes `markSigning`, and the next poll goes on. Rekeys (§5.3) are answered and started automatically, and an offer
 of yours that goes 14 days unaccepted is sent again with the same key. When
 your accept of the app's offer never reached it, the app's re-sent offer
 draws a copy of the accept, and the session carries on.
@@ -1020,7 +1122,8 @@ draws a copy of the accept, and the session carries on.
 `package:zeconnect_wallet/testing.dart` plays the app: `TestApp` pairs over
 a real mailbox (`startTestMailbox`, the `zeconnect-mailbox` and
 `zeconnect-ohttp-relay` binaries from `$ZC/mailbox`) and sends requests and queries through the same core, so
-your tests import nothing from `src/`:
+your tests import nothing from `src/`. `app.withdraw(id)` takes a request back,
+and `app.request(..., expires: ...)` sets its end time:
 
 ```dart
 import 'package:flutter_test/flutter_test.dart';

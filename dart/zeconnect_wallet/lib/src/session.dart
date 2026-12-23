@@ -41,7 +41,31 @@ abstract interface class WalletLedger {
   /// Whether [account] is scanned to the chain tip: only then is a txid
   /// missing from [history] said to be absent.
   bool fullyScanned(String account);
+
+  /// The height up to which [account] is scanned with no block left out:
+  /// below the start of any range still to be scanned or rescanned.
+  Future<int> scannedTo(String account);
+
+  /// The expiry height of a transaction the wallet would build for [account]
+  /// now; more when signing can take longer than [signingMargin] blocks to
+  /// start, as with a hardware signer. Read before each signing, which needs
+  /// it: when this throws, or gives a height not above [scannedTo], nothing
+  /// is signed and the app hears notBuilt. A transaction with no expiry height
+  /// must not be built for a request (§6.3).
+  Future<int> expiryHeight(String account);
+
+  /// The mined transactions of [account] that pay every one of [outputs],
+  /// (address, zatoshi), each by an output of its own. Asked only to settle a
+  /// request whose signing outcome is unknown, once the account is scanned
+  /// past the height it could be mined at: an empty list tells the app it was
+  /// not paid. Throw when the outputs of a sent transaction cannot be read.
+  Future<List<MinedPayment>> paying(String account, List<(String, int)> outputs);
 }
+
+/// Blocks added to [WalletLedger.expiryHeight] for the time between reading
+/// it and building the transaction: about two hours at 75 s a block. A doubt
+/// is settled no earlier.
+const signingMargin = 100;
 
 /// How a wallet's send of an approved request ended: [end], the txid in
 /// explorer byte order when one is known, and a reason when not broadcast.
@@ -132,6 +156,18 @@ final class RecordStore {
         await _s.write(_key, all.encode());
       });
 
+  /// Records [rec] unless [requestId] has a record already, and returns the
+  /// one that stands: a request is decided once.
+  Future<RequestRecord> putIfAbsent(Uint8List requestId, RequestRecord rec) async {
+    late RequestRecord stands;
+    await _inTurn(() async {
+      final all = await load();
+      stands = all.byId.putIfAbsent(hexOf(requestId), () => rec);
+      if (identical(stands, rec)) await _s.write(_key, all.encode());
+    });
+    return stands;
+  }
+
   /// Deletes every record once every earlier [put] and [clear] has finished.
   Future<void> clear() => _inTurn(() => _s.delete(_key));
 
@@ -176,7 +212,9 @@ class ZeconnectSession extends ChangeNotifier {
     bool Function()? libraryLoaded,
     http.Client Function()? httpClient,
     String? ohttpRelay,
-  })  : _ohttpRelay = ohttpRelay == null ? null : checkOwnRelay(ohttpRelay),
+    @visibleForTesting int Function()? clock,
+  })  : _clock = clock,
+        _ohttpRelay = ohttpRelay == null ? null : checkOwnRelay(ohttpRelay),
         _secrets = secrets,
         _libraryLoaded = libraryLoaded ?? (() => zeconnectLoaded),
         _httpClient = httpClient,
@@ -189,6 +227,7 @@ class ZeconnectSession extends ChangeNotifier {
   final bool Function() _libraryLoaded;
   final http.Client Function()? _httpClient;
   final String? _ohttpRelay;
+  final int Function()? _clock;
   final RecordStore records;
 
   WalletConnector? _connector;
@@ -229,6 +268,10 @@ class ZeconnectSession extends ChangeNotifier {
   /// Payments under way, by request id hex: a second approval of the same
   /// request while one runs waits for its answer and signs nothing.
   final Map<String, Future<Answer>> _paying = {};
+
+  /// Ids recorded as being signed whose [WalletConnector.markSigning] has not
+  /// passed: nothing is signed for them yet.
+  final Set<String> _ungated = {};
   int _reviewsOpen = 0;
   bool _disposed = false;
 
@@ -349,10 +392,11 @@ class ZeconnectSession extends ChangeNotifier {
         wallet: h,
         httpClient: client,
         ohttpRelay: _ohttpRelay,
+        clock: _clock,
         store: _SecretBlobStore(_secrets, keys.connector),
         requestStatus: h.queries ? _requestStatus : null,
         txStatus: h.queries ? _txStatus : null,
-        refusedRequest: _refusedRequest,
+        recordedAnswer: _recordedAnswer,
       );
     } on Object {
       client?.close();
@@ -391,8 +435,8 @@ class ZeconnectSession extends ChangeNotifier {
     final all = await records.load();
     for (final r in c.requests) {
       final rec = all[r.requestId];
-      if (rec == null) continue;
-      await c.answer(r.requestId, answerFromRecord(rec));
+      if (rec == null && !r.signing) continue;
+      await c.answer(r.requestId, rec == null ? _lostRecord : answerFromRecord(rec));
     }
     for (final r in c.swapRequests) {
       final rec = all[r.requestId];
@@ -409,7 +453,7 @@ class ZeconnectSession extends ChangeNotifier {
   /// The oldest request not yet shown on a review screen in this process,
   /// payment requests before swap requests: an [IncomingRequest] or an
   /// [IncomingSwapRequest], never one the rules now refuse
-  /// ([IncomingSwapRequest.refused]). Null while the pairing is not open and
+  /// ([IncomingSwapRequest.refused]) or one whose signing began. Null while the pairing is not open and
   /// recovered, or while a review screen is mounted.
   Object? get nextUnsurfaced {
     final c = _connector;
@@ -417,10 +461,10 @@ class ZeconnectSession extends ChangeNotifier {
       return null;
     }
     for (final r in c.requests) {
-      if (!_surfaced.contains(r.requestIdHex)) return r;
+      if (!r.signing && !_surfaced.contains(r.requestIdHex)) return r;
     }
     for (final r in c.swapRequests) {
-      if (!r.refused && !_surfaced.contains(r.requestIdHex)) return r;
+      if (!r.refused && !r.signing && !_surfaced.contains(r.requestIdHex)) return r;
     }
     return null;
   }
@@ -485,11 +529,14 @@ class ZeconnectSession extends ChangeNotifier {
   /// the return to deliver). [account] pays this app's requests from now on.
   Future<Outcome<HandoffReturn?>> confirm(String account) async {
     final c = _connector!;
+    // Refused by the connector: the account of a pairing it holds stays.
+    if (c.phase != WalletPhase.confirming) return c.confirm();
     await _secrets.write(keys.account, account);
+    // Set first: the connector is paired while it still sends its first frame.
+    this.account = account;
     final o = await c.confirm();
-    if (o is Done) {
-      this.account = account;
-    } else {
+    if (o is! Done) {
+      this.account = null;
       await _secrets.delete(keys.account);
     }
     notifyListeners();
@@ -498,8 +545,15 @@ class ZeconnectSession extends ChangeNotifier {
 
   Future<Outcome<void>> reject() => _connector!.reject();
 
+  /// Ends the pairing ([WalletConnector.revoke]): the app hears of every
+  /// request it has no result for, then that the pairing is over. Call it
+  /// also before the wallet or [account] is erased. The records stay when the
+  /// end could not be saved, since the stored pairing may open again.
   Future<Outcome<void>> disconnect() async {
-    final o = await _connector!.revoke();
+    final c = _connector!;
+    final paired = c.phase == WalletPhase.paired;
+    final o = await c.revoke();
+    if (o is Refused && paired) return o;
     await _secrets.delete(keys.account);
     await records.clear();
     _unrecorded.clear();
@@ -509,23 +563,30 @@ class ZeconnectSession extends ChangeNotifier {
   }
 
   /// Records [answer] for [requestId], then sends it. The record is written
-  /// first so that a status query, or a restart, reads what was answered.
+  /// first so that a status query, or a restart, reads what was answered. A
+  /// request recorded before is answered from that record; one being paid
+  /// is refused ([SigningRefused]).
   Future<Outcome<void>> answer(Uint8List requestId, Answer answer) async {
-    await records.put(requestId, recordFor(answer));
-    return _connector!.answer(requestId, answer);
+    if (_paying.containsKey(hexOf(requestId))) return const Refused(SigningRefused(SigningBar.begun));
+    final rec = await records.putIfAbsent(requestId, recordFor(answer));
+    return _connector!.answer(requestId, answerFromRecord(rec));
   }
 
   /// Records [answer] for swap request [requestId], then sends it with
   /// [deposit] (required with a built answer, refused otherwise).
   Future<Outcome<void>> answerSwap(Uint8List requestId, Answer answer, {SwapDeposit? deposit}) async {
-    await records.put(requestId, recordFor(answer, deposit: deposit));
-    return _connector!.answerSwap(requestId, answer, deposit: deposit);
+    if (_paying.containsKey(hexOf(requestId))) return const Refused(SigningRefused(SigningBar.begun));
+    final rec = await records.putIfAbsent(requestId, recordFor(answer, deposit: deposit));
+    return _connector!.answerSwap(requestId, answerFromRecord(rec), deposit: rec.deposit);
   }
 
   /// Pays approved request [requestId] with [send] and answers the app.
-  /// The request is recorded as being signed before [send] runs; when that
-  /// record cannot be written nothing is sent, [release] runs, and the
-  /// answer is notBuilt. A [send] that throws may have signed: the answer
+  /// The request is recorded as being signed before [send] runs, with the
+  /// height after which nothing signed for it can be mined
+  /// ([WalletLedger.expiryHeight]); when that cannot be read or written
+  /// nothing is sent, [release] runs, and the answer is notBuilt. So it is
+  /// when [WalletConnector.markSigning] refuses the request, read last: it
+  /// expired, was withdrawn, or the pairing ended. A [send] that throws may have signed: the answer
   /// is builtUnsent (§6.3, in doubt). [send] runs at most once per request:
   /// a request already recorded, or answered unrecorded in this process, is
   /// answered again from that record and [release] runs, and an approval
@@ -585,11 +646,27 @@ class ZeconnectSession extends ChangeNotifier {
     Future<Outcome<void>> send_(Answer a, SwapDeposit? d) =>
         deposit == null ? c.answer(requestId, a) : c.answerSwap(requestId, a, deposit: d);
 
+    final key = hexOf(requestId);
+    // Nothing was signed: the answer is notBuilt, held in memory when the
+    // store refuses its record. A status query in this process reads it, and
+    // one after a restart is answered in doubt.
+    Future<Answer> unsigned(String reason) async {
+      final a = NotBuilt(reason);
+      try {
+        await records.put(requestId, recordFor(a));
+      } on Object {
+        _unrecorded[key] = recordFor(a);
+      }
+      await send_(a, null);
+      return a;
+    }
+
     // A request whose signing began is never signed again: its recorded
     // answer is what the app hears (§6.3, no remedy for an overpayment).
-    final RequestRecord? held;
+    RequestRecord? held;
     try {
-      held = _unrecorded[hexOf(requestId)] ?? (await records.load())[requestId];
+      held = _unrecorded[key] ?? (await records.load())[requestId];
+      if (held == null && c.signingBar(requestId) == SigningBar.begun) throw const RecordsUnreadable();
     } on Object {
       // An unreadable store may hold a signing record: nothing is signed,
       // and a payment request is answered in doubt rather than notBuilt
@@ -597,12 +674,33 @@ class ZeconnectSession extends ChangeNotifier {
       // deposit, so a swap request stays queued for a later approval.
       await release?.call();
       if (deposit != null) throw const RecordsUnreadable();
-      const a = BuiltUnsent(reason: recordsUnreadableReason);
-      _unrecorded[hexOf(requestId)] = recordFor(a);
-      await send_(a, null);
-      return a;
+      _unrecorded[key] = recordFor(_lostRecord);
+      await send_(_lostRecord, null);
+      return _lostRecord;
+    }
+    // A deposit the result cannot carry would leave a signed deposit with no
+    // answer the core accepts: refused before anything is recorded or sent.
+    final unreportable = held != null || deposit == null ? null : swapDepositProblem(deposit);
+    if (unreportable != null) {
+      await release?.call();
+      return unsigned(unreportable);
+    }
+    SigningWindow? window;
+    if (held == null) {
+      _ungated.add(key);
+      try {
+        window = await _signingWindow(requestId, deposit);
+        final rec = RequestRecord(RecordState.signing, deposit: deposit, window: window);
+        final stands = await records.putIfAbsent(requestId, rec);
+        if (!identical(stands, rec)) held = stands;
+      } on Object {
+        _ungated.remove(key);
+        await release?.call();
+        return unsigned(notRecordedReason);
+      }
     }
     if (held != null) {
+      _ungated.remove(key);
       await release?.call();
       final a = answerFromRecord(held);
       final built = a is Broadcast || a is BuiltUnsent;
@@ -612,27 +710,28 @@ class ZeconnectSession extends ChangeNotifier {
       await send_(a, built ? held.deposit : null);
       return a;
     }
-    // A deposit the result cannot carry would leave a signed deposit with no
-    // answer the core accepts: refused before anything is recorded or sent.
-    final unreportable = deposit == null ? null : swapDepositProblem(deposit);
-    if (unreportable != null) {
+    // Read last, after everything that can wait: a withdrawal, the end time
+    // or a Revoke that came meanwhile stops the signing here.
+    final gate = await c.markSigning(requestId);
+    _ungated.remove(key);
+    if (gate is! Done) {
       await release?.call();
-      final a = NotBuilt(unreportable);
-      await answerSwap(requestId, a);
-      return a;
-    }
-    try {
-      await records.put(requestId, RequestRecord(RecordState.signing, deposit: deposit));
-    } on Object {
-      // Nothing was signed. The store that refused this write would refuse
-      // the answer's record too, so the answer is sent unrecorded and held
-      // in memory: a status query in this process reads notBuilt, and one
-      // after a restart is answered in doubt.
-      await release?.call();
-      final a = NotBuilt(notRecordedReason);
-      _unrecorded[hexOf(requestId)] = recordFor(a);
-      await send_(a, null);
-      return a;
+      final bar = switch (gate) {
+        Refused(cause: SigningRefused(:final bar)) => bar,
+        _ => null, // the mark could not be stored
+      };
+      if (bar == SigningBar.ended) return const NotBuilt(disconnectedReason);
+      // Answered by the connector meanwhile: its record says how.
+      if (bar == SigningBar.answered) {
+        final now = _unrecorded[key] ?? (await records.load())[requestId];
+        if (now != null && now.state != RecordState.signing) return answerFromRecord(now);
+      }
+      return unsigned(switch (bar) {
+        SigningBar.expired => requestExpiredReason,
+        SigningBar.withdrawn => requestWithdrawnReason,
+        SigningBar.refused => deposit == null ? refusedPayeeReason : refusedSwapReason,
+        _ => notRecordedReason,
+      });
     }
     Answer a;
     try {
@@ -643,17 +742,41 @@ class ZeconnectSession extends ChangeNotifier {
     }
     final d = deposit != null && (a is Broadcast || a is BuiltUnsent) ? deposit : null;
     try {
-      await records.put(requestId, recordFor(a, deposit: d));
+      await records.put(requestId, recordFor(a, deposit: d, window: window));
     } on Object {
       // The store refused the outcome after the send: the answer still goes
       // to the app, held in memory so that a status query or another
       // approval in this process reads it, not the signing record.
-      _unrecorded[hexOf(requestId)] = recordFor(a, deposit: d);
+      _unrecorded[key] = recordFor(a, deposit: d, window: window);
     }
     await send_(a, d);
     return a;
   }
 
+  /// The answer when signing began and the record of it cannot be read.
+  static const _lostRecord = BuiltUnsent(reason: recordsUnreadableReason);
+
+  /// What [settleDoubt] needs if signing [requestId] ends without a recorded
+  /// outcome; null without a [ledger], which a wallet that answers status
+  /// queries has.
+  Future<SigningWindow?> _signingWindow(Uint8List requestId, SwapDeposit? deposit) async {
+    final l = ledger;
+    if (l == null) return null;
+    final acct = account;
+    if (acct == null) throw StateError('no account for this connection');
+    final key = hexOf(requestId);
+    final from = await l.scannedTo(acct);
+    final expiry = await l.expiryHeight(acct);
+    if (expiry <= from) throw StateError('expiryHeight $expiry is not above the scanned height $from');
+    return SigningWindow(from: from, until: expiry + signingMargin, outputs: [
+      if (deposit == null)
+        for (final r in _connector!.requests.where((r) => r.requestIdHex == key))
+          for (final p in r.payments) (p.address, p.amountZat)
+      else
+        for (final r in _connector!.swapRequests.where((r) => r.requestIdHex == key))
+          (deposit.depositAddress, r.payment.zat),
+    ]);
+  }
 
   Future<Map<String, HistoryTx>> _history() async {
     final acct = account;
@@ -661,25 +784,60 @@ class ZeconnectSession extends ChangeNotifier {
     return ledger!.history(acct);
   }
 
-  Future<RequestReport> _requestStatus(Uint8List requestId) async =>
-      requestReport(_unrecorded[hexOf(requestId)] ?? (await records.load())[requestId], _history);
-
-  /// The answer to a restored request the core's rules now refuse: what is
-  /// recorded for it, or notBuilt when nothing is, since [_payOnce] records a
-  /// request before it signs. That answer is recorded too, so a status query
-  /// reads the same.
-  Future<Answer> _refusedRequest(Uint8List requestId) async {
-    final held = _unrecorded[hexOf(requestId)] ?? (await records.load())[requestId];
-    if (held != null) return answerFromRecord(held);
+  Future<RequestReport> _requestStatus(Uint8List requestId) async {
     final key = hexOf(requestId);
-    final swap = _connector?.swapRequests.any((r) => r.requestIdHex == key) ?? false;
-    final a = NotBuilt(swap ? refusedSwapReason : refusedPayeeReason);
+    var rec = _unrecorded[key] ?? (await records.load())[requestId];
+    if (rec != null && rec.inDoubt && !_paying.containsKey(key)) rec = await _settled(key, requestId, rec);
+    return requestReport(rec, _history);
+  }
+
+  /// [rec] once its doubt is settled ([settleDoubt]), recorded so that it
+  /// stays so; [rec] itself while it cannot be.
+  Future<RequestRecord> _settled(String key, Uint8List requestId, RequestRecord rec) async {
+    final acct = account;
+    if (rec.window == null || acct == null || ledger == null) return rec;
+    final others = (await records.load()).byId.entries.followedBy(_unrecorded.entries);
+    final now = await settleDoubt(
+      rec,
+      scannedTo: () => ledger!.scannedTo(acct),
+      paying: (outputs) => ledger!.paying(acct, outputs),
+      claimed: (txid) => others.any((e) => e.key != key && e.value.txid?.toLowerCase() == txid),
+    );
+    if (identical(now, rec)) return rec;
     try {
-      await records.put(requestId, recordFor(a));
+      await records.put(requestId, now);
+      _unrecorded.remove(key);
     } on Object {
-      _unrecorded[hexOf(requestId)] = recordFor(a);
+      _unrecorded[key] = now;
     }
-    return a;
+    return now;
+  }
+
+  /// The answer to a request the person no longer decides: what is recorded
+  /// for it, or notBuilt when nothing is, since [_payOnce] records a request
+  /// and passes [WalletConnector.markSigning] before it signs. That answer is
+  /// recorded too, so a status query reads the same.
+  Future<RecordedAnswer> _recordedAnswer(PendingRequest r, String reason) async {
+    final key = r.requestIdHex;
+    final fresh = recordFor(NotBuilt(reason));
+    RequestRecord rec;
+    if (!r.signing && _ungated.contains(key)) {
+      rec = fresh;
+      try {
+        await records.put(r.requestId, rec);
+      } on Object {
+        _unrecorded[key] = rec;
+      }
+    } else {
+      final held = _unrecorded[key] ?? (await records.load())[r.requestId];
+      if (held == null && r.signing) throw const RecordsUnreadable();
+      try {
+        rec = held ?? await records.putIfAbsent(r.requestId, fresh);
+      } on Object {
+        _unrecorded[key] = rec = fresh;
+      }
+    }
+    return (answer: answerFromRecord(rec), deposit: rec.deposit);
   }
 
   Future<List<TxReport>> _txStatus(List<Uint8List> txids) async {

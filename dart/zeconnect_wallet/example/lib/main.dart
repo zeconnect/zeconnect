@@ -19,6 +19,12 @@ class _DemoWallet implements MyWallet {
   @override
   bool fullyScanned(String account) => false;
   @override
+  Future<int> scannedTo(String account) async => 0;
+  @override
+  Future<int> expiryHeight(String account) async => 40;
+  @override
+  Future<List<MinedPayment>> paying(String account, List<(String, int)> outputs) async => const [];
+  @override
   String get networkName => 'test';
   @override
   String? get accountId => 'demo';

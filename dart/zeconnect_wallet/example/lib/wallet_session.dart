@@ -61,6 +61,7 @@ ZeconnectSession startZeconnect(MyWallet wallet) {
           maxPayments: 0,
           swaps: false,
           handoffReturn: true,
+          lifecycle: true,
         ),
     },
     secrets: wallet,

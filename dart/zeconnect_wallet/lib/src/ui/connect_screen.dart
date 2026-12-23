@@ -294,6 +294,20 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
           const SizedBox(height: 8),
           OutlinedButton(key: ZeconnectKeys.reject, onPressed: _busy ? null : () => _act(_session.reject), child: Text(s.codesDiffer)),
         ];
+      case WalletPhase.paired when c.endingByApp:
+        // The app's Revoke is read; what it sent before is still to be.
+        return [
+          Card(
+            key: ZeconnectKeys.endedByApp,
+            child: Padding(padding: const EdgeInsets.all(16), child: Text(s.endedByApp)),
+          ),
+          const SizedBox(height: 24),
+          OutlinedButton(
+            key: ZeconnectKeys.disconnect,
+            onPressed: _busy ? null : () => _act(_session.disconnect),
+            child: Text(s.disconnect),
+          ),
+        ];
       case WalletPhase.paired:
         final ui = widget.ui;
         return [

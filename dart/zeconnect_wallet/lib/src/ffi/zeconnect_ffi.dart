@@ -3224,7 +3224,7 @@ final class EventRequestWithdrawn extends Event {
 }
 
 /// App side: the person confirmed the pairing on the wallet (§6.7).
-/// Reported for the wallet's first frame; any frame shows as much, so
+/// Reported when no other frame opened before; any frame shows as much, so
 /// `SessionInfo.wallet_confirmed` decides whether a payment request may
 /// be sent.
 final class EventPairingConfirmed extends Event {
@@ -3551,14 +3551,15 @@ final class EventRevoked extends Event {
   int get hashCode => runtimeType.hashCode;
 }
 
-/// The peer revoked in the previous epoch, and frames it sent before may
-/// wait in the current one, a payment's result among them (§5.4). The
+/// The peer revoked, and frames it sent before may be unread, a payment's
+/// result among them (§5.4). The
 /// session is unchanged and the Revoke unread. Fetch every id in
 /// `current` and `stored` of `poll_ids(65)`, `receive` each frame and act
 /// on the results and answers, and fetch again after a round in which a
 /// frame other than the Revoke opened; then call `accept_revoke`. Every
 /// send is refused from here on, answers to queries included; drop a
-/// request found there unshown. Returned again if the Revoke is read again.
+/// request found there unshown. Reading the Revoke again returns this
+/// event again, or `Revoked` once nothing is behind it: leave its id out.
 final class EventRevokeBehind extends Event {
   const EventRevokeBehind();
 
@@ -3603,7 +3604,7 @@ final class EventRekeyed extends Event {
 
 /// A rekey offer dropped by the tie rule or after `RevokeBehind`, a
 /// withdrawal of a request that is answered or was never received, a
-/// repeated PairingConfirmed, or a `Waiting` for a request that has a
+/// PairingConfirmed after another frame opened, or a `Waiting` for a request that has a
 /// result (§6.7).
 final class EventIgnored extends Event {
   const EventIgnored();
@@ -7461,8 +7462,8 @@ class ZeconnectFfiFfi {
     } catch (err) {
       throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_method_session_accept_revoke`: $err');
     }
-    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_accept_revoke != 36748) {
-      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_accept_revoke`: expected 36748, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_accept_revoke');
+    if (_checksum_uniffi_zeconnect_ffi_checksum_method_session_accept_revoke != 59976) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_method_session_accept_revoke`: expected 59976, got $_checksum_uniffi_zeconnect_ffi_checksum_method_session_accept_revoke');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_method_session_answer_address;
     try {
@@ -12863,8 +12864,8 @@ final class Session {
     return _bindings().sessionCreateFromBytes(saved);
   }
 
-  /// Deletes the session keys on the peer's Revoke of the previous epoch,
-  /// once the current epoch's frames are read (`Event::RevokeBehind`).
+  /// Deletes the session keys on the peer's Revoke, once the frames behind
+  /// it are read (`Event::RevokeBehind`).
   /// Refused unless that event was returned since the session was made or
   /// loaded.
   void acceptRevoke() {

@@ -16,7 +16,7 @@ import 'package:zeconnect_wallet/src/handoff_channel.dart' show handoffChannelNa
 import 'package:zeconnect_wallet/testing.dart';
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
-import 'session_test.dart' show Ledger, Secrets, explorer, hello;
+import 'session_test.dart' show Ledger, Secrets, clockSkew, explorer, hello;
 import 'support.dart';
 
 const port = int.fromEnvironment('ZECONNECT_SCREENS_TEST_PORT', defaultValue: 18799);
@@ -27,7 +27,7 @@ const channel = MethodChannel(handoffChannelName);
 TestDefaultBinaryMessenger get messenger => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 const deposit = SwapDeposit(provider: 'provider-one', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
 const usdc = SwapPaymentSpec(
-    zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+    zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana', expires: 0);
 
 /// A store whose deletes can be refused, as a locked one refuses them.
 class LockedSecrets extends Secrets {
@@ -223,7 +223,7 @@ void main() {
     addTearDown(t.view.reset);
     HttpOverrides.global = null;
     inflight = null;
-    return ZeconnectSession(hello: hello, secrets: s ?? Secrets(), ledger: Ledger());
+    return ZeconnectSession(hello: hello, secrets: s ?? Secrets(), ledger: Ledger(), clock: () => wallClock() + clockSkew);
   }
 
   /// Ends the test's session: the tree first, so no screen outlives it.
@@ -260,6 +260,11 @@ void main() {
     final app = await toCode(t, z, ui, canSurface: canSurface);
     await t.tap(find.byKey(ZeconnectKeys.confirm));
     await drive(t, () => z.connector!.phase == WalletPhase.paired);
+    // The first frame of the pairing is sent before Disconnect acts.
+    await drive(t, () {
+      final b = find.byKey(ZeconnectKeys.disconnect).evaluate();
+      return b.isNotEmpty && (b.single.widget as OutlinedButton).onPressed != null;
+    });
     expect(find.byKey(ZeconnectKeys.paired), findsOneWidget);
     return app;
   }
@@ -872,6 +877,50 @@ void main() {
       await end(t, z, app);
     });
 
+    for (final (name, text) in [
+      ('expires', 'This request expired. Nothing was sent.'),
+      ('is withdrawn', 'Test App took this request back. Nothing was sent.'),
+    ]) {
+      testWidgets('a request that $name under the review closes it, says which, and answers notBuilt', (t) async {
+        final z = newSession(t);
+        final ui = Wallet();
+        final app = await paired(t, z, ui);
+        final id = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+        await drive(t, () => find.byKey(ZeconnectKeys.approve).evaluate().isNotEmpty, poll: z);
+        if (name == 'expires') {
+          clockSkew = 3601;
+          addTearDown(() => clockSkew = 0);
+        } else {
+          await t.runAsync(() => app.withdraw(id));
+        }
+        await drive(t, () => find.byKey(ZeconnectKeys.requestGone).evaluate().isNotEmpty, poll: z);
+        expect(textOf(t, ZeconnectKeys.requestGone), text);
+        expect((ui.sends.length, ui.released), (0, 1));
+        final ev = await appEvent(t, app);
+        expect((ev! as EventPaymentResult).result.status, ResultStatus.notBuilt);
+        clockSkew = 0;
+        await end(t, z, app);
+      });
+    }
+
+    testWidgets('a request that expired since the last poll is not paid on approval', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.approve).evaluate().isNotEmpty, poll: z);
+      z.pause();
+      await drive(t, () => inflight == null);
+      clockSkew = 3601;
+      addTearDown(() => clockSkew = 0);
+      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await drive(t, () => find.byKey(ZeconnectKeys.statusTitle).evaluate().isNotEmpty);
+      expect(find.text('This request expired. Nothing was sent.'), findsOneWidget);
+      expect(ui.sends, isEmpty);
+      clockSkew = 0;
+      await end(t, z, app);
+    });
+
     testWidgets('an answer whose record cannot be written is not sent; the person can try again', (t) async {
       final s = Secrets();
       final z = newSession(t, s);
@@ -914,7 +963,8 @@ void main() {
           zat: 718453,
           asset: 'near:mainnet/nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1',
           recipient: 'alice%5Fbob.near',
-          label: '');
+          label: '',
+          expires: 0);
       final (app, _) = await swapReview(t, z, ui, spec: near);
       expect(textOf(t, ZeconnectKeys.swapRecipient), 'alice_bob.near');
       await end(t, z, app);

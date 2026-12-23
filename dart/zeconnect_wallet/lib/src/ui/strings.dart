@@ -4,6 +4,7 @@
 /// [ZeconnectWalletUi.strings].
 library;
 
+import '../connector.dart' show SigningBar;
 import '../ffi/zeconnect_ffi.dart'
     show
         ConnectErrorExceptionExpired,
@@ -108,11 +109,18 @@ class ZeconnectStrings {
 
   String get reviewPaymentTitle => 'Review payment';
   String asksToPay(String app) => '$app asks you to pay, in one transaction:';
+  /// §6.2 rule 13: the name is the app's own claim.
+  String appClaim(String app) => '“$app” is the name the app gave itself.';
   String get requestCode => 'Request code';
   String requestCodeHint(String app) => '$app shows the same code beside this request.';
   String get amount => 'Amount';
   String get to => 'To';
   String namedBy(String app) => 'Named by $app';
+  /// The whole memo, which the payee receives (§6.2 rule 13).
+  String get memo => 'Memo, sent to the payee';
+
+  /// The app's text for the payer, sent to nobody.
+  String messageFrom(String app) => 'Message from $app';
   String get showFullAddress => 'Show full address';
   String get showShortAddress => 'Show less';
   String get networkFee => 'Network fee';
@@ -123,6 +131,15 @@ class ZeconnectStrings {
   String get decline => 'Decline';
   String cannotPay(String wallet, String reason) => '$wallet cannot pay this request: $reason';
   String get requestGone => 'This request is no longer open. Nothing was sent.';
+  String get requestExpired => 'This request expired. Nothing was sent.';
+  String requestWithdrawn(String app) => '$app took this request back. Nothing was sent.';
+
+  /// Why an open review closed, or a request was not signed.
+  String requestEnded(SigningBar? how, String app) => switch (how) {
+        SigningBar.expired => requestExpired,
+        SigningBar.withdrawn => requestWithdrawn(app),
+        _ => requestGone,
+      };
 
   /// The answer's record could not be written, so it was not sent.
   String get answerNotSaved => 'The answer could not be saved, so it was not sent. Try again.';
@@ -147,6 +164,8 @@ class ZeconnectStrings {
   String get youSend => 'You send';
   String get provider => 'Provider';
   String get recipientReceives => 'Recipient receives (quoted)';
+  /// Beside [recipientReceives], in units of the same asset (SWAP §2 rule 6).
+  String owedSays(String app) => 'Owed, according to $app';
   String get depositAddress => 'Deposit address';
   String get refundsGoTo => 'Refunds go to';
   String get swapIsPublic => 'Public: the deposit to the provider is visible on the Zcash chain, '

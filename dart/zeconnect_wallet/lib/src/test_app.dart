@@ -128,26 +128,41 @@ class TestApp {
   /// the pairing (§2.2, Android).
   bool confirmReturnText(String retText) => pairing!.confirmHandoffExtra(retText);
 
-  /// Sends a payment request; returns its request id.
-  Future<Uint8List> request(List<PaymentSpec> payments) async {
-    final sent = session!.requestPayment(payments);
+  /// The end time of a request sent to a wallet that declared `lifecycle`:
+  /// [seconds] from now; 0 to any other (§6.7).
+  int expiresIn(int seconds) => session!.info().wallet.lifecycle ? now() + seconds : 0;
+
+  /// Sends a payment request that expires at [expires], an hour from now when
+  /// null; returns its request id.
+  Future<Uint8List> request(List<PaymentSpec> payments, {int? expires}) async {
+    final sent = session!.requestPayment(payments, expires ?? expiresIn(3600));
     await mailbox.put(sent.outgoing.id, sent.outgoing.frame);
     return sent.requestId;
   }
 
-  /// Sends a swap payment request (SWAP §2); returns its request id.
+  /// Sends a swap payment request (SWAP §2), with an `expires` of 0 replaced
+  /// by an hour from now when the wallet takes one; returns its request id.
   Future<Uint8List> requestSwap(SwapPaymentSpec payment) async {
-    final sent = session!.requestSwapPayment(payment);
+    final sent = session!
+        .requestSwapPayment(payment.expires == 0 ? payment.copyWith(expires: expiresIn(3600)) : payment);
     await mailbox.put(sent.outgoing.id, sent.outgoing.frame);
     return sent.requestId;
+  }
+
+  /// Takes back a request without a result (§6.7).
+  Future<void> withdraw(Uint8List requestId) async {
+    final out = session!.withdrawRequest(RequestId(requestId: requestId));
+    await mailbox.put(out.id, out.frame);
   }
 
   /// The next event, or null when nothing arrives in [tries] polls 25 ms
-  /// apart. A rekey reply is sent.
+  /// apart. A rekey reply is sent. PairingConfirmed is taken and not
+  /// returned: `session.info().walletConfirmed` is true from then on.
   Future<Event?> nextEvent({int tries = 40}) async {
     final s = session!;
     for (var i = 0; i < tries; i++) {
-      for (final id in s.pollIds(4).ids) {
+      final p = s.pollIds(4);
+      for (final id in [...p.previous, ...p.stored, ...p.current]) {
         final f = await mailbox.get(id);
         if (f == null) continue;
         final ev = s.receive(Fetched(id: id, frame: f));
@@ -155,6 +170,7 @@ class TestApp {
         if (ev is EventRekeyed && ev.reply != null) {
           await mailbox.put(ev.reply!.id, ev.reply!.frame);
         }
+        if (ev is EventPairingConfirmed) continue;
         return ev;
       }
       await Future<void>.delayed(const Duration(milliseconds: 25));

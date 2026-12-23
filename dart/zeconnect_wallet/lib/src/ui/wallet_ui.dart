@@ -76,7 +76,8 @@ final class PreparedSwap {
   final String assetName;
 
   /// What the provider quotes the recipient receives, in the wallet's
-  /// words (SWAP §2 rule 6).
+  /// words (SWAP §2 rule 6). The amount alone, as a number, goes to the app in
+  /// [SwapDeposit.quoted].
   final String quotedReceive;
 
   /// The deposit transaction's network fee, in zatoshi.

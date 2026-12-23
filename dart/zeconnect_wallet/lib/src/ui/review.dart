@@ -95,8 +95,11 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
   Answer? answered;
 
   /// The request ended under the review (the app revoked, the wallet
-  /// disconnected): nothing more is sent.
+  /// disconnected, it expired or was withdrawn): nothing more is sent.
   bool gone = false;
+
+  /// How it ended, when it expired or the app withdrew it.
+  SigningBar? how;
 
   /// The proposal was handed to [pay] or released: never released again.
   bool _settled = false;
@@ -136,7 +139,12 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
   void _onSession() {
     if (!mounted || gone || sending || answered != null || queued) return;
     _release();
-    setState(() => gone = true);
+    setState(_end);
+  }
+
+  void _end() {
+    gone = true;
+    how = session.connector?.signingBar(requestId);
   }
 
   void _release() {
@@ -176,7 +184,7 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
       prepared = p;
       cannot = why;
       preparing = false;
-      gone = gone || ended;
+      if (ended && !gone) _end();
     });
   }
 
@@ -212,7 +220,7 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     final p = prepared as P;
     if (!queued) {
       _release();
-      setState(() => gone = true);
+      setState(_end);
       return;
     }
     final late = refusal(p);
@@ -251,7 +259,7 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     return PopScope(
       canPop: !sending || a != null || unanswered,
       child: gone
-          ? _Ended(strings: s)
+          ? _Ended(strings: s, body: s.requestEnded(how, appName))
           : unanswered
               ? _StatusScaffold(
                   icon: Icons.error_outline,
@@ -295,6 +303,8 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
             Text(lead, textAlign: TextAlign.center, style: t.textTheme.bodyLarge),
+            Text(s.appClaim(appName),
+                key: ZeconnectKeys.appClaim, textAlign: TextAlign.center, style: t.textTheme.bodySmall),
             if (code case final c?) ...[
               const SizedBox(height: 12),
               _RequestCode(code: c, hint: s.requestCodeHint(appName), label: s.requestCode),
@@ -442,6 +452,7 @@ class _SwapReviewState extends _ReviewState<ZeconnectSwapReview, PreparedSwap> {
               _Row(label: s.provider, value: p.providerName ?? p.deposit.provider, valueKey: ZeconnectKeys.swapProvider),
               _SwapAsset(name: p.assetName, id: r.asset, strings: s),
               _Row(label: s.recipientReceives, value: p.quotedReceive, valueKey: ZeconnectKeys.swapQuoted),
+              if (r.owed.isNotEmpty) _Row(label: s.owedSays(appName), value: r.owed, valueKey: ZeconnectKeys.swapOwed),
               _Row(label: s.depositAddress, value: p.deposit.depositAddress, valueKey: ZeconnectKeys.swapDeposit, long: true),
               if (p.refundAddress case final refund?) _Row(label: s.refundsGoTo, value: refund, long: true),
               const Divider(height: 1),
@@ -511,6 +522,16 @@ class _PayeeState extends State<_Payee> {
                 child: Text(_full ? s.showShortAddress : s.showFullAddress),
               ),
             ),
+            if (p.memo case final memo?) ...[
+              Text(s.memo, style: t.textTheme.labelMedium),
+              SelectableText(memo, key: ZeconnectKeys.payeeMemo(widget.index), style: t.textTheme.bodyMedium),
+              const SizedBox(height: 8),
+            ],
+            if (p.message case final message?) ...[
+              Text(s.messageFrom(widget.appName), style: t.textTheme.labelMedium),
+              SelectableText(message, key: ZeconnectKeys.payeeMessage(widget.index), style: t.textTheme.bodyMedium),
+              const SizedBox(height: 8),
+            ],
           ],
         ),
       ),
@@ -635,14 +656,15 @@ class _Notice extends StatelessWidget {
 
 /// The request ended while the review was open; nothing was sent.
 class _Ended extends StatelessWidget {
-  const _Ended({required this.strings});
+  const _Ended({required this.strings, required this.body});
   final ZeconnectStrings strings;
+  final String body;
 
   @override
   Widget build(BuildContext context) => _StatusScaffold(
         icon: Icons.link_off,
         title: strings.notSentTitle,
-        body: strings.requestGone,
+        body: body,
         bodyKey: ZeconnectKeys.requestGone,
         done: strings.done,
       );

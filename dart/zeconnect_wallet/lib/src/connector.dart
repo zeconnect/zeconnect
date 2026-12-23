@@ -105,6 +105,7 @@ final class SwapDeposit {
     required this.depositAddress,
     this.depositMemo = '',
     this.reference = '',
+    this.quoted = '',
   });
 
   /// The provider's name, 1..=64 bytes.
@@ -118,6 +119,12 @@ final class SwapDeposit {
 
   /// The provider's id for the swap, or empty when the deposit address is it.
   final String reference;
+
+  /// What the quote delivers to the recipient, in whole units of the asset: a
+  /// decimal amount such as `12.5`, at most 40 characters; empty when the
+  /// wallet does not know it. Sent only to an app paired while the wallet
+  /// declared `lifecycle`.
+  final String quoted;
 }
 
 /// What the wallet's own record says became of a request (§6.4), as a
@@ -125,12 +132,14 @@ final class SwapDeposit {
 ///
 /// [txid] is 32 bytes in explorer byte order (§6.3): required for
 /// broadcast, mined and expired; the built id or null for builtUnsent;
-/// null otherwise. [height] is the block height, for mined only.
+/// null otherwise. [height] is the block height, for mined only. [deposit]
+/// is a swap's, exactly as its answer carried it, in the states where a
+/// deposit was built; null when the wallet no longer holds it.
 final class RequestReport {
-  const RequestReport(this.state, {this.txid, this.height = 0});
+  const RequestReport(this.state, {this.txid, this.height = 0, this.deposit});
 
   /// The answer of a wallet that cannot tell: built, not sent, no txid.
-  const RequestReport.inDoubt()
+  const RequestReport.inDoubt({this.deposit})
       : state = RequestState.builtUnsent,
         txid = null,
         height = 0;
@@ -138,6 +147,7 @@ final class RequestReport {
   final RequestState state;
   final Uint8List? txid;
   final int height;
+  final SwapDeposit? deposit;
 }
 
 /// Where one transaction stands in the wallet's history (§6.5), as a
@@ -161,12 +171,59 @@ final class TxReport {
 /// record. Throwing answers [RequestReport.inDoubt].
 typedef RequestStatusHandler = Future<RequestReport> Function(Uint8List requestId);
 
-/// Answers a request restored from the store that the core's rules now
-/// refuse, and which is therefore never offered in [WalletConnector.requests]:
-/// what the wallet's record says it answered or signed, or [NotBuilt] when
-/// the wallet knows it signed nothing for [requestId]. Throwing, or an answer
-/// the core refuses, is sent as [BuiltUnsent] with no txid (§6.3, in doubt).
-typedef RefusedRequestHandler = Future<Answer> Function(Uint8List requestId);
+/// An answer from the wallet's record, with a built swap's deposit.
+typedef RecordedAnswer = ({Answer answer, SwapDeposit? deposit});
+
+/// Answers a request the person no longer decides: it expired or was
+/// withdrawn before signing began, the core's rules now refuse it, or the
+/// pairing is being ended. The answer is what the wallet's record says it
+/// answered or signed, a built swap's with its deposit; [BuiltUnsent] when
+/// signing began ([PendingRequest.signing]) and nothing after it is recorded;
+/// and [NotBuilt] with [reason] when the wallet knows it signed nothing. Record
+/// that [NotBuilt] before returning it, so [WalletConnector.requestStatus]
+/// says the same later.
+///
+/// Throwing, or a built answer the core refuses, is in doubt (§6.3). An
+/// in-doubt swap needs a deposit to be answered; without one it stays pending
+/// until the pairing ends, and is then answered with [unknownSwapDeposit].
+typedef RecordedAnswerHandler = Future<RecordedAnswer> Function(PendingRequest request, String reason);
+
+/// Sent with the in-doubt answer to a swap whose deposit the wallet cannot
+/// name when it ends the pairing. The app must hear that a deposit may have
+/// been signed, and a result in doubt cannot leave these fields empty
+/// (SWAP §2).
+const unknownSwapDeposit = SwapDeposit(provider: 'unknown', depositAddress: 'unknown');
+
+/// Why a request cannot be signed ([WalletConnector.markSigning]).
+enum SigningBar {
+  /// Its end time passed before signing began (§6.7).
+  expired,
+
+  /// The app took it back before signing began (§6.7).
+  withdrawn,
+
+  /// It has its answer, or this session never received it.
+  answered,
+
+  /// The pairing ended, or the app's Revoke was opened (§5.4).
+  ended,
+
+  /// Signing already began: a transaction for it may exist.
+  begun,
+
+  /// Restored, and the core's rules now refuse it.
+  refused,
+}
+
+/// [WalletConnector.markSigning] refused a request: nothing may be signed
+/// for it.
+final class SigningRefused implements Exception {
+  const SigningRefused(this.bar);
+  final SigningBar bar;
+
+  @override
+  String toString() => 'SigningRefused: ${bar.name}';
+}
 
 /// Answers, for each of [txids] (explorer byte order) and in that order,
 /// where it stands in the wallet's history. Throwing, or returning a list
@@ -179,6 +236,12 @@ const refusedPayeeReason = 'The wallet can no longer pay an address in this requ
 
 /// The reason sent for a restored swap request the core's rules now refuse.
 const refusedSwapReason = 'The wallet can no longer make this swap.';
+
+/// The reasons sent with a request answered not built because it ended before
+/// signing began (§5.4, §6.7).
+const requestExpiredReason = 'The request expired before it was signed.';
+const requestWithdrawnReason = 'The app withdrew the request before it was signed.';
+const disconnectedReason = 'The wallet disconnected before signing.';
 
 /// Module bits of ACCESS §2.1.
 abstract final class AccessModule {
@@ -265,7 +328,7 @@ class WalletConnector extends ChangeNotifier {
     this.approveTimeout = const Duration(seconds: 120),
     this.requestStatus,
     this.txStatus,
-    this.refusedRequest,
+    this.recordedAnswer,
     this.accessModules = 0,
     this.sessionAddress,
     this.history,
@@ -277,6 +340,9 @@ class WalletConnector extends ChangeNotifier {
     if (ohttpRelay != null) checkOwnRelay(ohttpRelay);
     if (wallet.queries && (requestStatus == null || txStatus == null)) {
       throw ArgumentError('a wallet that declares queries answers them: pass requestStatus and txStatus');
+    }
+    if (wallet.lifecycle && recordedAnswer == null) {
+      throw ArgumentError('a wallet that declares lifecycle answers requests that end by themselves: pass recordedAnswer');
     }
     if (accessModules & ~AccessModule.known != 0) {
       throw ArgumentError.value(accessModules, 'accessModules', 'names a module this package does not carry');
@@ -306,10 +372,10 @@ class WalletConnector extends ChangeNotifier {
   /// `queries`.
   final TxStatusHandler? txStatus;
 
-  /// Answers a restored request the core's rules now refuse. Without it the
-  /// answer is [requestStatus]'s, where a request it reports unknown is in
-  /// doubt; without either it is in doubt.
-  final RefusedRequestHandler? refusedRequest;
+  /// Answers a request the person no longer decides; required when [wallet]
+  /// declares `lifecycle`. Without it the answer is [requestStatus]'s, where a
+  /// request it reports unknown is in doubt; without either it is in doubt.
+  final RecordedAnswerHandler? recordedAnswer;
 
   /// The modules of ACCESS §2.1 this wallet offers ([AccessModule] bits);
   /// nonzero only with a hello that declares `access`. Each needs its
@@ -352,7 +418,7 @@ class WalletConnector extends ChangeNotifier {
   /// read all it had to, null until this run's first.
   int? _lastShortPoll;
 
-  /// Clock time of the last activity: a frame sent or received, a pairing
+  /// Clock time of the last activity: a frame sent, or received and opened, a pairing
   /// confirmed, [start] or [onForeground].
   int? _lastActive;
 
@@ -432,13 +498,20 @@ class WalletConnector extends ChangeNotifier {
   final List<IncomingRequest> _requests = [];
 
   /// Restored requests with a payee the core's rules refuse: never offered,
-  /// answered by the next [poll] ([refusedRequest]).
+  /// answered by the next [poll] ([recordedAnswer]).
   final List<IncomingRequest> _refused = [];
   final List<IncomingSwapRequest> _swapRequests = [];
 
-  /// Ids of refused swap requests whose record was read since [open] and
-  /// shows no answer the next [poll] can give without a deposit.
+  /// Ids of swap requests whose record was read since [open] and shows a
+  /// built deposit without saying where it went: left for the host to answer.
   final Set<String> _swapsForHost = {};
+
+  /// Why each request ended that this run answered by itself, by id hex.
+  final Map<String, SigningBar> _ended = {};
+
+  /// The app's Revoke, held while frames sent before it are unread
+  /// ([WalletState.revoke]).
+  StoredFrame? _revoke;
   final List<IncomingAccessRequest> _accessRequests = [];
 
   /// Restored AccessRequests naming no module this wallet offers and the
@@ -467,13 +540,81 @@ class WalletConnector extends ChangeNotifier {
   bool _opened = false;
   Future<void> _tail = Future.value();
 
-  /// Requests waiting for the person's decision, oldest first.
-  List<IncomingRequest> get requests => List.unmodifiable(_requests);
+  /// Requests waiting for the person's decision or being signed, oldest
+  /// first. One that expired or was withdrawn before signing began is not
+  /// among them ([signingBar] says which); the next [poll] answers it.
+  List<IncomingRequest> get requests => List.unmodifiable(_requests.where(_open));
 
-  /// Swap payment requests waiting for the person's decision, oldest first
-  /// (SWAP §2). Only arrive when [wallet] declares `swaps`. One with
-  /// [IncomingSwapRequest.refused] set is not for the person to approve.
-  List<IncomingSwapRequest> get swapRequests => List.unmodifiable(_swapRequests);
+  /// Swap payment requests, as [requests] (SWAP §2). Only arrive when
+  /// [wallet] declares `swaps`. One with [IncomingSwapRequest.refused] set is
+  /// not for the person to approve.
+  List<IncomingSwapRequest> get swapRequests => List.unmodifiable(_swapRequests.where(_open));
+
+  bool _open(PendingRequest r) => r.signing || (!r.withdrawn && !_expired(r));
+
+  /// §6.7: expired when the clock reads more than `expires`.
+  bool _expired(PendingRequest r) => r.expires != 0 && _clock() > r.expires;
+
+  PendingRequest? _pending(String idHex) {
+    for (final r in _requests.cast<PendingRequest>().followedBy(_swapRequests)) {
+      if (r.requestIdHex == idHex) return r;
+    }
+    return null;
+  }
+
+  /// Why nothing may be signed for [requestId] now; null when [markSigning]
+  /// would pass it. An open approval screen reads it to say how the request
+  /// ended.
+  SigningBar? signingBar(Uint8List requestId) {
+    final key = hexOf(requestId);
+    final r = _pending(key);
+    if (r == null) {
+      if (_ended[key] case final how?) return how;
+      if (_session == null || _revoke != null) return SigningBar.ended;
+      return _refused.any((r) => r.requestIdHex == key) ? SigningBar.refused : SigningBar.answered;
+    }
+    if (r.signing) return SigningBar.begun;
+    if (r.withdrawn) return SigningBar.withdrawn;
+    if (_expired(r)) return SigningBar.expired;
+    return r is IncomingSwapRequest && r.refused ? SigningBar.refused : null;
+  }
+
+  /// The one gate before signing, for both kinds of request: call it after
+  /// the person approved and after recording what the answer needs, and begin
+  /// to sign only on [Done]. It takes its turn after every frame already
+  /// read, and reads the clock then. [Refused] with [SigningRefused] says why
+  /// nothing may be signed.
+  ///
+  /// Once passed, signing has begun: the mark is stored before this returns,
+  /// neither expiry nor a withdrawal changes the request any more (§6.7), and
+  /// a second call is refused.
+  Future<Outcome<void>> markSigning(Uint8List requestId) => _act(() async {
+        final bar = signingBar(requestId);
+        if (bar != null) throw SigningRefused(bar);
+        final r = _pending(hexOf(requestId))!;
+        _replace(r, r.marked(signing: true));
+        try {
+          await _save();
+        } on Object {
+          _replace(_pending(r.requestIdHex)!, r);
+          rethrow;
+        }
+        return const Done(null);
+      });
+
+  void _replace(PendingRequest old, PendingRequest now) {
+    switch (now) {
+      case IncomingRequest():
+        _requests[_requests.indexWhere((r) => identical(r, old))] = now;
+      case IncomingSwapRequest():
+        _swapRequests[_swapRequests.indexWhere((r) => identical(r, old))] = now;
+    }
+  }
+
+  /// The app revoked, and the last frames it sent before are still to be read
+  /// (§5.4): nothing is offered, signed or sent, and the session ends when a
+  /// [poll] has read them.
+  bool get endingByApp => _revoke != null;
 
   /// AccessRequests waiting for the person, oldest first (ACCESS §2.2). Show
   /// one screen per request listing each module of [IncomingAccessRequest.modules]
@@ -557,7 +698,7 @@ class WalletConnector extends ChangeNotifier {
         lastError = e;
         o = Deferred(e);
       } on Object catch (e) {
-        lastError = e;
+        if (e is! SigningRefused) lastError = e;
         o = Refused(e);
       }
       _arm();
@@ -595,6 +736,7 @@ class WalletConnector extends ChangeNotifier {
       signIns: _signIns,
       sessionAddress: _session == null ? null : _sessionAddress,
       pairedAt: _session == null ? null : _pairedAt,
+      revoke: _session == null ? null : _revoke,
     );
     if (st.isEmpty) {
       if (_saved != null) {
@@ -656,7 +798,8 @@ class WalletConnector extends ChangeNotifier {
             (_payable(r, info.wallet) ? _requests : _refused).add(r);
           }
           for (final r in st.swapRequests) {
-            _swapRequests.add(IncomingSwapRequest(r.requestId, r.payment, refused: !_swappable(r, info.app)));
+            _swapRequests.add(IncomingSwapRequest(r.requestId, r.payment,
+                refused: !_swappable(r, info.app), withdrawn: r.withdrawn, signing: r.signing));
           }
           for (final r in st.accessRequests) {
             (_asksForSomething(r.modules, info.granted) ? _accessRequests : _emptyAccessRequests).add(r);
@@ -664,14 +807,16 @@ class WalletConnector extends ChangeNotifier {
           _signIns.addAll(st.signIns);
           _sessionAddress = st.sessionAddress;
           _pairedAt = st.pairedAt;
+          _revoke = st.revoke;
           phase = WalletPhase.paired;
         }
         return const Done(null);
       });
 
-  /// Whether the core accepts every payee of [r] for the wallet declared at
-  /// pairing (§6.2 rules 1, 2 and 7).
+  /// Whether [r] is held whole and the core accepts every payee of it for the
+  /// wallet declared at pairing (§6.2 rules 1, 2, 7 and 13).
   static bool _payable(IncomingRequest r, WalletHello declared) {
+    if (!r.complete) return false;
     try {
       for (final p in r.payments) {
         checkPayee(p.address, declared.network, declared.nu63);
@@ -697,70 +842,97 @@ class WalletConnector extends ChangeNotifier {
   /// decide, given what the session was [granted] (ACCESS §2.2).
   bool _asksForSomething(int modules, int granted) => modules & accessModules & ~granted != 0;
 
-  /// Queues the answers of restored requests that are not offered to the
-  /// person: [_refused], [_emptyAccessRequests], and the refused swap
-  /// requests the wallet's record says it declined or did not build. A
-  /// refused swap request with any other record stays in [swapRequests]: a
-  /// built deposit is answered with its address, which the host holds.
-  Future<void> _answerRestored() async {
+  /// Queues the answer of every request the person no longer decides:
+  /// [_refused] and refused swap requests; requests withdrawn or expired
+  /// before signing began (§6.7); and, with [ending], every request without a
+  /// result (§5.4). Each is answered by [recordedAnswer]. A swap whose
+  /// built deposit is not known stays pending unless [ending].
+  Future<void> _settle({bool ending = false}) async {
     final s = _session;
-    if (s == null) return;
-    while (_refused.isNotEmpty) {
-      final id = _refused.first.requestId;
-      final answer = await _refusedAnswer(id);
+    if (s == null || _revoke != null) return;
+    for (final r in <PendingRequest>[..._refused, ..._requests, ..._swapRequests]) {
+      final swap = r is IncomingSwapRequest;
+      final how = r.signing
+          ? null
+          : r.withdrawn
+              ? SigningBar.withdrawn
+              : _expired(r)
+                  ? SigningBar.expired
+                  : null;
+      final refused = swap ? r.refused : _refused.contains(r);
+      if (!ending && ((how == null && !refused) || _swapsForHost.contains(r.requestIdHex))) continue;
+      final reason = switch (how) {
+        SigningBar.withdrawn => requestWithdrawnReason,
+        SigningBar.expired => requestExpiredReason,
+        _ when refused => swap ? refusedSwapReason : refusedPayeeReason,
+        _ => disconnectedReason,
+      };
+      RecordedAnswer? recorded; // null: the wallet cannot tell
+      try {
+        recorded = await _recorded(r, reason);
+      } on Object catch (e) {
+        lastError = e;
+      }
       if (_disposed) return;
+      final answer = recorded?.answer ?? const BuiltUnsent();
+      final built = answer is Broadcast || answer is BuiltUnsent;
+      var deposit = built ? recorded?.deposit : null;
+      if (swap && built && deposit == null) {
+        if (!ending) {
+          if (recorded != null) _swapsForHost.add(r.requestIdHex);
+          continue;
+        }
+        deposit = unknownSwapDeposit;
+      }
       Outgoing? out;
       try {
-        out = s.sendResult(_paymentResult(id, answer));
+        out = swap ? _sealSwap(s, r.requestId, answer, deposit) : s.sendResult(_paymentResult(r.requestId, answer));
       } on ConnectErrorExceptionUnknownRequest catch (e) {
         lastError = e; // the session holds no such request: nothing to answer
       } on ConnectErrorException catch (e) {
-        lastError = e;
-        out = s.sendResult(_paymentResult(id, const BuiltUnsent()));
+        lastError = e; // the handler's reason, txid or deposit was refused
+        if (swap && built && !ending) {
+          _swapsForHost.add(r.requestIdHex);
+          continue;
+        }
+        final plain = switch (answer) {
+          Declined() => const Declined(),
+          NotBuilt() => NotBuilt(reason),
+          _ => const BuiltUnsent(),
+        };
+        out = swap
+            ? _sealSwap(s, r.requestId, plain, built ? unknownSwapDeposit : null)
+            : s.sendResult(_paymentResult(r.requestId, plain));
       }
-      _refused.removeAt(0);
+      _refused.remove(r);
+      _requests.remove(r);
+      _swapRequests.remove(r);
+      if (how != null) _ended[r.requestIdHex] = how;
       if (out != null) _outbox.add(StoredFrame(_relay!, out.id, out.frame));
-      await _save();
+      if (!ending) await _save();
     }
-    while (_emptyAccessRequests.isNotEmpty) {
+  }
+
+  /// Queues the answers to [_emptyAccessRequests].
+  Future<void> _answerEmptyAccess() async {
+    final s = _session;
+    while (s != null && _revoke == null && _emptyAccessRequests.isNotEmpty) {
       final r = _emptyAccessRequests.removeAt(0);
       _answerUnchanged(s, _relay!, r.requestId);
       await _save();
     }
-    for (final r in _swapRequests.where((r) => r.refused).toList()) {
-      if (!_swapsForHost.add(r.requestIdHex)) continue;
-      final answer = await _refusedAnswer(r.requestId, refusedSwapReason);
-      if (_disposed) return;
-      if (answer is! Declined && answer is! NotBuilt) continue;
-      Outgoing? out;
-      try {
-        out = s.sendSwapResult(_swapResult(r.requestId, answer, null));
-      } on ConnectErrorExceptionUnknownRequest catch (e) {
-        lastError = e; // the session holds no such request: nothing to answer
-      } on ConnectErrorException catch (e) {
-        lastError = e; // the handler's reason was refused
-        out = s.sendSwapResult(_swapResult(r.requestId, const NotBuilt(refusedSwapReason), null));
-      }
-      _swapRequests.remove(r);
-      if (out != null) _outbox.add(StoredFrame(_relay!, out.id, out.frame));
-      await _save();
-    }
   }
 
-  Future<Answer> _refusedAnswer(Uint8List requestId, [String reason = refusedPayeeReason]) async {
-    try {
-      if (refusedRequest case final h?) return await h(requestId);
-      final r = await requestStatus?.call(requestId);
-      return switch (r?.state) {
-        RequestState.declined => const Declined(),
-        RequestState.notBuilt => NotBuilt(reason),
-        RequestState.broadcast || RequestState.mined => Broadcast(r!.txid ?? Uint8List(32)),
-        _ => BuiltUnsent(txid: r?.txid),
-      };
-    } on Object catch (e) {
-      lastError = e;
-      return const BuiltUnsent();
-    }
+  Future<RecordedAnswer> _recorded(PendingRequest r, String reason) async {
+    if (recordedAnswer case final h?) return h(r, reason);
+    final report = await requestStatus?.call(r.requestId);
+    final answer = switch (report?.state) {
+      RequestState.declined => const Declined(),
+      RequestState.notBuilt => NotBuilt(reason),
+      RequestState.broadcast || RequestState.mined => Broadcast(report!.txid ?? Uint8List(32)),
+      _ => BuiltUnsent(txid: report?.txid),
+    };
+    return (answer: answer, deposit: report?.deposit);
   }
 
   // ------------------------------------------------------------- pairing
@@ -814,6 +986,7 @@ class WalletConnector extends ChangeNotifier {
         app = null;
         confirmationCode = null;
         ended = null;
+        _ended.clear();
         lastError = null;
         handoff = false;
         _handedOver = handedOver;
@@ -1006,22 +1179,39 @@ class WalletConnector extends ChangeNotifier {
   /// Universal Link, on Android send [HandoffReturn.retText] in the extra
   /// `zeconnect.extra.RETURN` of an explicit intent to the launching
   /// package. When iOS opens no app, call [revoke]. Otherwise null.
+  ///
+  /// With `lifecycle` the first frame sent is PairingConfirmed (§6.7), and no
+  /// frame of the session is read before it is stored at the mailbox. When it
+  /// cannot be sent now, or the return already tells the app, [poll] sends it.
   Future<Outcome<HandoffReturn?>> confirm() => _act(() async {
         if (phase != WalletPhase.confirming) throw StateError('nothing to confirm');
         if (handoff && _clock() > _approveBy) {
           await _dropUnapproved();
           throw const ConnectErrorExceptionExpired();
         }
-        _session = _unconfirmed;
+        final s = _unconfirmed!;
+        final before = s.toBytes();
+        _session = s;
         _relay = _scanned!.route.relay;
         _pairedAt = _clock();
         _sessionAddress = null;
+        StoredFrame? first;
+        if (s.info().wallet.lifecycle) {
+          final out = s.confirmPairing();
+          first = StoredFrame(_relay!, out.id, out.frame, confirmsPairing: true);
+          _outbox.add(first);
+        }
         final unsaved = _handshakeDeletes.toList();
         _handshakeDeletes.clear();
         try {
           await _save();
         } on Object {
           _handshakeDeletes.addAll(unsaved);
+          // The message was sealed and never sent: the session goes back to
+          // before it, so a retry or a decline sends nothing past a gap.
+          _outbox.remove(first);
+          _unconfirmed = Session.fromBytes(before);
+          s.close();
           _session = null;
           _relay = null;
           _pairedAt = null;
@@ -1039,6 +1229,13 @@ class WalletConnector extends ChangeNotifier {
         _handedOver = false;
         phase = WalletPhase.paired;
         _active();
+        if (ret == null) {
+          try {
+            await _flush();
+          } on MailboxException catch (e) {
+            lastError = e;
+          }
+        }
         return Done(ret);
       });
 
@@ -1116,9 +1313,9 @@ class WalletConnector extends ChangeNotifier {
     };
   }
 
-  static SwapPaymentResult _swapResult(Uint8List requestId, Answer answer, SwapDeposit? deposit) {
+  static Outgoing _sealSwap(Session s, Uint8List requestId, Answer answer, SwapDeposit? deposit) {
     final r = _paymentResult(requestId, answer);
-    return SwapPaymentResult(
+    return s.sendSwapResult(SwapPaymentResult(
       requestId: requestId,
       status: r.status,
       txid: r.txid,
@@ -1127,7 +1324,8 @@ class WalletConnector extends ChangeNotifier {
       depositMemo: deposit?.depositMemo ?? '',
       reference: deposit?.reference ?? '',
       reason: r.reason,
-    );
+      quoted: s.info().wallet.lifecycle ? deposit?.quoted ?? '' : '',
+    ));
   }
 
   /// Answers swap payment request [requestId] once (SWAP §2). [deposit] is
@@ -1144,7 +1342,7 @@ class WalletConnector extends ChangeNotifier {
         if (built != (deposit != null)) {
           throw ArgumentError.value(deposit, 'deposit', built ? 'required for a built deposit' : 'only for a built deposit');
         }
-        final out = s.sendSwapResult(_swapResult(requestId, answer, deposit));
+        final out = _sealSwap(s, requestId, answer, deposit);
         _swapRequests.removeAt(i);
         return _send(StoredFrame(_relay!, out.id, out.frame));
       });
@@ -1227,14 +1425,40 @@ class WalletConnector extends ChangeNotifier {
         return const Done(null);
       });
 
-  /// Sends Revoke and deletes the session here (§5.4).
+  /// Ends the pairing (§5.4). Reads the mailbox once, answers every request
+  /// without a result ([recordedAnswer]), then sends Revoke and deletes the
+  /// session here. Call it also before the wallet or the account the pairing
+  /// pays from is erased. Works offline: [Deferred] when the mailbox was not
+  /// reached, with the answers and the Revoke stored, in that order, for the
+  /// next [poll].
   Future<Outcome<void>> revoke() => _act(() async {
+        if (phase != WalletPhase.paired || _session == null) throw StateError('no session');
+        MailboxException? failed;
+        if (_revoke == null) {
+          try {
+            await _flush();
+            await _pollSession(last: true);
+          } on MailboxException catch (e) {
+            lastError = e;
+            failed = e;
+          }
+        }
         final s = _session;
-        if (phase != WalletPhase.paired || s == null) throw StateError('no session');
-        final relay = _relay!;
+        if (s == null) return const Done(null); // the app's Revoke was read
+        if (_revoke != null) {
+          // The app is gone: it is sent nothing.
+          _endSession(SessionEnd.byWallet);
+          await _save();
+          return const Done(null);
+        }
+        await _settle(ending: true);
         final out = s.revoke();
+        _outbox.add(StoredFrame(_relay!, out.id, out.frame));
         _endSession(SessionEnd.byWallet);
-        return _send(StoredFrame(relay, out.id, out.frame));
+        await _save();
+        if (failed != null) return Deferred(failed);
+        await _flush();
+        return const Done(null);
       });
 
   void _endSession(SessionEnd by) {
@@ -1251,6 +1475,7 @@ class WalletConnector extends ChangeNotifier {
     _signIns.clear();
     _sessionAddress = null;
     _pairedAt = null;
+    _revoke = null;
     app = null;
     phase = WalletPhase.idle;
     ended = by;
@@ -1276,13 +1501,14 @@ class WalletConnector extends ChangeNotifier {
     await _save();
   }
 
-  /// One round: answer restored requests the rules now refuse, send the
+  /// One round: answer the requests the person no longer decides, send the
   /// outbox, delete what was fetched, continue a
   /// handshake or fetch session frames, and start a rekey when one is due
   /// (§5.3).
   Future<Outcome<void>> poll() => _act(polling: true, () async {
         MailboxException? failed;
-        await _answerRestored();
+        await _settle();
+        await _answerEmptyAccess();
         try {
           await _flush();
         } on MailboxException catch (e) {
@@ -1313,7 +1539,12 @@ class WalletConnector extends ChangeNotifier {
         return const Done(null);
       });
 
-  Future<void> _pollSession() async {
+  /// Reads the session's frames; with [last], as [revoke] does, over
+  /// [shortPollWindow] ids so the person does not wait for a wide poll, and
+  /// without starting a rekey.
+  Future<void> _pollSession({bool last = false}) async {
+    // §6.7: nothing is read before PairingConfirmed is sent.
+    if (_outbox.any((f) => f.confirmsPairing)) return;
     while (_inbox.isNotEmpty && _session != null) {
       await _process(_inbox.first);
     }
@@ -1321,53 +1552,28 @@ class WalletConnector extends ChangeNotifier {
     if (s == null) return;
     final relay = _relay;
     if (relay == null) return;
+    if (_revoke != null) return _readBehindRevoke(s, relay);
     final now = _clock();
-    final window = _pollWindow(now);
-    final mailbox = _mailbox(relay);
-    // An action waiting its turn ends the poll once one id is read: a wide
-    // poll over Tor takes tens of seconds, and what it leaves unread stays
-    // at the mailbox for the next one.
-    var read = 0;
-    bool go() => _session == s && _relay == relay && !_disposed && (read == 0 || _waiting == 0);
+    final window = last ? shortPollWindow : _pollWindow(now);
+    final reader = _Reader();
     final stored = <String>{}, seen = <String>{};
     var first = true;
-    // Rounds, until one finds no frame.
+    // Rounds, until one opens no frame.
     while (true) {
       final ids = _roundIds(s, first ? window : nextPollWindow, first: first, stored: stored, seen: seen);
-      var found = false;
-      final fetch = _Fetches(mailbox, ids, getsInFlight, go);
-      try {
-        for (var i = 0; i < ids.length; i++) {
-          if (!go()) return;
-          final id = ids[i];
-          final frame = await fetch.answer(i);
-          read++;
-          if (frame == null) continue;
-          found = true;
-          _active();
-          // The frame stays at the mailbox until it is persisted here: a GET
-          // whose answer was lost, or a crash before this save, fetches it
-          // again. Only after the save is it deleted at the mailbox.
-          final f = StoredFrame(relay, id, frame);
-          _inbox.add(f);
-          _deletes.add(MailboxRef(relay, id));
-          await _save();
-          await _flushDeletes();
-          await _process(f);
-        }
-      } finally {
-        fetch.stop();
-      }
-      if (_session != s || _disposed) return;
+      if (!await _readIds(s, relay, ids, reader)) return;
+      if (_revoke != null) return _readBehindRevoke(s, relay);
       // Only a wide poll that read every id counts; one that failed or was
       // cut short leaves the next poll wide.
       if (first && window == widePollWindow && _waiting == 0) _lastWidePoll = now;
       first = false;
-      if (!found) break;
+      if (!reader.opened) break;
+      await _settle();
       // Answers to what was read go out before the next round trip.
       if (_waiting == 0) await _flush();
     }
     if (window != nextPollWindow) _lastShortPoll = now;
+    if (last) return;
     // Due at the epoch's interval, or when this side's offer has gone 14
     // days unaccepted and is sent again with the same key (§5.3).
     if (s.rekeyDue(_clock())) {
@@ -1379,8 +1585,76 @@ class WalletConnector extends ChangeNotifier {
     await _flush();
   }
 
+  /// Fetches [ids] and hands each frame to [_process]; sets
+  /// [_Reader.opened] when one opened. False when it stopped early: the
+  /// session ended, or an action waits its turn. That ends the poll once one
+  /// id is read: a wide poll over Tor takes tens of seconds, and what it
+  /// leaves unread stays at the mailbox for the next one.
+  Future<bool> _readIds(Session s, String relay, List<Uint8List> ids, _Reader reader) async {
+    final ending = _revoke;
+    bool go() => _session == s && _relay == relay && !_disposed && (reader.read == 0 || _waiting == 0);
+    reader.opened = false;
+    final fetch = _Fetches(_mailbox(relay), ids, getsInFlight, go);
+    try {
+      for (var i = 0; i < ids.length; i++) {
+        if (!go()) return false;
+        final id = ids[i];
+        final frame = await fetch.answer(i);
+        reader.read++;
+        if (frame == null) continue;
+        // The frame stays at the mailbox until it is persisted here: a GET
+        // whose answer was lost, or a crash before this save, fetches it
+        // again. Only after the save is it deleted at the mailbox.
+        final f = StoredFrame(relay, id, frame);
+        _inbox.add(f);
+        _deletes.add(MailboxRef(relay, id));
+        await _save();
+        await _flushDeletes();
+        if (await _process(f)) reader.opened = true;
+        if (!identical(_revoke, ending)) return true; // the app's Revoke: see [_readBehindRevoke]
+      }
+    } finally {
+      fetch.stop();
+    }
+    return _session == s && !_disposed;
+  }
+
+  /// §5.4: the app's Revoke opened while frames it sent before may be
+  /// unread. Reads the current epoch's next `MAX_SKIP` + 1 ids and the ids of
+  /// stored keys, again after each round in which a frame opened, then ends
+  /// the session. What opens is dropped ([_process]): a wallet is sent no
+  /// result or answer, and sends nothing after the Revoke. Cut short, or with
+  /// the mailbox unreachable, it starts over at the next [poll].
+  Future<void> _readBehindRevoke(Session s, String relay) async {
+    final revoke = _revoke!;
+    var behind = false;
+    try {
+      // The core does not keep across a restart that it returned RevokeBehind.
+      behind = s.receive(Fetched(id: revoke.id, frame: revoke.frame)) is EventRevokeBehind;
+    } on ConnectErrorException catch (e) {
+      lastError = e; // its epoch was replaced since: nothing is left to read behind it
+    }
+    final own = hexOf(revoke.id);
+    final reader = _Reader();
+    while (behind) {
+      final p = s.pollIds(behindRevokeWindow);
+      final ids = [
+        for (final id in p.current.followedBy(p.stored))
+          if (hexOf(id) != own) id,
+      ];
+      if (!await _readIds(s, relay, ids, reader)) return;
+      if (!reader.opened) {
+        s.acceptRevoke();
+        behind = false;
+      }
+    }
+    _endSession(SessionEnd.byApp);
+    await _save();
+  }
+
   /// The ids one round of a poll reads, of each live epoch: one epoch, or
-  /// two while the one before the last rekey is kept (§5.3).
+  /// two while the one before the last rekey is kept (§5.3). The previous
+  /// one's come first: a rekey opened in the current epoch ends it.
   ///
   /// The [first] round reads the next [window] ids, and with a window above
   /// [nextPollWindow] the ids of stored keys, those a later frame passed over
@@ -1393,18 +1667,15 @@ class WalletConnector extends ChangeNotifier {
   /// [stored] and [seen] hold what earlier rounds met, and are added to.
   static List<Uint8List> _roundIds(Session s, int window,
       {required bool first, required Set<String> stored, required Set<String> seen}) {
-    final skipped = {for (final id in s.pollIds(0).ids) hexOf(id)};
-    final ids = <Uint8List>[];
-    for (final id in s.pollIds(window).ids) {
-      final key = hexOf(id);
-      if (skipped.contains(key)) {
-        final passedNow = stored.add(key);
-        if (first ? window > nextPollWindow : passedNow) ids.add(id);
-      } else if (seen.add(key)) {
-        ids.add(id);
-      }
-    }
-    return ids;
+    final p = s.pollIds(window);
+    return [
+      for (final id in p.previous)
+        if (seen.add(hexOf(id))) id,
+      for (final id in p.stored)
+        if (stored.add(hexOf(id)) && !first || first && window > nextPollWindow) id,
+      for (final id in p.current)
+        if (seen.add(hexOf(id))) id,
+    ];
   }
 
   /// The ids a poll starts with (§5.2). A regular poll reads the next id of
@@ -1433,6 +1704,10 @@ class WalletConnector extends ChangeNotifier {
   /// Seconds between polls over [shortPollWindow] ids.
   static const int shortPollEvery = 60;
 
+  /// `MAX_SKIP` + 1: the ids of the current epoch read before a Revoke ends
+  /// the session (§5.4).
+  static const int behindRevokeWindow = 65;
+
   /// A window above `poll_ids`'s cap, so the session returns all it can open.
   static const int widePollWindow = 1 << 16;
 
@@ -1453,26 +1728,45 @@ class WalletConnector extends ChangeNotifier {
   static const int getsInFlight = 8;
 
   /// Hands one fetched frame to the session and persists the session, the
-  /// inbox and whatever the frame produced in one write.
-  Future<void> _process(StoredFrame f) async {
+  /// inbox and whatever the frame produced in one write. True when the frame
+  /// opened: it came from the app, which counts as activity ([_active]). Any
+  /// other bytes at the id do not.
+  Future<bool> _process(StoredFrame f) async {
     final s = _session!;
     Event? ev;
+    var opened = true;
     try {
       ev = s.receive(Fetched(id: f.id, frame: f.frame));
     } on ConnectErrorException catch (e) {
       // Refused frames are dropped. A request that opened but broke a §6.2
       // rule still advanced the receive chain, so the session is saved.
       lastError = e;
+      opened = e is! ConnectErrorExceptionCrypto;
     }
+    if (opened) _active();
     _inbox.remove(f);
     switch (ev) {
-      case EventPaymentRequest(:final requestId, :final uri, :final payments):
-        _requests.add(IncomingRequest(requestId, uri, payments));
+      case _ when _revoke != null:
+        break; // sent before the app's Revoke: not offered and not answered
+      case EventRevokeBehind():
+        _revoke = f;
+        _requests.clear();
+        _refused.clear();
+        _swapRequests.clear();
+        _accessRequests.clear();
+        _emptyAccessRequests.clear();
+        _signIns.clear();
+      case EventPaymentRequest(:final requestId, :final uri, :final payments, :final expires):
+        _requests.add(IncomingRequest(requestId, uri, payments, expires: expires));
       case EventSwapPaymentRequest(:final requestId, :final payment):
         _swapRequests.add(IncomingSwapRequest(requestId, payment));
+      case EventRequestWithdrawn(:final requestId):
+        final r = _pending(hexOf(requestId));
+        if (r != null && !r.signing) _replace(r, r.marked(withdrawn: true));
       case EventRequestStatusQuery(:final queryId, :final requestId):
+        await _settle(); // a request that ended is answered as its result says
         final out = await _answerRequestStatus(s, queryId, requestId);
-        _outbox.add(StoredFrame(f.relay, out.id, out.frame));
+        if (out != null) _outbox.add(StoredFrame(f.relay, out.id, out.frame));
       case EventTxStatusQuery(:final queryId, :final txids):
         final out = await _answerTxStatus(s, queryId, txids);
         _outbox.add(StoredFrame(f.relay, out.id, out.frame));
@@ -1509,18 +1803,24 @@ class WalletConnector extends ChangeNotifier {
       case EventSwapPaymentResult():
       case EventRequestStatus():
       case EventTxStatus():
+      case EventPairingConfirmed():
       case EventIgnored():
       case null:
         break;
     }
     await _save();
     _notify();
+    return opened;
   }
 
   /// Asks [requestStatus] and seals its answer. A handler that throws, or
   /// an answer the core refuses (for example unknown for a request this
   /// session received), is answered as built, not sent: in doubt (§6.4).
-  Future<Outgoing> _answerRequestStatus(Session s, Uint8List queryId, Uint8List requestId) async {
+  ///
+  /// A pending request with no record and signing not begun is waiting (§6.7).
+  /// Null without `lifecycle`, which has no such answer: the app hears the
+  /// request's result when it is decided.
+  Future<Outgoing?> _answerRequestStatus(Session s, Uint8List queryId, Uint8List requestId) async {
     RequestReport r;
     try {
       final h = requestStatus;
@@ -1529,14 +1829,35 @@ class WalletConnector extends ChangeNotifier {
       lastError = e;
       r = const RequestReport.inDoubt();
     }
-    RequestStatusAnswer answer(RequestReport r) => RequestStatusAnswer(
-        queryId: queryId, requestId: requestId, state: r.state, txid: r.txid ?? Uint8List(32), height: r.height);
-    try {
-      return s.answerRequestStatus(answer(r));
-    } on ConnectErrorException catch (e) {
-      lastError = e;
-      return s.answerRequestStatus(answer(const RequestReport.inDoubt()));
+    final lifecycle = s.info().wallet.lifecycle;
+    if (r.state == RequestState.unknown && _pending(hexOf(requestId)) != null && signingBar(requestId) == null) {
+      if (!lifecycle) return null;
+      r = const RequestReport(RequestState.waiting);
     }
+    // Without the deposit when the core refuses it; in doubt when it refuses
+    // the rest too.
+    for (final d in {lifecycle ? r.deposit : null, null}) {
+      try {
+        return s.answerRequestStatus(RequestStatusAnswer(
+            queryId: queryId,
+            requestId: requestId,
+            state: r.state,
+            txid: r.txid ?? Uint8List(32),
+            height: r.height,
+            swap: d == null
+                ? null
+                : SwapDetails(
+                    provider: d.provider,
+                    depositAddress: d.depositAddress,
+                    depositMemo: d.depositMemo,
+                    reference: d.reference,
+                    quoted: d.quoted)));
+      } on ConnectErrorException catch (e) {
+        lastError = e;
+      }
+    }
+    return s.answerRequestStatus(RequestStatusAnswer(
+        queryId: queryId, requestId: requestId, state: RequestState.builtUnsent, txid: Uint8List(32), height: 0));
   }
 
   /// Asks [txStatus] and seals its answer. A handler that throws, returns
@@ -1634,7 +1955,7 @@ class WalletConnector extends ChangeNotifier {
 
   /// Polls until [stop] or [dispose]: every [pollEvery] during a pairing,
   /// while a frame waits to be sent, and for [activeFor] seconds after a
-  /// frame was sent or received, a pairing was confirmed, this call or
+  /// frame was sent, or received and opened, a pairing was confirmed, this call or
   /// [onForeground]; otherwise every [idlePollEvery]. Actions of the wallet
   /// do not wait for the timer. A tick while the previous tick's poll is
   /// queued or running is skipped, so at most one timer poll waits ahead of
@@ -1699,6 +2020,13 @@ class WalletConnector extends ChangeNotifier {
     _http.close();
     super.dispose();
   }
+}
+
+/// What one poll has read: ids in all, and whether the last [WalletConnector._readIds]
+/// opened a frame.
+class _Reader {
+  int read = 0;
+  bool opened = false;
 }
 
 /// GETs of [ids], at most [inFlight] out at once, started in id order;

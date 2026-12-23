@@ -21,8 +21,43 @@ enum RecordState {
   broadcast,
 }
 
+/// What settles a doubt over a request whose signing began (§6.3, "Doubt
+/// ends"), recorded before it begins.
+final class SigningWindow {
+  const SigningWindow({required this.from, required this.until, required this.outputs});
+
+  /// The height the account was scanned to: a transaction signed later is
+  /// mined above it.
+  final int from;
+
+  /// The height after which nothing signed for the request can be mined.
+  final int until;
+
+  /// The address and zatoshi of each output the transaction pays, change
+  /// left out.
+  final List<(String, int)> outputs;
+
+  Map<String, Object> toJson() => {
+        'f': from,
+        'u': until,
+        'o': [
+          for (final (address, zat) in outputs) [address, zat]
+        ],
+      };
+
+  static SigningWindow fromJson(Map<String, dynamic> j) => SigningWindow(
+        from: j['f'] as int,
+        until: j['u'] as int,
+        outputs: [for (final o in j['o'] as List) ((o as List)[0] as String, o[1] as int)],
+      );
+}
+
+/// A mined transaction of the paying account: its id in explorer byte
+/// order, hex, and its block height.
+typedef MinedPayment = ({String txid, int height});
+
 final class RequestRecord {
-  const RequestRecord(this.state, {this.txid, this.reason = '', this.deposit});
+  const RequestRecord(this.state, {this.txid, this.reason = '', this.deposit, this.window});
 
   final RecordState state;
 
@@ -37,6 +72,15 @@ final class RequestRecord {
   /// send the builtUnsent answer a swap result requires a deposit for.
   final SwapDeposit? deposit;
 
+  /// Kept while it is not known whether a transaction was signed, or which:
+  /// [settleDoubt] ends that. Null in a record written without it, whose
+  /// doubt stays.
+  final SigningWindow? window;
+
+  /// Signing began and no transaction id is known.
+  bool get inDoubt =>
+      state == RecordState.signing || (state == RecordState.builtUnsent && txidBytes(txid) == null);
+
   Map<String, Object?> toJson() => {
         's': state.name,
         if (txid != null) 't': txid,
@@ -47,7 +91,9 @@ final class RequestRecord {
             'a': d.depositAddress,
             if (d.depositMemo.isNotEmpty) 'm': d.depositMemo,
             if (d.reference.isNotEmpty) 'f': d.reference,
+            if (d.quoted.isNotEmpty) 'q': d.quoted,
           },
+        if (window case final w?) 'w': w.toJson(),
       };
 
   static RequestRecord fromJson(Map<String, dynamic> j) => RequestRecord(
@@ -61,9 +107,11 @@ final class RequestRecord {
               depositAddress: d['a'] as String,
               depositMemo: (d['m'] as String?) ?? '',
               reference: (d['f'] as String?) ?? '',
+              quoted: (d['q'] as String?) ?? '',
             ),
           _ => throw const FormatException('records: deposit'),
         },
+        window: j['w'] == null ? null : SigningWindow.fromJson(j['w'] as Map<String, dynamic>),
       );
 }
 
@@ -184,8 +232,9 @@ Answer answerForSend(SendEnd end, {String? txid, String reason = ''}) {
 }
 
 /// What is recorded for [answer] before it is sent. [deposit] is the swap
-/// deposit sent with a built answer; null otherwise.
-RequestRecord recordFor(Answer answer, {SwapDeposit? deposit}) => switch (answer) {
+/// deposit sent with a built answer; null otherwise. [window] is kept only
+/// with a built answer that names no transaction.
+RequestRecord recordFor(Answer answer, {SwapDeposit? deposit, SigningWindow? window}) => switch (answer) {
       Broadcast(:final txid) =>
         RequestRecord(RecordState.broadcast, txid: hexOf(txid), deposit: deposit),
       Declined(:final reason) => RequestRecord(RecordState.declined, reason: reason),
@@ -195,6 +244,7 @@ RequestRecord recordFor(Answer answer, {SwapDeposit? deposit}) => switch (answer
           txid: txid == null ? null : hexOf(txid),
           reason: reason,
           deposit: deposit,
+          window: txid == null ? window : null,
         ),
     };
 
@@ -213,9 +263,12 @@ Answer answerFromRecord(RequestRecord rec) => switch (rec.state) {
           : Broadcast(txidBytes(rec.txid)!),
     };
 
+final _assetAmount = RegExp(r'^(?=.*[1-9])(0|[1-9][0-9]*)(\.[0-9]+)?$');
+
 /// Why [d] cannot travel with a built swap answer, or null when it can
 /// (SWAP §2: provider 1..=64 bytes, deposit address 1..=128, memo and
-/// reference 0..=128, each printable ASCII `0x21..=0x7E`).
+/// reference 0..=128, each printable ASCII `0x21..=0x7E`; quoted a decimal
+/// amount above zero of at most 40 characters, or empty).
 String? swapDepositProblem(SwapDeposit d) {
   bool ok(String s, int min, int max) =>
       s.length >= min && s.length <= max && s.codeUnits.every((c) => c >= 0x21 && c <= 0x7E);
@@ -223,6 +276,9 @@ String? swapDepositProblem(SwapDeposit d) {
   if (!ok(d.depositAddress, 1, 128)) return 'The deposit address cannot be reported to the app.';
   if (!ok(d.depositMemo, 0, 128)) return 'The deposit memo cannot be reported to the app.';
   if (!ok(d.reference, 0, 128)) return 'The swap reference cannot be reported to the app.';
+  if (d.quoted.isNotEmpty && !(d.quoted.length <= 40 && _assetAmount.hasMatch(d.quoted))) {
+    return 'The quoted amount cannot be reported to the app.';
+  }
   return null;
 }
 
@@ -243,6 +299,32 @@ final class HistoryTx {
   final int balanceDelta;
 }
 
+/// [rec] as it stands once its doubt is settled (§6.3, "Doubt ends"), or
+/// [rec] itself while it cannot be: it is not in doubt, it holds no
+/// [SigningWindow], or the account is not yet scanned past the window's end.
+///
+/// [scannedTo] gives the height up to which the account is scanned with no
+/// block left out. [paying] gives the account's mined transactions that pay
+/// every one of the outputs it is handed. One mined at or below the window's
+/// start, or [claimed] by another request's record, is not this request's.
+/// Found, the record becomes broadcast with that id; else not built.
+Future<RequestRecord> settleDoubt(
+  RequestRecord rec, {
+  required Future<int> Function() scannedTo,
+  required Future<List<MinedPayment>> Function(List<(String, int)> outputs) paying,
+  required bool Function(String txid) claimed,
+}) async {
+  final w = rec.window;
+  if (!rec.inDoubt || w == null || await scannedTo() <= w.until) return rec;
+  final found = [
+    for (final t in await paying(w.outputs))
+      if (t.height > w.from && txidBytes(t.txid) != null && !claimed(t.txid.toLowerCase())) t,
+  ]..sort((a, b) => a.height.compareTo(b.height));
+  return found.isEmpty
+      ? const RequestRecord(RecordState.notBuilt)
+      : RequestRecord(RecordState.broadcast, txid: found.first.txid.toLowerCase(), deposit: rec.deposit);
+}
+
 /// §6.4 from the wallet's record and history. [history] is read only when
 /// the record names a transaction; it throws when the history cannot be
 /// read, and the connector then answers in doubt.
@@ -257,22 +339,23 @@ Future<RequestReport> requestReport(
     case RecordState.notBuilt:
       return const RequestReport(RequestState.notBuilt);
     case RecordState.signing:
-      return const RequestReport.inDoubt();
+      return RequestReport.inDoubt(deposit: rec.deposit);
     case RecordState.builtUnsent:
     case RecordState.broadcast:
       final id = txidBytes(rec.txid);
-      if (id == null) return const RequestReport.inDoubt();
+      final deposit = rec.deposit;
+      if (id == null) return RequestReport.inDoubt(deposit: deposit);
       final tx = (await history())[rec.txid!.toLowerCase()];
-      if (tx == null) return RequestReport(RequestState.builtUnsent, txid: id);
+      if (tx == null) return RequestReport(RequestState.builtUnsent, txid: id, deposit: deposit);
       if (tx.minedHeight > 0) {
-        return RequestReport(RequestState.mined, txid: id, height: tx.minedHeight);
+        return RequestReport(RequestState.mined, txid: id, height: tx.minedHeight, deposit: deposit);
       }
-      if (tx.expired) return RequestReport(RequestState.expired, txid: id);
+      if (tx.expired) return RequestReport(RequestState.expired, txid: id, deposit: deposit);
       // A wallet's history holds a transaction it built whether or not the
       // broadcast landed: only a recorded broadcast is reported as one.
       return rec.state == RecordState.broadcast
-          ? RequestReport(RequestState.broadcast, txid: id)
-          : RequestReport(RequestState.builtUnsent, txid: id);
+          ? RequestReport(RequestState.broadcast, txid: id, deposit: deposit)
+          : RequestReport(RequestState.builtUnsent, txid: id, deposit: deposit);
   }
 }
 

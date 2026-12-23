@@ -242,7 +242,7 @@ class AppDriver extends TestApp {
 
   /// Seals a request whose frame never reaches the mailbox: sent in this
   /// session, never received by the wallet.
-  Uint8List requestLost(List<PaymentSpec> payments) => session!.requestPayment(payments).requestId;
+  Uint8List requestLost(List<PaymentSpec> payments) => session!.requestPayment(payments, expiresIn(3600)).requestId;
 
   /// Rewrites the wallet hello this side holds, so a request the wallet
   /// must refuse can be sent. Session layout: core/src/session.rs,

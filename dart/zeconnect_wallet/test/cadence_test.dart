@@ -27,11 +27,17 @@ class Directory {
   final gets = <(int, String)>[];
   final puts = <int>[];
 
+  /// The ids of [puts], in the order stored.
+  final putIds = <String>[];
+
   /// Seconds added to the clock, by the person or the network.
   int skew = 0;
 
   /// The wallet's operations fail as a lost connection.
   bool down = false;
+
+  /// The wallet's PUTs alone fail so.
+  bool putsFail = false;
 
   /// GETs of the wallet still answered before the connection is lost.
   int? getsLeft;
@@ -54,8 +60,8 @@ class Directory {
   }
 }
 
-class _Side extends Mailbox {
-  _Side(this.d, {required this.wallet, http.Client? client}) : super(route, client: client);
+class Side extends Mailbox {
+  Side(this.d, {required this.wallet, http.Client? client}) : super(route, client: client);
   final Directory d;
   final bool wallet;
 
@@ -66,8 +72,12 @@ class _Side extends Mailbox {
   @override
   Future<void> put(Uint8List id, Uint8List frame) async {
     _reach('PUT');
+    if (wallet && d.putsFail) throw MailboxException(0, 'PUT');
     d.put(id, frame);
-    if (wallet) d.puts.add(d.now());
+    if (wallet) {
+      d.puts.add(d.now());
+      d.putIds.add(hexOf(id));
+    }
   }
 
   @override
@@ -94,7 +104,7 @@ class _Side extends Mailbox {
 
 class App extends TestApp {
   App(Directory d)
-      : _mailbox = _Side(d, wallet: false),
+      : _mailbox = Side(d, wallet: false),
         super(route, d.now);
   final Mailbox _mailbox;
   @override
@@ -104,7 +114,7 @@ class App extends TestApp {
 
   /// Seals a request the directory loses; returns where its frame was.
   Outgoing askLost() =>
-      session!.requestPayment([const PaymentSpec(address: orchardUa2, amountZat: 999, label: null)]).outgoing;
+      session!.requestPayment([const PaymentSpec(address: orchardUa2, amountZat: 999, label: null)], 0).outgoing;
 }
 
 void main() {
@@ -126,7 +136,7 @@ void main() {
           swaps: false,
           handoffReturn: false),
       store: MemoryWalletStore(),
-      mailboxFactory: (_, client) => _Side(d, wallet: true, client: client),
+      mailboxFactory: (_, client) => Side(d, wallet: true, client: client),
       clock: now,
       requestStatus: (_) async => const RequestReport(RequestState.declined),
       txStatus: (ids) async => [for (final _ in ids) TxReport.unread],
@@ -181,6 +191,19 @@ void main() {
       final got = last + 5;
       expect([for (final at in d.polls) at - got].takeWhile((s) => s <= 135),
           [0, ...every(2, 2, 120), ...every(5, 125, 135)]);
+      w.stop();
+    });
+
+    testWidgets('bytes at an id that no frame of the app holds do not bring back 2 s', (t) async {
+      final (w, app, d) = await paired(t);
+      w.start();
+      await t.pump(const Duration(seconds: 200));
+      final last = d.polls.last;
+      d.gets.clear();
+      d.put(app.session!.pollIds(1).current.single, Uint8List(frameLen));
+      d.forged = Uint8List(frameLen);
+      await t.pump(const Duration(seconds: 30));
+      expect([for (final at in d.polls) at - last], every(5, 5, 30));
       w.stop();
     });
 

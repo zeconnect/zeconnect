@@ -25,10 +25,13 @@ abstract final class ZeconnectKeys {
 
   // Review payment. [approve] is also the §2.2 approval on Connect an app.
   static Key review(String requestIdHex) => Key('zeconnect_review_$requestIdHex');
+  static const appClaim = Key('zeconnect_app_claim');
   static const requestCode = Key('zeconnect_request_code');
   static Key payee(int i) => Key('zeconnect_payee_$i');
   static Key payeeAmount(int i) => Key('zeconnect_payee_amount_$i');
   static Key payeeLabel(int i) => Key('zeconnect_payee_label_$i');
+  static Key payeeMemo(int i) => Key('zeconnect_payee_memo_$i');
+  static Key payeeMessage(int i) => Key('zeconnect_payee_message_$i');
   static Key payeeAddress(int i) => Key('zeconnect_payee_address_$i');
   static Key fullAddress(int i) => Key('zeconnect_full_address_$i');
   static const fee = Key('zeconnect_fee');
@@ -49,6 +52,7 @@ abstract final class ZeconnectKeys {
   static const swapZat = Key('zeconnect_swap_zat');
   static const swapProvider = Key('zeconnect_swap_provider');
   static const swapQuoted = Key('zeconnect_swap_quoted');
+  static const swapOwed = Key('zeconnect_swap_owed');
   static const swapDeposit = Key('zeconnect_swap_deposit');
   static const swapFee = Key('zeconnect_swap_fee');
   static const swapTotal = Key('zeconnect_swap_total');

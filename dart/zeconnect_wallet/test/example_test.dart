@@ -45,12 +45,18 @@ class Wallet implements MyWallet {
   Future<Map<String, HistoryTx>> history(String account) async => {};
   @override
   bool fullyScanned(String account) => true;
+  @override
+  Future<int> scannedTo(String account) async => 0;
+  @override
+  Future<int> expiryHeight(String account) async => 40;
+  @override
+  Future<List<MinedPayment>> paying(String account, List<(String, int)> outputs) async => const [];
 }
 
 void main() {
   final request = IncomingRequest(Uint8List(32), 'zcash:?address.0=a&amount.0=0.00001&address.1=b&amount.1=0.00002', const [
-    CheckedPayment(address: 'a', amountZat: 1000, label: null),
-    CheckedPayment(address: 'b', amountZat: 2000, label: null),
+    CheckedPayment(address: 'a', amountZat: 1000, label: null, memo: null, message: null),
+    CheckedPayment(address: 'b', amountZat: 2000, label: null, memo: null, message: null),
   ]);
 
   test('a proposal paying exactly the request is offered for review', () async {

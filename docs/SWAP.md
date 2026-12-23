@@ -225,6 +225,11 @@ For status 1 and 2, `provider`, `deposit_address`, `deposit_memo` and
 `reference` are empty. `provider`, `deposit_address`, `deposit_memo` and
 `reference` are printable ASCII (`0x21..=0x7E`) when not empty.
 
+A W that ends the session (CONNECT §5.4) in doubt about a swap whose deposit
+it can no longer name answers 3 with `provider` and `deposit_address` both
+`unknown`: A then holds that a deposit may have been sent and which W cannot
+name, and MUST NOT ask a provider about it.
+
 `owed` and `quoted` are decimal amounts in whole units of `asset`: one or more
 digits, with no leading zero before another digit, then optionally `.` and one
 or more digits; at least one digit is not zero. They are compared as numbers

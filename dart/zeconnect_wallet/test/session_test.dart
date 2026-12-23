@@ -21,7 +21,18 @@ const port = int.fromEnvironment('ZECONNECT_SESSION_TEST_PORT', defaultValue: 18
 // CONNECT §6.3 vector: a testnet txid in explorer byte order.
 const explorer = '64f0bd7fe30ce23753358fe3a2dc835b8fba9c0274c4e2c54a6f73114cb55639';
 
+/// Seconds the wallets' clocks here run ahead of the app's.
+int clockSkew = 0;
 int wallClock() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+const usdc = SwapPaymentSpec(
+    zat: 718453,
+    asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+    recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2',
+    label: 'Ana',
+    expires: 0);
+const quoted = SwapDeposit(
+    provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe', quoted: '7.18');
 
 class Secrets implements SecretStrings {
   final m = <String, String>{};
@@ -57,6 +68,15 @@ class Secrets implements SecretStrings {
 class Ledger implements WalletLedger {
   Map<String, HistoryTx> txs = {};
   bool scanned = true;
+
+  /// The scanned height, and the expiry height of a transaction built now;
+  /// [expiryHeight] throws while [expiry] is null.
+  int height = 1000;
+  int? expiry = 1040;
+  List<MinedPayment> mined = [];
+
+  /// The outputs [paying] was asked for.
+  final sought = <List<(String, int)>>[];
   final asked = <String>[];
   @override
   Future<Map<String, HistoryTx>> history(String account) async {
@@ -66,6 +86,18 @@ class Ledger implements WalletLedger {
 
   @override
   bool fullyScanned(String account) => scanned;
+
+  @override
+  Future<int> scannedTo(String account) async => height;
+
+  @override
+  Future<int> expiryHeight(String account) async => expiry ?? (throw StateError('tip unknown'));
+
+  @override
+  Future<List<MinedPayment>> paying(String account, List<(String, int)> outputs) async {
+    sought.add(outputs);
+    return mined;
+  }
 }
 
 WalletHello hello({Network network = Network.test, bool queries = true}) => WalletHello(
@@ -76,7 +108,8 @@ WalletHello hello({Network network = Network.test, bool queries = true}) => Wall
     queries: queries,
     maxPayments: 0,
     swaps: true,
-    handoffReturn: true);
+    handoffReturn: true,
+    lifecycle: queries);
 
 void main() {
   late TestMailbox server;
@@ -94,6 +127,7 @@ void main() {
         },
         secrets: s,
         ledger: ledger ?? Ledger(),
+        clock: () => wallClock() + clockSkew,
       );
 
   Future<void> until(ZeconnectSession z, bool Function() done) async {
@@ -104,14 +138,20 @@ void main() {
     expect(done(), isTrue);
   }
 
-  /// Pairs [z] with a new app and confirms with account 'acct-1'.
-  Future<TestApp> paired(ZeconnectSession z) async {
+  /// Pairs [z] with a new app, up to the comparison of the codes.
+  Future<TestApp> toCode(ZeconnectSession z) async {
     final app = TestApp(server.route, wallClock);
     expect(await z.pair(await app.offer()), isA<Done<String>>());
     for (var i = 0; i < 100 && !await app.acceptMsg1(); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     await until(z, () => z.connector!.phase == WalletPhase.confirming);
+    return app;
+  }
+
+  /// Pairs [z] with a new app and confirms with account 'acct-1'.
+  Future<TestApp> paired(ZeconnectSession z) async {
+    final app = await toCode(z);
     expect(await z.confirm('acct-1'), isA<Done<HandoffReturn?>>());
     return app;
   }
@@ -136,6 +176,278 @@ void main() {
     final app = await paired(z);
     expect(urls, isNotEmpty);
     expect(urls.toSet(), {'$_ownRelay/${server.route.relay}'});
+    z.dispose();
+    app.close();
+  });
+
+  test('the account is known as soon as the connector is paired, and only while it is', () async {
+    final s = Secrets();
+    final z = session(s);
+    final app = await toCode(z);
+    s.failWrite = (k) => k == z.keys.connector;
+    expect(await z.confirm('acct-0'), isA<Refused<HandoffReturn?>>());
+    expect((z.account, s.m[z.keys.account]), (null, null));
+    s.failWrite = null;
+    final confirming = z.confirm('acct-1');
+    while (z.connector!.phase != WalletPhase.paired) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(z.account, 'acct-1');
+    expect(await confirming, isA<Done<HandoffReturn?>>());
+    // a second confirm is refused and changes nothing
+    expect(await z.confirm('acct-2'), isA<Refused<HandoffReturn?>>());
+    expect((z.account, s.m[z.keys.account]), ('acct-1', 'acct-1'));
+    z.dispose();
+    app.close();
+  });
+
+  group('a request that ends before it is signed (§6.7)', () {
+    for (final how in ['expired', 'withdrawn']) {
+      for (final swap in [false, true]) {
+        test('$how at the moment of signing: nothing is sent, not built is recorded (swap: $swap)', () async {
+          final s = Secrets();
+          final z = session(s);
+          final app = await paired(z);
+          final c = z.connector!;
+          final id = swap ? await app.requestSwap(usdc) : await request(app, 1000);
+          await until(z, () => c.requests.length + c.swapRequests.length == 1);
+          var (sends, released) = (0, 0);
+          Future<SendResult> send() async {
+            sends++;
+            return (end: SendEnd.broadcast, txid: explorer, reason: '');
+          }
+
+          Future<void> release() async => released++;
+          Future<void>? poll;
+          if (how == 'withdrawn') {
+            await app.withdraw(id);
+            // the poll that reads the withdrawal is under way at the approval
+            poll = c.poll();
+          } else {
+            clockSkew = 3601;
+          }
+          final a = swap
+              ? await z.paySwapAndAnswer(id, quoted, send, release: release)
+              : await z.payAndAnswer(id, send, release: release);
+          await poll;
+          clockSkew = 0;
+          final reason = how == 'expired' ? requestExpiredReason : requestWithdrawnReason;
+          expect((a as NotBuilt).reason, reason);
+          expect((sends, released), (0, 1));
+          expect((await z.records.load())[id]!.state, RecordState.notBuilt);
+          final ev = await app.nextEvent(tries: 200);
+          final status = swap ? (ev! as EventSwapPaymentResult).result.status : (ev! as EventPaymentResult).result.status;
+          expect(status, ResultStatus.notBuilt);
+          expect(await app.nextEvent(tries: 3), isNull, reason: 'answered once');
+          z.dispose();
+          app.close();
+        });
+      }
+    }
+
+    test('what was answered stands: a later decision changes neither the record nor the status answer', () async {
+      final z = session(Secrets());
+      final app = await paired(z);
+      final id = await request(app, 1000);
+      await until(z, () => z.connector!.requests.length == 1);
+      await app.withdraw(id);
+      await until(z, () => z.connector!.requests.isEmpty);
+      expect((await result(app)).status, ResultStatus.notBuilt);
+      expect(await z.answer(id, const Declined()), isA<Refused<void>>());
+      expect((await z.records.load())[id]!.state, RecordState.notBuilt);
+      await app.queryRequest(id);
+      await z.connector!.poll();
+      expect((await app.nextEvent() as EventRequestStatus).answer.state, RequestState.notBuilt);
+      z.dispose();
+      app.close();
+    });
+
+    test('signing under way: an answer from elsewhere is refused, and a withdrawal changes nothing', () async {
+      final z = session(Secrets());
+      final app = await paired(z);
+      final id = await request(app, 1000);
+      await until(z, () => z.connector!.requests.length == 1);
+      final (started, gate) = (Completer<void>(), Completer<void>());
+      final paying = z.payAndAnswer(id, () async {
+        started.complete();
+        await gate.future;
+        return (end: SendEnd.broadcast, txid: explorer, reason: '');
+      });
+      await started.future;
+      expect((await z.answer(id, const Declined()) as Refused).cause, isA<SigningRefused>());
+      await app.withdraw(id);
+      await z.connector!.poll();
+      gate.complete();
+      expect(await paying, isA<Broadcast>());
+      expect((await result(app)).status, ResultStatus.broadcast);
+      z.dispose();
+      app.close();
+    });
+  });
+
+  group('a doubt ends (§6.3)', () {
+    /// A request whose send stopped with nothing known, then the ledger of
+    /// the wallet that answers for it.
+    Future<(ZeconnectSession, TestApp, Uint8List, Ledger)> doubt({Secrets? secrets}) async {
+      final l = Ledger();
+      final z = session(secrets ?? Secrets(), ledger: l);
+      final app = await paired(z);
+      final id = await request(app, 1000);
+      await until(z, () => z.connector!.requests.length == 1);
+      expect(await z.payAndAnswer(id, () async => throw StateError('cut off')), isA<BuiltUnsent>());
+      expect((await result(app)).status, ResultStatus.builtUnsent);
+      return (z, app, id, l);
+    }
+
+    Future<RequestStatusAnswer> status(ZeconnectSession z, TestApp app, Uint8List id) async {
+      await app.queryRequest(id);
+      await z.connector!.poll();
+      return (await app.nextEvent(tries: 200) as EventRequestStatus).answer;
+    }
+
+    test('with the payment found, at the height past which none can be mined', () async {
+      final (z, app, id, l) = await doubt();
+      l
+        ..mined = [(txid: explorer, height: 1003)]
+        ..txs = {explorer: const HistoryTx(minedHeight: 1003, expired: false, balanceDelta: -11000)}
+        ..height = 1040 + signingMargin;
+      expect((await status(z, app, id)).state, RequestState.builtUnsent, reason: 'scanned to the last height, not past it');
+      expect(l.sought, isEmpty);
+      l.height++;
+      final a = await status(z, app, id);
+      expect((a.state, a.height, hexOf(a.txid)), (RequestState.mined, 1003, explorer));
+      expect(l.sought.single, [(orchardUa2, 1000)]);
+      // recorded: it is not looked for again
+      await status(z, app, id);
+      expect(l.sought, hasLength(1));
+      z.dispose();
+      app.close();
+    });
+
+    test('with none found: not built, and it stays so', () async {
+      final (z, app, id, l) = await doubt();
+      l.height = 1041 + signingMargin;
+      expect((await status(z, app, id)).state, RequestState.notBuilt);
+      l.mined = [(txid: explorer, height: 1300)];
+      expect((await status(z, app, id)).state, RequestState.notBuilt);
+      z.dispose();
+      app.close();
+    });
+
+    test('a wallet stopped while signing settles after a restart', () async {
+      final s = Secrets();
+      final z = session(s);
+      final app = await paired(z);
+      final id = await request(app, 1000);
+      await until(z, () => z.connector!.requests.length == 1);
+      final started = Completer<void>();
+      unawaited(z.payAndAnswer(id, () {
+        started.complete();
+        return Completer<SendResult>().future;
+      }));
+      await started.future;
+      z.dispose();
+      final l = Ledger()..height = 1041 + signingMargin;
+      final again = session(s, ledger: l);
+      await again.ensureOpen();
+      expect((await result(app)).status, ResultStatus.builtUnsent);
+      expect((await status(again, app, id)).state, RequestState.notBuilt);
+      again.dispose();
+      app.close();
+    });
+
+    for (final sent in [true, false]) {
+      test('not while signing still runs, however far the scan is; then it is '
+          '${sent ? 'broadcast' : 'cut off, and settles'}', () async {
+        final l = Ledger();
+        final z = session(Secrets(), ledger: l);
+        final app = await paired(z);
+        final id = await request(app, 1000);
+        await until(z, () => z.connector!.requests.length == 1);
+        final started = Completer<void>();
+        final send = Completer<SendResult>();
+        final paying = z.payAndAnswer(id, () {
+          started.complete();
+          return send.future;
+        });
+        await started.future;
+        l.height = 1041 + signingMargin;
+        expect((await status(z, app, id)).state, RequestState.builtUnsent);
+        expect(l.sought, isEmpty);
+        send.complete(sent
+            ? (end: SendEnd.broadcast, txid: explorer, reason: '')
+            : (end: SendEnd.storedNotSent, txid: null, reason: 'cut off'));
+        await paying;
+        expect((await result(app)).status, sent ? ResultStatus.broadcast : ResultStatus.builtUnsent);
+        if (sent) l.txs = {explorer: const HistoryTx(minedHeight: 1042, expired: false, balanceDelta: -11000)};
+        expect((await status(z, app, id)).state, sent ? RequestState.mined : RequestState.notBuilt);
+        z.dispose();
+        app.close();
+      });
+    }
+
+    test('nothing is signed without a height above the scanned one', () async {
+      final l = Ledger();
+      final z = session(Secrets(), ledger: l);
+      final app = await paired(z);
+      for (final (bad, signs) in [(null, false), (40, false), (1000, false), (1001, true)]) {
+        final id = await request(app, 1000);
+        await until(z, () => z.connector!.requests.length == 1);
+        l.expiry = bad;
+        var sends = 0;
+        await z.payAndAnswer(id, () async {
+          sends++;
+          return (end: SendEnd.broadcast, txid: explorer, reason: '');
+        });
+        expect(sends, signs ? 1 : 0, reason: '$bad');
+        expect((await result(app)).status, signs ? ResultStatus.broadcast : ResultStatus.notBuilt);
+      }
+      z.dispose();
+      app.close();
+    });
+  });
+
+  test('disconnecting answers what is pending first; a store that refuses the end keeps the records', () async {
+    final s = Secrets();
+    final z = session(s);
+    final app = await paired(z);
+    await request(app, 1000);
+    await until(z, () => z.connector!.requests.length == 1);
+    await request(app, 1001); // not read yet
+    expect(await z.disconnect(), isA<Done<void>>());
+    for (var i = 0; i < 2; i++) {
+      final r = await result(app);
+      expect((r.status, r.reason), (ResultStatus.notBuilt, disconnectedReason));
+    }
+    expect(await app.nextEvent(), isA<EventRevoked>());
+    expect(s.m.keys, isNot(contains(z.keys.records)));
+    app.close();
+
+    final app2 = await paired(z);
+    final id = await request(app2, 1000);
+    await until(z, () => z.connector!.requests.length == 1);
+    await z.answer(id, const Declined());
+    s.failWrite = (k) => k == z.keys.connector;
+    expect(await z.disconnect(), isA<Refused<void>>());
+    expect((await z.records.load())[id]!.state, RecordState.declined);
+    expect(s.m, contains(z.keys.account));
+    z.dispose();
+    app2.close();
+  });
+
+  test('the status of a swap carries the deposit and quote of its result', () async {
+    final z = session(Secrets());
+    final app = await paired(z);
+    final id = await app.requestSwap(usdc);
+    await until(z, () => z.connector!.swapRequests.length == 1);
+    await z.paySwapAndAnswer(id, quoted, () async => (end: SendEnd.broadcast, txid: explorer, reason: ''));
+    final r = (await app.nextEvent(tries: 200) as EventSwapPaymentResult).result;
+    await app.queryRequest(id);
+    await z.connector!.poll();
+    final a = (await app.nextEvent(tries: 200) as EventRequestStatus).answer;
+    expect(a.state, RequestState.builtUnsent, reason: 'the history does not hold it yet');
+    expect((a.swap!.provider, a.swap!.depositAddress, a.swap!.quoted), (r.provider, r.depositAddress, r.quoted));
+    expect(r.quoted, '7.18');
     z.dispose();
     app.close();
   });
@@ -421,7 +733,7 @@ void main() {
 
   test('swap pay: the deposit is recorded and sent with a built answer; a refused record sends notBuilt', () async {
     const usdc = SwapPaymentSpec(
-        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana', expires: 0);
     const deposit = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
     final s = Secrets();
     final z = session(s);
@@ -471,7 +783,7 @@ void main() {
 
   test('a swap deposit the result cannot carry is refused before anything is signed', () async {
     const usdc = SwapPaymentSpec(
-        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: '');
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: '', expires: 0);
     final z = session(Secrets());
     final app = await paired(z);
     final bad = [
@@ -566,7 +878,7 @@ void main() {
 
   test('a request already being signed, or answered, is answered from its record and not sent', () async {
     const usdc = SwapPaymentSpec(
-        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana', expires: 0);
     const deposit = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
     final s = Secrets();
     final z = session(s);
@@ -712,7 +1024,7 @@ void main() {
 
   test('a swap approved while the store is unreadable stays queued and pays once it reads', () async {
     const usdc = SwapPaymentSpec(
-        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana', expires: 0);
     const deposit = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
     final s = Secrets();
     final z = session(s);
@@ -751,7 +1063,7 @@ void main() {
 
   test('a built swap record without its deposit is not answered with another', () async {
     const usdc = SwapPaymentSpec(
-        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana', expires: 0);
     const fresh = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
     final s = Secrets();
     final z = session(s);
@@ -1001,7 +1313,7 @@ void main() {
 
   test('a restored swap request the rules now refuse is never shown, and is answered from the record', () async {
     const usdc = SwapPaymentSpec(
-        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana', expires: 0);
     const deposit = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
     final s = Secrets();
     var z = session(s);

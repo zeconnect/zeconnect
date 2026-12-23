@@ -50,18 +50,27 @@ String hexOf(Uint8List b) =>
 
 /// A frame and the mailbox it was fetched from or is going to.
 class StoredFrame {
-  StoredFrame(this.relay, this.id, this.frame);
+  StoredFrame(this.relay, this.id, this.frame, {this.confirmsPairing = false});
   final String relay;
   final Uint8List id;
   final Uint8List frame;
 
-  Map<String, Object> toJson() =>
-      {'relay': relay, 'id': base64Encode(id), 'frame': base64Encode(frame)};
+  /// A PairingConfirmed (§6.7): no frame of the session is read while it
+  /// waits to be sent.
+  final bool confirmsPairing;
+
+  Map<String, Object> toJson() => {
+        'relay': relay,
+        'id': base64Encode(id),
+        'frame': base64Encode(frame),
+        if (confirmsPairing) 'confirmsPairing': true,
+      };
 
   static StoredFrame fromJson(Map<String, dynamic> j) => StoredFrame(
         j['relay'] as String,
         base64Decode(j['id'] as String),
         base64Decode(j['frame'] as String),
+        confirmsPairing: j['confirmsPairing'] == true,
       );
 }
 
@@ -78,64 +87,144 @@ class MailboxRef {
       MailboxRef(j['relay'] as String, base64Decode(j['id'] as String));
 }
 
-/// A payment request that passed every §6.2 rule in the core, waiting for
-/// the person's decision on the wallet's own approval screen.
-class IncomingRequest {
-  IncomingRequest(this.requestId, this.uri, this.payments);
+/// What a payment request and a swap payment request share: the id, and how
+/// far the request has come (§6.7).
+sealed class PendingRequest {
+  PendingRequest(this.requestId, {required this.withdrawn, required this.signing});
 
   final Uint8List requestId;
 
-  /// The ZIP 321 URI as received; carries memos, if any.
+  /// The app took the request back before signing began (§6.7).
+  final bool withdrawn;
+
+  /// The request passed [WalletConnector.markSigning]: a transaction for it
+  /// may have been signed. Neither its end time nor a withdrawal changes it
+  /// any more.
+  final bool signing;
+
+  /// Unix seconds after which it is not offered or signed; 0 for none, from
+  /// an app paired with a wallet that did not declare `lifecycle`.
+  int get expires;
+
+  /// This request with [withdrawn] or [signing] set.
+  PendingRequest marked({bool? withdrawn, bool? signing});
+
+  String get requestIdHex => hexOf(requestId);
+}
+
+/// A payment request that passed every §6.2 rule in the core, waiting for
+/// the person's decision on the wallet's own approval screen.
+final class IncomingRequest extends PendingRequest {
+  IncomingRequest(
+    super.requestId,
+    this.uri,
+    this.payments, {
+    this.expires = 0,
+    super.withdrawn = false,
+    super.signing = false,
+    this.complete = true,
+  });
+
+  /// The ZIP 321 URI as received; carries memos and messages, if any.
   final String uri;
 
   /// Every payee, to be paid in one transaction or not at all, each to its
   /// exact amount (§6.2 rules 4 and 9). A payee's `label` is the app's name
   /// for them, unverified: show it beside the address, never instead of it.
+  /// Show the whole `memo` and `message` of each (rule 13).
   final List<CheckedPayment> payments;
 
-  String get requestIdHex => hexOf(requestId);
+  @override
+  final int expires;
+
+  /// False for a request restored from a blob that kept no memo or message
+  /// though its [uri] carries one: it cannot be shown whole, so it is never
+  /// offered (§6.2 rule 13).
+  final bool complete;
+
+  @override
+  IncomingRequest marked({bool? withdrawn, bool? signing}) => IncomingRequest(
+        requestId,
+        uri,
+        payments,
+        expires: expires,
+        withdrawn: withdrawn ?? this.withdrawn,
+        signing: signing ?? this.signing,
+        complete: complete,
+      );
 
   Map<String, Object> toJson() => {
         'id': base64Encode(requestId),
         'uri': uri,
         'payments': [
-          for (final p in payments) {'address': p.address, 'amountZat': p.amountZat, 'label': p.label}
+          for (final p in payments)
+            {'address': p.address, 'amountZat': p.amountZat, 'label': p.label, 'memo': p.memo, 'message': p.message}
         ],
+        'expires': expires,
+        'withdrawn': withdrawn,
+        'signing': signing,
+        'complete': complete,
       };
 
-  static IncomingRequest fromJson(Map<String, dynamic> j) => IncomingRequest(
-        base64Decode(j['id'] as String),
-        j['uri'] as String,
-        [
-          for (final p in j['payments'] as List)
-            CheckedPayment(
-              address: (p as Map<String, dynamic>)['address'] as String,
-              amountZat: p['amountZat'] as int,
-              label: p['label'] as String?,
-            )
-        ],
-      );
+  static final _shownParam = RegExp(r'[?&](memo|message)(\.[0-9]+)?=', caseSensitive: false);
+
+  static IncomingRequest fromJson(Map<String, dynamic> j) {
+    final uri = j['uri'] as String;
+    return IncomingRequest(
+      base64Decode(j['id'] as String),
+      uri,
+      [
+        for (final p in j['payments'] as List)
+          CheckedPayment(
+            address: (p as Map<String, dynamic>)['address'] as String,
+            amountZat: p['amountZat'] as int,
+            label: p['label'] as String?,
+            memo: p['memo'] as String?,
+            message: p['message'] as String?,
+          )
+      ],
+      expires: j['expires'] as int? ?? 0,
+      withdrawn: j['withdrawn'] as bool? ?? false,
+      signing: j['signing'] as bool? ?? false,
+      complete: j['complete'] as bool? ?? !_shownParam.hasMatch(uri),
+    );
+  }
 }
 
 /// A swap payment request (SWAP §2) that passed every rule in the core when
 /// it arrived, waiting for the person's decision.
-class IncomingSwapRequest {
-  IncomingSwapRequest(this.requestId, this.payment, {this.refused = false});
-
-  final Uint8List requestId;
+final class IncomingSwapRequest extends PendingRequest {
+  IncomingSwapRequest(
+    super.requestId,
+    this.payment, {
+    this.refused = false,
+    super.withdrawn = false,
+    super.signing = false,
+  });
 
   /// Restored, and the core's rules now refuse it: it must not be offered
-  /// for approval. Answer it from the wallet's own record: `Broadcast` or
-  /// `BuiltUnsent` with the recorded deposit, or `NotBuilt` when no deposit
-  /// was signed. Not stored: every restore checks again.
+  /// for approval. The connector answers it from the wallet's record
+  /// ([RecordedAnswerHandler]) unless that record shows a deposit built and
+  /// not where it went. Not stored: every restore checks again.
   final bool refused;
 
   /// Send exactly `zat` to a swap that pays `recipient` in `asset`, a
   /// CAIP-19 asset type naming its chain. `label` is the app's name for the
-  /// recipient, unverified.
+  /// recipient and `owed` the app's figure for the debt, in units of `asset`:
+  /// both unverified, shown as the app's.
   final SwapPaymentSpec payment;
 
-  String get requestIdHex => hexOf(requestId);
+  @override
+  int get expires => payment.expires;
+
+  @override
+  IncomingSwapRequest marked({bool? withdrawn, bool? signing}) => IncomingSwapRequest(
+        requestId,
+        payment,
+        refused: refused,
+        withdrawn: withdrawn ?? this.withdrawn,
+        signing: signing ?? this.signing,
+      );
 
   Map<String, Object> toJson() => {
         'id': base64Encode(requestId),
@@ -143,6 +232,10 @@ class IncomingSwapRequest {
         'asset': payment.asset,
         'recipient': payment.recipient,
         'label': payment.label,
+        'expires': payment.expires,
+        'owed': payment.owed,
+        'withdrawn': withdrawn,
+        'signing': signing,
       };
 
   static IncomingSwapRequest fromJson(Map<String, dynamic> j) => IncomingSwapRequest(
@@ -152,7 +245,11 @@ class IncomingSwapRequest {
           asset: j['asset'] as String,
           recipient: j['recipient'] as String,
           label: j['label'] as String,
+          expires: j['expires'] as int? ?? 0,
+          owed: j['owed'] as String? ?? '',
         ),
+        withdrawn: j['withdrawn'] as bool? ?? false,
+        signing: j['signing'] as bool? ?? false,
       );
 }
 
@@ -206,8 +303,9 @@ class IncomingSignIn {
 
 /// The persisted blob: UTF-8 JSON. Version 2 adds [deletes], version 3
 /// [swapRequests], version 4 [routes], version 5 [accessRequests],
-/// [signIns], [sessionAddress] and [pairedAt]; an older blob is read with
-/// none. A
+/// [signIns], [sessionAddress] and [pairedAt], version 6 [revoke] and, on a
+/// request, its memos, messages, end time and state (§6.7); an older blob is
+/// read with none. A
 /// session or frame whose relay has no route is not restored (its offer
 /// named no Oblivious HTTP route, CONNECT §2).
 class WalletState {
@@ -224,6 +322,7 @@ class WalletState {
     List<IncomingSignIn>? signIns,
     this.sessionAddress,
     this.pairedAt,
+    this.revoke,
   })  : routes = routes ?? [],
         inbox = inbox ?? [],
         outbox = outbox ?? [],
@@ -233,7 +332,7 @@ class WalletState {
         accessRequests = accessRequests ?? [],
         signIns = signIns ?? [];
 
-  static const version = 5;
+  static const version = 6;
 
   /// Relay of the confirmed session.
   String? relay;
@@ -273,6 +372,11 @@ class WalletState {
   /// answer (ACCESS §6). Null for a session confirmed before version 5.
   int? pairedAt;
 
+  /// The app's Revoke, opened with frames sent before it still unread
+  /// (§5.4): the session ends once they are read, and until then nothing of
+  /// it is offered, signed or sent.
+  StoredFrame? revoke;
+
   bool get isEmpty => session == null && inbox.isEmpty && outbox.isEmpty && deletes.isEmpty;
 
   Uint8List encode() => utf8.encode(jsonEncode({
@@ -291,18 +395,19 @@ class WalletState {
         'signIns': [for (final r in signIns) r.toJson()],
         'sessionAddress': sessionAddress,
         'pairedAt': pairedAt,
+        'revoke': revoke?.toJson(),
       }));
 
-  /// Throws [FormatException] for anything but a version 1 to 5 blob. The
+  /// Throws [FormatException] for anything but a version 1 to 6 blob. The
   /// exception carries no part of [bytes].
   static WalletState decode(Uint8List bytes) {
     try {
       final j = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
       final v = j['v'];
-      if (v != 1 && v != 2 && v != 3 && v != 4 && v != version) throw const FormatException('state version');
+      if (v is! int || v < 1 || v > version) throw const FormatException('state version');
       final s = j['session'] as String?;
       final routes = <MailboxRoute>[];
-      for (final r in (v as int) < 4 ? const [] : j['routes'] as List) {
+      for (final r in v < 4 ? const [] : j['routes'] as List) {
         final m = r as Map<String, dynamic>;
         final keysHash = base64Decode(m['keysHash'] as String);
         if (keysHash.length != 32) throw const FormatException('keysHash');
@@ -342,6 +447,7 @@ class WalletState {
             : [for (final r in j['signIns'] as List) IncomingSignIn.fromJson(r as Map<String, dynamic>)],
         sessionAddress: v < 5 ? null : j['sessionAddress'] as String?,
         pairedAt: v < 5 ? null : j['pairedAt'] as int?,
+        revoke: v < 6 || j['revoke'] == null ? null : StoredFrame.fromJson(j['revoke'] as Map<String, dynamic>),
       );
     } on FormatException catch (e) {
       // Only this decoder's own refusals, which carry no input, keep their

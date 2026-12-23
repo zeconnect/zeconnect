@@ -494,6 +494,7 @@ void main() {
       expect(await w.revoke(), isA<Done<void>>());
       expect(client.gets, lessThanOrEqualTo(WalletConnector.getsInFlight * 3));
       expect(await poll, isA<Done<void>>());
+      expect(await app.nextEvent(), isA<EventPaymentResult>(), reason: 'answered before the Revoke (§5.4)');
       expect(await app.nextEvent(), isA<EventRevoked>());
     });
 
@@ -577,7 +578,7 @@ void main() {
         const PaymentSpec(address: sapling4, amountZat: 2, label: null),
       ],
     ]) {
-      expect(() => app.session!.requestPayment(payees), throwsA(isA<ConnectErrorExceptionNotShielded>()));
+      expect(() => app.session!.requestPayment(payees, 0), throwsA(isA<ConnectErrorExceptionNotShielded>()));
     }
     expect(app.session!.info().pendingRequests, isEmpty);
     await app.request([const PaymentSpec(address: orchardSaplingUa4, amountZat: 3, label: null)]);
@@ -595,12 +596,12 @@ void main() {
     // the app's core refuses a regtest Sapling payee (§6.2 rule 1, ZIP 219)
     expect(
         () => app.session!.requestPayment(
-            [const PaymentSpec(address: regtestSapling4, amountZat: 1, label: null)]),
+            [const PaymentSpec(address: regtestSapling4, amountZat: 1, label: null)], 0),
         throwsA(isA<ConnectErrorExceptionNotShielded>()));
     // and a test-network payee for this wallet
     expect(
         () => app.session!.requestPayment(
-            [const PaymentSpec(address: orchardSaplingUa4, amountZat: 1, label: null)]),
+            [const PaymentSpec(address: orchardSaplingUa4, amountZat: 1, label: null)], 0),
         throwsA(isA<ConnectErrorExceptionWrongNetwork>()));
     // and the wallet's core refuses one sent by an app that believes test
     app.believeWalletNetwork(Network.test);
@@ -762,7 +763,7 @@ void main() {
     await nextRequest(w);
     w.dispose();
     final j = jsonDecode(utf8.decode(st.bytes!)) as Map<String, dynamic>;
-    expect(j['v'], 5);
+    expect(j['v'], 6);
     expect(j['deletes'], isEmpty);
     j
       ..['v'] = 1
@@ -1084,7 +1085,7 @@ void main() {
       return (app, MemoryWalletStore()..bytes = utf8.encode(jsonEncode(j)), ids);
     }
 
-    WalletConnector restored(MemoryWalletStore st, {RefusedRequestHandler? refused, RequestStatusHandler? status}) =>
+    WalletConnector restored(MemoryWalletStore st, {RecordedAnswerHandler? refused, RequestStatusHandler? status}) =>
         WalletConnector(
           wallet: const WalletHello(
               walletName: 'Kit Wallet', network: Network.test, multiRecipient: true, nu63: true,
@@ -1092,7 +1093,7 @@ void main() {
           store: st,
           clock: () => now,
           pollEvery: const Duration(hours: 1),
-          refusedRequest: refused,
+          recordedAnswer: refused,
           requestStatus: status ?? (_) async => const RequestReport(RequestState.unknown),
           txStatus: (ids) async => [for (final _ in ids) TxReport.unread],
         );
@@ -1117,9 +1118,10 @@ void main() {
       idle.dispose();
 
       final asked = <String>[];
-      final w = restored(st, refused: (id) async {
-        asked.add(hexOf(id));
-        return const NotBuilt(refusedPayeeReason);
+      final w = restored(st, refused: (r, reason) async {
+        asked.add(r.requestIdHex);
+        expect((reason, r.signing), (refusedPayeeReason, false));
+        return (answer: NotBuilt(reason), deposit: null);
       });
       await w.open();
       expect(w.requests.map((r) => r.requestIdHex), [hexOf(ids[1]), hexOf(ids[4])]);
@@ -1133,7 +1135,7 @@ void main() {
       expect(await w.answer(ids[1], const Declined()), isA<Done<void>>());
       expect((await app.nextEvent() as EventPaymentResult).result.status, ResultStatus.declined);
       w.dispose();
-      final after = restored(st, refused: (_) async => fail('answered once'));
+      final after = restored(st, refused: (_, _) async => fail('answered once'));
       await after.open();
       await after.poll();
       expect(after.requests.single.requestIdHex, hexOf(ids[4]));
@@ -1142,10 +1144,10 @@ void main() {
 
     test('is in doubt unless the wallet says it signed nothing', () async {
       final txid = bytes(32, 7);
-      for (final (refused, status, want) in <(RefusedRequestHandler?, RequestReport?, ResultStatus)>[
-        ((_) async => throw StateError('no record read'), null, ResultStatus.builtUnsent),
-        ((_) async => Broadcast(Uint8List(32)), null, ResultStatus.builtUnsent), // refused by the core
-        ((_) async => Broadcast(txid), null, ResultStatus.broadcast),
+      for (final (refused, status, want) in <(RecordedAnswerHandler?, RequestReport?, ResultStatus)>[
+        ((_, _) async => throw StateError('no record read'), null, ResultStatus.builtUnsent),
+        ((_, _) async => (answer: Broadcast(Uint8List(32)), deposit: null), null, ResultStatus.builtUnsent), // refused by the core
+        ((_, _) async => (answer: Broadcast(txid), deposit: null), null, ResultStatus.broadcast),
         (null, const RequestReport(RequestState.unknown), ResultStatus.builtUnsent),
         (null, null, ResultStatus.builtUnsent), // the status handler throws
         (null, const RequestReport(RequestState.notBuilt), ResultStatus.notBuilt),
@@ -1237,10 +1239,16 @@ void main() {
     expect(w.outboxLength, 0);
   });
 
-  test('unknown for a received request is answered in doubt; for a request lost in the mailbox it stands', () async {
+  test('without lifecycle an undecided request gets no status answer; one lost in the mailbox is unknown', () async {
     final (w, app, _) = await paired(); // the default handler answers unknown
     final id = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 7, label: null)]);
     await nextRequest(w);
+    await app.queryRequest(id);
+    await w.poll();
+    expect(await app.nextEvent(tries: 2), isNull);
+    // once answered, a record that says unknown is in doubt (§6.4)
+    await w.answer(id, const Declined());
+    expect((await app.nextEvent() as EventPaymentResult).result.status, ResultStatus.declined);
     await app.queryRequest(id);
     final ev = await answerOf(w, app) as EventRequestStatus;
     expect(ev.answer.state, RequestState.builtUnsent);
@@ -1367,7 +1375,7 @@ void main() {
     // a label with a control character never leaves the app
     expect(
         () => app.session!.requestPayment(
-            [const PaymentSpec(address: orchardUa2, amountZat: 1, label: 'a\u0007')]),
+            [const PaymentSpec(address: orchardUa2, amountZat: 1, label: 'a\u0007')], 0),
         throwsA(isA<ConnectErrorExceptionLabel>()));
   });
 
@@ -1380,7 +1388,7 @@ void main() {
       PaymentSpec(address: orchardUa2, amountZat: 3, label: null),
     ];
     // the app's core refuses one request over the limit
-    expect(() => app.session!.requestPayment(three),
+    expect(() => app.session!.requestPayment(three, 0),
         throwsA(isA<ConnectErrorExceptionTooManyPayments>().having((e) => e.max, 'max', 2)));
     // split: 2, then 1
     await app.request(three.sublist(0, 2));
@@ -1474,7 +1482,8 @@ void main() {
       zat: 718453,
       asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
       recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2',
-      label: 'Ana');
+      label: 'Ana',
+      expires: 0);
   const deposit = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
 
   Future<IncomingSwapRequest> nextSwap(WalletConnector w) async {
@@ -1587,7 +1596,8 @@ void main() {
       await w.open();
       await w.poll();
       await w.poll();
-      expect((w.swapRequests.single.refused, asked, w.outboxLength), (true, 1, 0), reason: '$state');
+      // a record that says no deposit is read once; one not readable, at each poll
+      expect((w.swapRequests.single.refused, asked, w.outboxLength), (true, state == null ? 2 : 1, 0), reason: '$state');
       expect(await app.nextEvent(tries: 2), isNull);
       expect(await w.answerSwap(ids[0], Broadcast(bytes(32, 5)), deposit: deposit), isA<Done<void>>());
       final r = (await app.nextEvent() as EventSwapPaymentResult).result;
@@ -1652,7 +1662,7 @@ void main() {
     final (w, _, _) = await paired(store: st);
     final blob = (await st.read())!;
     final j = jsonDecode(utf8.decode(blob)) as Map<String, dynamic>;
-    expect(j['v'], 5);
+    expect(j['v'], 6);
     j['v'] = 2;
     j.remove('swapRequests');
     await st.write(utf8.encode(jsonEncode(j)));

@@ -22,7 +22,7 @@ String reversedHex(String hex) {
 }
 
 CheckedPayment pay(String a, int z, [String? label]) =>
-    CheckedPayment(address: a, amountZat: z, label: label);
+    CheckedPayment(address: a, amountZat: z, label: label, memo: null, message: null);
 
 /// Secure storage whose every call takes [lag], as a platform channel
 /// does: a read returns what was stored when it started.
@@ -61,6 +61,68 @@ class LaggingStrings implements SecretStrings {
 Uint8List id(int n) => Uint8List(32)..[0] = n;
 
 void main() {
+  group('settleDoubt (§6.3)', () {
+    const window = SigningWindow(from: 100, until: 240, outputs: [('a', 5)]);
+    const signing = RequestRecord(RecordState.signing, window: window);
+    final (one, two) = ('1' * 64, '2' * 64);
+    Future<RequestRecord> settle(RequestRecord r, {int scanned = 241, List<MinedPayment> mined = const [], String? claimed}) =>
+        settleDoubt(r, scannedTo: () async => scanned, paying: (_) async => mined, claimed: (t) => t == claimed);
+
+    test('waits for the scan to pass the window', () async {
+      expect(await settle(signing, scanned: 240), same(signing));
+      expect((await settle(signing)).state, RecordState.notBuilt);
+      await expectLater(
+          settleDoubt(signing,
+              scannedTo: () async => 241, paying: (_) async => throw StateError('unreadable'), claimed: (_) => false),
+          throwsStateError);
+    });
+
+    test('takes the first payment mined since signing began that is no other request\'s', () async {
+      final a = await settle(signing, mined: [(txid: two, height: 130), (txid: one, height: 120)]);
+      expect((a.state, a.txid), (RecordState.broadcast, one));
+      expect((await settle(signing, mined: [(txid: two, height: 130), (txid: one, height: 120)], claimed: one)).txid, two);
+      expect((await settle(signing, mined: [(txid: one, height: 100)])).state, RecordState.notBuilt);
+      expect((await settle(signing, mined: [(txid: one, height: 101)])).txid, one);
+      // mined past the window's end: the height given before signing was too low
+      expect((await settle(signing, mined: [(txid: one, height: 300)])).txid, one);
+    });
+
+    test('leaves a record that is not in doubt, or holds no window', () async {
+      for (final r in [
+        const RequestRecord(RecordState.declined),
+        const RequestRecord(RecordState.notBuilt),
+        RequestRecord(RecordState.broadcast, txid: one, window: window),
+        RequestRecord(RecordState.builtUnsent, txid: one, window: window),
+        const RequestRecord(RecordState.signing),
+      ]) {
+        expect(await settle(r), same(r));
+      }
+      expect((await settle(const RequestRecord(RecordState.builtUnsent, window: window))).state, RecordState.notBuilt);
+    });
+
+    test('the window and quoted survive the store; a swap found keeps its deposit', () async {
+      const d = SwapDeposit(provider: 'p', depositAddress: 't1x', quoted: '1.5');
+      final back = RequestRecords.decode(RequestRecords({'00': const RequestRecord(RecordState.signing, deposit: d, window: window)}).encode()).byId['00']!;
+      expect((back.window!.from, back.window!.until, back.deposit!.quoted), (100, 240, '1.5'));
+      expect(back.window!.outputs, [('a', 5)]);
+      expect((await settle(back, mined: [(txid: one, height: 120)])).deposit!.depositAddress, 't1x');
+      // kept only while no transaction is known
+      expect(recordFor(const BuiltUnsent(), window: window).window, same(window));
+      expect(recordFor(BuiltUnsent(txid: txidBytes(one)), window: window).window, isNull);
+      expect(recordFor(const NotBuilt(''), window: window).window, isNull);
+    });
+  });
+
+  test('a quoted amount is a plain decimal above zero, or empty (SWAP §2)', () {
+    String? problem(String q) => swapDepositProblem(SwapDeposit(provider: 'p', depositAddress: 't1x', quoted: q));
+    for (final ok in ['', '7', '0.5', '7.1834', '10', '1.00', '${'9' * 38}.1']) {
+      expect(problem(ok), isNull, reason: ok);
+    }
+    for (final bad in ['0', '0.00', '07', '.5', '5.', '1,5', '1e3', '-1', '+1', ' 1', '1 ', '1\n', '7 USDC', '${'9' * 39}.1']) {
+      expect(problem(bad), isNotNull, reason: bad);
+    }
+  });
+
   group('txid byte order (§6.3)', () {
     test('an explorer-order id goes out as written; the digest order is its reverse', () {
       final digest = reversedHex(explorer);

@@ -403,7 +403,7 @@ void main() {
   test('a view-only app pairs only with a wallet that declares viewOnly', () async {
     final (w, app, _) = await paired(viewOnly: true, appMaxZat: 0);
     expect((w.viewOnly, app.session!.info().viewOnly), (true, true));
-    expect(() => app.session!.requestPayment([const PaymentSpec(address: orchardUa2, amountZat: 1, label: null)]),
+    expect(() => app.session!.requestPayment([const PaymentSpec(address: orchardUa2, amountZat: 1, label: null)], 0),
         throwsA(isA<ConnectErrorException>()));
     w.dispose();
     app.close();
