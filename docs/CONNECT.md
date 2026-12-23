@@ -461,7 +461,9 @@ one.
 
 What this section does not give W: an app that hands W its own offer and
 names A's `return_link` is approved under A's name. Its return then goes
-to A, which refuses it, so A and the person learn of it; W holds the
+to A, which refuses it. A MUST show the person that a wallet approved a
+pairing this app did not ask for, also when A has no pairing in progress,
+unless the return repeats the one that completed A's own pairing. W holds the
 pairing until the person removes it, and each payment request is still
 approved on W (§8).
 
@@ -834,7 +836,8 @@ the next `MAX_SKIP` + 1 ids of each live epoch on its first poll after it
 starts and at least every 30 minutes after. A frame this side has to send
 SHOULD NOT wait for that poll to finish; a poll stopped for one does not
 count, and the next poll reads those ids again. Between those polls a
-receiver reads the next id, and after a frame the one that follows. Every
+receiver reads the next id of each live epoch, and after a frame the one that
+follows; the ids of stored keys need reading only about once a minute. Every
 read costs 9511 bytes, so it SHOULD read often only while an answer is
 likely (a pairing, or the minutes after a frame was sent or received or the
 program came to the front) and less often otherwise. Each message
@@ -928,8 +931,26 @@ receipt. An accepter that still keeps a sent RekeyAccept (§5.3) seals the
 Revoke as the next message of the previous epoch's send chain, not the
 current one: the offerer may not have the accept and cannot open a frame of
 epoch e+1, while the previous epoch opens for it whether it has switched
-(its kept receive chain) or not (its current one). A Revoke that opens
-under the previous epoch is acted on like any other. A revoked or deleted
+(its kept receive chain) or not (its current one).
+
+A Revoke can open under the previous epoch while frames sent before it wait
+in the current one, a payment's result among them. A receiver that opens one
+there MUST first read the current epoch's next ids, one after another, until
+an id is empty, and act on what they hold; then it deletes the session.
+
+A session does not end with a payment open on the screen:
+
+- Before W sends Revoke, or erases the session with the wallet or the
+  account it belongs to, it MUST answer every request without a result: 1 or
+  2 where signing has not begun, 3 where it is in doubt.
+- Once W has sent or received a Revoke it MUST take every request of the
+  session for which signing has not begun off its screen, and MUST NOT begin
+  to sign it.
+- A that sends Revoke with a request pending gives up its answer (§6.4). It
+  SHOULD withdraw the request (§6.7) and wait for the answer first, and MUST
+  tell the person when it does not.
+
+A revoked or deleted
 session MUST NOT be reused; pairing again
 requires a new offer.
 
@@ -937,7 +958,7 @@ requires a new offer.
 
 Encoding is strict and deterministic: fields in the order listed, no
 optional fields other than those whose presence a capability bit decides
-(§6.1 `max_payments`, §6.2 and SWAP §2 `expires`), `str16` = `u16 length || UTF-8` (limits count bytes), lists = `u16 count ||
+(§6.1 `max_payments`, §6.7), `str16` = `u16 length || UTF-8` (limits count bytes), lists = `u16 count ||
 items`. Trailing bytes, invalid UTF-8 and unknown types MUST be refused.
 
 ### 6.1 Hellos
@@ -951,7 +972,7 @@ WalletHello: wallet_name str16 (1..=64)
                                  bit 4 swaps (takes swap payment requests, §6.6),
                                  bit 5 handoffReturn (takes the return of §2.2),
                                  bits 6 and 7 reserved for the access extension (zeconnect docs/ACCESS.md),
-                                 bit 8 withdraw (requests carry `expires` and can be withdrawn, §6.7),
+                                 bit 8 lifecycle (requests end and pairing is confirmed, §6.7),
                                  other bits MUST be zero
              max_payments u16    present exactly when bit 3 is set: the most payments
                                  W takes in one request (§6.2 rule 10), 2..=65535
@@ -1035,7 +1056,7 @@ there is no declared limit beyond the protocol's own: rule 4, the
 ```
 request_id [16]  random
 uri        str16  a ZIP 321 URI, at most 3800 bytes
-expires    u64    present exactly when W set `withdraw`: unix seconds, above 0 (§6.7)
+expires    u64    present exactly when W set `lifecycle`: unix seconds, above 0 (§6.7)
 ```
 
 The URI carries one or more payments (ZIP 321 [^zip-0321] `address.N`, `amount.N`,
@@ -1218,6 +1239,14 @@ timed out, was cut off, or whose outcome the wallet cannot read) is status
 the same payment again and have it paid twice; this protocol has no remedy
 for an overpayment.
 
+**Doubt ends.** Every transaction W builds for a request MUST have an expiry
+height, and before it begins to sign W records a height after which nothing
+it signs for the request can be mined. A wallet that answered 3 without a
+txid because it does not know whether it signed MUST settle it: once it has
+scanned past that height it answers a RequestStatusQuery with the transaction
+it found in its history (state 4), or with 2 when it scanned without a gap
+and found none that pays the request.
+
 A receiver MUST refuse a result whose status is not 0..=3, a status-0 result
 whose txid is all zero or whose reason is not empty, and a status-1 or
 status-2 result whose txid is not all zero.
@@ -1255,6 +1284,7 @@ RequestStatusAnswer (0x13): query_id   [16]  the query's
                             state      u8
                             txid       [32]  explorer byte order (§6.3)
                             height     u32   block height; state 4 only
+                            further fields exactly when W set `lifecycle` (§6.7)
 ```
 
 | State | Meaning | txid | height |
@@ -1266,6 +1296,7 @@ RequestStatusAnswer (0x13): query_id   [16]  the query's
 | 4 mined | the transaction is in a block | not all zero | above 0 |
 | 5 expired | the transaction expired unmined; it can no longer land | not all zero | 0 |
 | 6 unknown | the wallet holds no record of the request | all zero | 0 |
+| 7 waiting | received and not decided, nothing signed; only with `lifecycle` (§6.7) | all zero | 0 |
 
 States 0..=3 mean what the §6.3 statuses of the same number mean, and the
 §6.3 in-doubt rule binds them: **a wallet in doubt answers 3, never 1 or
@@ -1341,6 +1372,10 @@ again — paid twice, with no remedy. **A wallet in doubt answers 4**: when
 its history is not fully scanned, or a read fails, for any txid it cannot
 place.
 
+W uses one account for a session, chosen when it pairs: requests are paid
+from it and queries answered from it. W states mined, here and in §6.4, only
+at the depth it treats as confirmed itself.
+
 `received_zat` is the transaction's balance change to the account the
 wallet uses for this session, when that change is above zero, and 0
 otherwise (a transaction that spent from the account is its own, and
@@ -1371,29 +1406,48 @@ them, are specified by the optional swap extension
 [^draft-keerthi-chandan-zeconnect-swaps]. A wallet that does
 not implement it leaves `swaps` unset and MUST refuse type 0x16 (§7).
 
-### 6.7 Expiry and withdrawal (A → W type 0x18)
+### 6.7 Request lifecycle (types 0x18 and 0x19)
 
 A request waits at the mailbox and on the wallet until the person answers
 it. By then its amount may be out of date, or the debt settled another way.
-A wallet that set `withdraw` takes both an end time with each request and a
-withdrawal of one already sent.
+A wallet that set `lifecycle` confirms the pairing to the app, takes an end
+time with each request and a withdrawal of one already sent, and answers a
+status query about a request still waiting. A WalletHello that sets
+`lifecycle` MUST also set `queries`; a receiver MUST refuse one that does
+not.
 
 ```
-RequestWithdraw (0x18): request_id [16]  a request A sent, without a result
+RequestWithdraw (0x18, A → W):  request_id [16]  a request A sent, without a result
+PairingConfirmed (0x19, W → A): empty body
 ```
 
-**Expiry.** To a W that set `withdraw`, every request (0x10 and 0x16) ends
-with `expires`; to one that did not, a request carries no `expires`. A SHOULD
-set it no later than the amount stays right, and at most 14 days (R, §3)
-ahead. A receiver MUST refuse a request whose `expires` is 0. Once its own
-clock is past `expires`, W MUST NOT offer the request for approval or begin
-to sign it, and answers it with status 2.
+With `lifecycle` set, these bodies end with further fields, in this order;
+without it they carry none of them:
+
+| Body | Fields added at the end |
+|---|---|
+| PaymentRequest (0x10) | `expires` u64 |
+| SwapPaymentRequest (0x16) | `expires` u64, `owed` str16 (SWAP §2) |
+| SwapPaymentResult (0x17) | `quoted` str16 (SWAP §2) |
+| RequestStatusAnswer (0x13) | `provider`, `deposit_address`, `deposit_memo`, `reference`, `quoted`, each str16 (SWAP §2) |
+
+**Pairing confirmed.** W MUST send PairingConfirmed as its first frame once
+the person confirms the pairing on W. The codes are confirmed on each side
+separately, so A's own confirmation says nothing about W's. A MUST NOT send
+a payment request of either kind until it has opened a frame from W in this
+session or taken W's return (§2.2); until then it shows that the wallet has
+not confirmed. A receiver that already opened one ignores another. A MUST
+refuse a PairingConfirmed from a W that did not set `lifecycle`.
+
+**Expiry.** A SHOULD set `expires` no later than the amount stays right, and
+at most 14 days (R, §3) ahead. A receiver MUST refuse a request whose
+`expires` is 0. Once its own clock is past `expires`, W MUST NOT offer the
+request for approval or begin to sign it, and answers it with status 2.
 
 **Withdrawal.** A MAY send RequestWithdraw for a request that has no result
-yet, to a W that set `withdraw`; it MAY send it again. W acts on it by what
-it has done with the request:
+yet; it MAY send it again. W acts on it by what it has done with the request:
 
-- Pending, and nothing signed for it: W MUST take it off its approval screen,
+- Pending, and signing not begun: W MUST take it off its approval screen,
   MUST NOT sign it afterwards, and answers it with status 2.
 - Signing begun, or a transaction signed: the withdrawal changes nothing. W
   answers the request as it would have (§6.3), under the in-doubt rule.
@@ -1402,13 +1456,19 @@ it has done with the request:
   so the request is refused if it arrives later, and sends no answer. A
   RequestStatusQuery (§6.4) is answered 6.
 
-W MUST refuse a RequestWithdraw when it did not set `withdraw`.
+W MUST refuse a RequestWithdraw when it did not set `lifecycle`.
 
-**Neither ends a request by itself.** `expires` is judged by W's clock, and a
-withdrawal can cross the person's approval. A MUST NOT record a request as
-unpaid, or ask for the payment again, because its `expires` passed or it sent
-a withdrawal: the request stays pending until a result of status 1 or 2, or
-an answer of 1, 2, 5 or 6 (§6.4), says so. A withdrawn request that comes
+**Waiting.** To a RequestStatusQuery about a request that is pending and for
+which signing has not begun, W answers state 7, waiting: the txid is all
+zero, the height 0 and every added field empty. State 7 MUST be refused from
+a W that did not set `lifecycle`; such a W has no answer for this case and
+sends none until the request is decided.
+
+**None of these ends a request by itself.** `expires` is judged by W's clock,
+and a withdrawal can cross the person's approval. A MUST NOT record a request
+as unpaid, or ask for the payment again, because its `expires` passed or it
+sent a withdrawal: the request stays pending until a result of status 1 or 2,
+or an answer of 1, 2, 5 or 6 (§6.4), says so. A withdrawn request that comes
 back with status 0 was paid.
 
 ## 7. Type registry
@@ -1423,7 +1483,8 @@ back with status 0 was paid.
 | 0x15 | TxStatusAnswer | W → A |
 | 0x16 | SwapPaymentRequest | A → W, only if W set `swaps` (§6.6) |
 | 0x17 | SwapPaymentResult | W → A (§6.6) |
-| 0x18 | RequestWithdraw | A → W, only if W set `withdraw` (§6.7) |
+| 0x18 | RequestWithdraw | A → W, only if W set `lifecycle` (§6.7) |
+| 0x19 | PairingConfirmed | W → A, only if W set `lifecycle` (§6.7) |
 | 0x20 | Revoke | either |
 | 0x30 | RekeyOffer | either |
 | 0x31 | RekeyAccept | either |
@@ -1436,7 +1497,7 @@ fixes the offer, the handshake and the frame format; message types inside
 a session are added under a WalletHello capability, as `multiRecipient`
 gates a request with several payments and `nu63` gates every payment request;
 `maxPayments` adds a WalletHello field and limits requests (§6.2 rule 10).
-`withdraw` adds `expires` to both requests and gates 0x18 (§6.7).
+`lifecycle` adds fields to four bodies and gates 0x18 and 0x19 (§6.7).
 A sends 0x16 only to a wallet that set `swaps`. A sends 0x12 and 0x14 only to a
 wallet that set `queries`, so a wallet
 that predates them never receives a type it cannot parse; a wallet that
@@ -1584,7 +1645,7 @@ The limits of what §1–§7 protect:
   record shared across sessions tells a second app about a request the
   first app sent, given its 128-bit id.
 - A request not yet answered can be approved for as long as W holds it. With
-  a W that set `withdraw`, its `expires` ends that and A can take it back
+  a W that set `lifecycle`, its `expires` ends that and A can take it back
   (§6.7); with one that did not, only Revoke does.
 - PUTs carry no credential and no proof of work (§3). The reference
   directory holds at most `--max-frames` frames (100 000 by default) and

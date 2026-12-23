@@ -133,8 +133,9 @@ SwapPaymentRequest (0x16): request_id [16]  random
                            recipient  str16  1..=128  the recipient's address on that chain, a CAIP-10
                                                       account_address
                            label      str16  0..=96   who is paid; empty for none
-                           expires    u64    present exactly when W set `withdraw`: unix seconds,
-                                             above 0 (CONNECT §6.7)
+                           the next two exactly when W set `lifecycle` (CONNECT §6.7):
+                           expires    u64    unix seconds, above 0
+                           owed       str16  0..=40   the amount of `asset` the debt comes to; empty for none
 SwapPaymentResult (0x17):  request_id      [16]
                            status          u8     as CONNECT §6.3: 0 broadcast, 1 declined, 2 not built, 3 built, not sent
                            txid            [32]   as CONNECT §6.3, explorer byte order
@@ -144,6 +145,8 @@ SwapPaymentResult (0x17):  request_id      [16]
                            reference       str16  0..=128  the provider's id for the swap; empty when the
                                                            deposit address is its id
                            reason          str16  0..=200  empty when status 0
+                           quoted          str16  0..=40   exactly when W set `lifecycle`: the amount of `asset`
+                                                           the quote delivers to the recipient; empty when unknown
 ```
 
 Rules for the sender, re-checked by the receiver before it shows anything:
@@ -197,8 +200,10 @@ Rules for the sender, re-checked by the receiver before it shows anything:
 6. **Shown before approval.** The wallet's approval screen MUST show the
    recipient, the asset by the wallet's own name for it and its chain (never
    a name from A), label, `zat`, the provider, what the provider
-   quotes the recipient receives, the deposit address, and that the
-   deposit and the payout are each visible on their own chain.
+   quotes the recipient receives, `owed` beside it as A's figure when A gave
+   one, the deposit address, and that the
+   deposit and the payout are each visible on their own chain. W MUST NOT pay
+   a deposit after the deadline its quote carries.
 7. **Request ids** are shared with CONNECT §6.2: one id space, one duplicate rule,
    one pending limit. A swap request has a request code (CONNECT §6.2.1) as a
    payment request does, and a RequestStatusQuery (CONNECT §6.4) asks about it as
@@ -218,6 +223,18 @@ a built deposit has a quote behind it, and A needs both to follow the swap.
 For status 1 and 2, `provider`, `deposit_address`, `deposit_memo` and
 `reference` are empty. `provider`, `deposit_address`, `deposit_memo` and
 `reference` are printable ASCII (`0x21..=0x7E`) when not empty.
+
+`owed` and `quoted` are decimal amounts in whole units of `asset`: one or more
+digits, with no leading zero before another digit, then optionally `.` and one
+or more digits; at least one digit is not zero. `quoted` is empty for status 1
+and 2. An exact-input swap delivers what the market gives, so `quoted` can be
+less than `owed`; A SHOULD show the person the difference.
+
+A result that was lost is recovered with a RequestStatusQuery. When W set
+`lifecycle`, the answer to a query about a swap request in state 0, 3, 4 or 5
+carries `provider`, `deposit_address`, `deposit_memo`, `reference` and `quoted`
+as the SwapPaymentResult does, or all five empty when W no longer holds them. They are empty in
+every other state and for a payment request.
 
 A follows the swap with the provider, by `deposit_address` and
 `deposit_memo`, or by asking the recipient: a swap payment is confirmed by
