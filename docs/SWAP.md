@@ -210,8 +210,9 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    about any other; its txid is the deposit's. It expires and is withdrawn
    as a payment request is (CONNECT §6.7); W answers with a SwapPaymentResult.
 
-A request that fails rule 1, 2, 4 or 7, or whose `asset` or `recipient` breaks
-the grammar of rule 3, is dropped without a result, as CONNECT §6.3 says of a
+A request that fails rule 1, 2, 4 or 7, whose `asset` or `recipient` breaks
+the grammar of rule 3, whose `owed` breaks its grammar or whose `expires` is 0
+is dropped without a result, as CONNECT §6.3 says of a
 payment request. One that passes them and that the wallet cannot serve is
 answered status 2.
 
@@ -226,14 +227,17 @@ For status 1 and 2, `provider`, `deposit_address`, `deposit_memo` and
 
 `owed` and `quoted` are decimal amounts in whole units of `asset`: one or more
 digits, with no leading zero before another digit, then optionally `.` and one
-or more digits; at least one digit is not zero. `quoted` is empty for status 1
+or more digits; at least one digit is not zero. They are compared as numbers
+(`1` and `1.00` are equal), and shown as sent. `quoted` is empty for status 1
 and 2. An exact-input swap delivers what the market gives, so `quoted` can be
 less than `owed`; A SHOULD show the person the difference.
 
 A result that was lost is recovered with a RequestStatusQuery. When W set
 `lifecycle`, the answer to a query about a swap request in state 0, 3, 4 or 5
 carries `provider`, `deposit_address`, `deposit_memo`, `reference` and `quoted`
-as the SwapPaymentResult does, or all five empty when W no longer holds them. They are empty in
+as the SwapPaymentResult does, or all five empty when W no longer holds them.
+W MUST NOT answer with other values than its result carried; A keeps the ones
+it received first. They are empty in
 every other state and for a payment request.
 
 A follows the swap with the provider, by `deposit_address` and

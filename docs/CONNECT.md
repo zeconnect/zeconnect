@@ -935,14 +935,21 @@ epoch e+1, while the previous epoch opens for it whether it has switched
 
 A Revoke can open under the previous epoch while frames sent before it wait
 in the current one, a payment's result among them. A receiver that opens one
-there MUST first read the current epoch's next ids, one after another, until
-an id is empty, and act on what they hold; then it deletes the session.
+there MUST first read the current epoch's next `MAX_SKIP` + 1 ids, as its
+first poll does (§5.2), again after each read that found a frame, and act on
+what they hold; then it deletes the session. It sends nothing more: a
+RekeyOffer or a query found there has no answer. When the accept itself was
+lost at the directory, the offerer cannot derive the epoch it began, and what
+was sent in it is lost with it: the Revoke then opens under the offerer's
+current epoch, and requests without a result stay undecided (§6.3).
 
 A session does not end with a payment open on the screen:
 
 - Before W sends Revoke, or erases the session with the wallet or the
   account it belongs to, it MUST answer every request without a result: 1 or
-  2 where signing has not begun, 3 where it is in doubt.
+  2 where signing has not begun, 3 where it is in doubt. It SHOULD poll once
+  before that, so a request still at the mailbox is answered too: A gets no
+  answer for one W never read.
 - Once W has sent or received a Revoke it MUST take every request of the
   session for which signing has not begun off its screen, and MUST NOT begin
   to sign it.
@@ -1096,8 +1103,9 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    txid and amount. A payment's `memo` MUST be text the wallet can show: the
    UTF-8 text form of ZIP 302 [^zip-0302], held to the characters of rule 8
    with U+000A (line feed) also allowed. A memo of any other form, or one that
-   breaks this, MUST be refused with the whole request. The ZIP 302 "no memo"
-   encoding and an empty text are no memo.
+   breaks this, or whose base64url text has unused bits that are not zero,
+   MUST be refused with the whole request. The ZIP 302 "no memo" encoding and
+   an empty text are no memo, and an empty `message` is no message.
 7. **Orchard receivers need `nu63`.** A request MUST NOT include a payee
    whose address has an Orchard receiver (typecode `0x03`) unless the
    wallet's WalletHello set `nu63`. Every address rule 1 accepts has one, so
@@ -1107,8 +1115,8 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    activation (ZIP 326 [^zip-0326]). For a Unified Address with both
    Orchard and Sapling receivers it MUST pay the Orchard receiver and MUST
    NOT pay the Sapling one (rule 1). Decided by receiver typecode, as in
-   rule 1; rules 1 and 2 are applied first, payee by payee in paramindex
-   order.
+   rule 1; each payee is checked in paramindex order, rules 1 and 2 before
+   the others.
 8. **Labels.** A payment MAY carry a ZIP 321 `label`: who is paid, for the
    wallet's approval screen. Decoded, it MUST be 1..=96 bytes of UTF-8 and
    MUST NOT contain a control character (Unicode general category Cc:
@@ -1147,8 +1155,9 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    covers each request, not the whole set: A tracks every request
    separately and treats the set as paid only when each is.
 11. **Duplicate rule.** A request id is used once in a session. W keeps one
-   record of the last 1024 request ids it received (0x10 and 0x16) or
-   answered 6 for (§6.4), and MUST refuse a request whose id is in it or
+   record of the last 1024 request ids it received (0x10 and 0x16),
+   answered 6 for (§6.4) or saw withdrawn before they arrived (§6.7), and
+   which of them it never received, and MUST refuse a request whose id is in it or
    is pending (rule 12); the refused request is never shown. An id that has
    left the record and is not pending is not refused by this rule; A draws
    request ids at random (16 bytes), so only a sender repeating an id
@@ -1431,18 +1440,22 @@ without it they carry none of them:
 | SwapPaymentResult (0x17) | `quoted` str16 (SWAP §2) |
 | RequestStatusAnswer (0x13) | `provider`, `deposit_address`, `deposit_memo`, `reference`, `quoted`, each str16 (SWAP §2) |
 
-**Pairing confirmed.** W MUST send PairingConfirmed as its first frame once
-the person confirms the pairing on W. The codes are confirmed on each side
-separately, so A's own confirmation says nothing about W's. A MUST NOT send
+**Pairing confirmed.** W MUST send PairingConfirmed once the person confirms
+the pairing on W, in a pairing of §2.2 too, before any other frame of the
+session; a W that declines sends Revoke and no PairingConfirmed. The codes are
+confirmed on each side separately, so A's own confirmation says nothing about
+W's. To a W that set `lifecycle`, A MUST NOT send
 a payment request of either kind until it has opened a frame from W in this
 session or taken W's return (§2.2); until then it shows that the wallet has
 not confirmed. A receiver that already opened one ignores another. A MUST
 refuse a PairingConfirmed from a W that did not set `lifecycle`.
 
 **Expiry.** A SHOULD set `expires` no later than the amount stays right, and
-at most 14 days (R, §3) ahead. A receiver MUST refuse a request whose
-`expires` is 0. Once its own clock is past `expires`, W MUST NOT offer the
-request for approval or begin to sign it, and answers it with status 2.
+at most 14 days (R, §3) ahead. A request whose `expires` is 0 is dropped as
+one that breaks §6.2 is (§6.3). A request is expired when W's clock reads more than `expires`. W MUST
+NOT offer an expired request for approval or begin to sign it, and answers it
+with status 2. Expiry changes nothing once signing has begun: W then answers
+as it would have (§6.3), under the in-doubt rule.
 
 **Withdrawal.** A MAY send RequestWithdraw for a request that has no result
 yet; it MAY send it again. W acts on it by what it has done with the request:
@@ -1452,7 +1465,7 @@ yet; it MAY send it again. W acts on it by what it has done with the request:
 - Signing begun, or a transaction signed: the withdrawal changes nothing. W
   answers the request as it would have (§6.3), under the in-doubt rule.
 - Answered already: ignored.
-- Never received in this session: W records the id as seen (§6.2 rule 11),
+- Never received in this session, or dropped by the re-check (§6.3): W records the id as seen (§6.2 rule 11),
   so the request is refused if it arrives later, and sends no answer. A
   RequestStatusQuery (§6.4) is answered 6.
 
@@ -1460,7 +1473,10 @@ W MUST refuse a RequestWithdraw when it did not set `lifecycle`.
 
 **Waiting.** To a RequestStatusQuery about a request that is pending and for
 which signing has not begun, W answers state 7, waiting: the txid is all
-zero, the height 0 and every added field empty. State 7 MUST be refused from
+zero, the height 0 and every added field empty. A request that expired or was
+withdrawn before signing began is no longer waiting: W answers 2, also before
+its result is sent. State 7 says only what was so when W sealed it: A ignores
+one for a request it holds a result or a txid for. State 7 MUST be refused from
 a W that did not set `lifecycle`; such a W has no answer for this case and
 sends none until the request is decided.
 
