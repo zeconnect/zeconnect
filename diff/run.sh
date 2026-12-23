@@ -237,6 +237,15 @@ def case():
     return CUR
 def set_byte(s, at, v):
     s["body"] = s["body"][:2 * at] + "%02x" % v + s["body"][2 * at + 2:]
+def in_doubt(s):
+    """A result of status 3, a swap's with the details that status needs."""
+    s["status"] = 3
+    set_byte(s, 16, 3)
+    if s["type"] == 0x17:
+        s["provider"] = s["deposit_address"] = "x"
+        text = lambda k: struct.pack(">H", len(s[k].encode())) + s[k].encode()
+        fields = ("provider", "deposit_address", "deposit_memo", "reference", "reason") + (("quoted",) if "quoted" in s else ())
+        s["body"] = s["body"][:2 * 49] + b"".join(map(text, fields)).hex()
 exec(sys.argv[3])
 json.dump(d, open(sys.argv[2], "w"))
 PY
@@ -383,7 +392,7 @@ for ty in 0x10 0x16; do
   step_control "type $ty with expires to a wallet without lifecycle" "find($ty, $plain)['expires'] = 1" ExpiresField
   asked="lambda s: any(x['type'] == $ty and x['request_id'] == s['request_id'] and x.get('delivered', True) for x in case()['session'])"
   owed="lambda s: ($asked)(s) and s['outcome'] == 'withdraw' and not s.get('signing')"
-  step_control "a withdrawn request of type $ty answered as built" "s = find(0x18, $owed); ss = case()['session']; x = next(x for x in ss[ss.index(s):] if x['type'] in (0x11, 0x17) and x['request_id'] == s['request_id']); x['status'] = 3; set_byte(x, 16, 3)" WithdrawnStatus
+  step_control "a withdrawn request of type $ty answered as built" "s = find(0x18, $owed); ss = case()['session']; x = next(x for x in ss[ss.index(s):] if x['type'] in (0x11, 0x17) and x['request_id'] == s['request_id']); in_doubt(x)" WithdrawnStatus
 done
 # a case with every trace of the capability taken out but one
 without="i = case()['inputs']; i['caps'] &= ~256; [s.pop(k, None) for s in case()['session'] for k in ('expires', 'owed', 'quoted')]"
@@ -561,7 +570,7 @@ esac
 # fields read from an accepted one, each payment's label, message and memo
 # among them, are the same
 "$venv/bin/python" -I "$root/diff/request_fuzz.py" make "$tmp/requests.jsonl" $((n * 50))
-(cd "$root/core" && cargo run -q --example check_requests) < "$tmp/requests.jsonl" > "$tmp/requests-rust.txt"
+(cd "$root/core" && cargo run -q --example check_requests --features fuzzing) < "$tmp/requests.jsonl" > "$tmp/requests-rust.txt"
 "$venv/bin/python" -I "$root/diff/request_fuzz.py" check "$tmp/requests.jsonl" "$tmp/requests-rust.txt"
 request_control() { # name python-edit-of-v
   python3 - "$tmp/requests-rust.txt" "$tmp/requests-bad.txt" "$2" <<'PY'

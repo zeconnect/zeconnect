@@ -10,9 +10,11 @@ whose wallet set `lifecycle` (its `caps`) the wallet confirms the pairing
 before the app asks for a payment, and the app withdraws requests that are
 pending, answered and not yet received (§6.7): the wallet's record of
 requests decides what each does and whether a request that arrives later is
-refused. A Revoke that opens under the previous epoch leaves the session
-readable until an "end" step, which may come only once no frame waits under
-the current epoch's next 65 ids; the side sends nothing more (§5.4).
+refused. A Revoke that opens under the previous epoch, or under the current
+one with a key stored for an id before it, stays unread and leaves the
+session as it was until an "end" step, which may come only once no other
+frame waits under the current epoch's next 65 ids or a stored one; the side
+sends nothing more (§5.4).
 
 python -I session_ref.py runs.json
 """
@@ -34,7 +36,7 @@ MAX_SKIP = 64                       # §5.2
 SEEN = {"skipped ahead": 0, "opened from store": 0, "store full": 0, "beyond window": 0,
         "withdrawn while pending": 0, "withdrawn once answered": 0, "withdrawn before received": 0,
         "refused after its withdrawal": 0, "pairing confirmed": 0,
-        "revoked in the previous epoch": 0, "result read before the end": 0}
+        "revoked in the previous epoch": 0, "revoked past an unread id": 0, "result read before the end": 0}
 WITHDRAWN = {"withdrawn": "withdrawn while pending", "answered": "withdrawn once answered",
              "unseen": "withdrawn before received"}
 
@@ -58,6 +60,12 @@ class Chain:
         self.ck, mk = chain_step(self.ck)
         self.n += 1
         return mid, mk
+
+    def kept(self):
+        return self.ck, self.n, dict(self.skipped)
+
+    def unread(self, kept):
+        self.ck, self.n, self.skipped = kept
 
     def open(self, mid, frame):
         """Plaintext, or None with the chain unchanged."""
@@ -113,9 +121,8 @@ class Side:
         self.sent, self.requests = ref.SentRecord(), ref.WalletRequests()   # the app's; the wallet's
         self.lifecycle = bool(caps & ref.CAP_LIFECYCLE)
         self.confirmed = not self.lifecycle     # the app: a frame of the wallet's opened
-        self.told = False                       # the app: a PairingConfirmed opened
         self.first = self.lifecycle             # the wallet: no frame sent yet
-        self.ending = False                     # a Revoke opened under the previous epoch
+        self.ending = None                      # the id of a Revoke that stays unread
         self.queries = {}                       # open queries: query id -> request id (§6.4)
         self.cur, self.prev = Epoch(0, root, role), None
         self.revoked = False
@@ -138,7 +145,7 @@ class Side:
 
     def send(self, s):
         assert not self.revoked
-        assert not self.ending, "SendWhileEnding"
+        assert self.ending is None, "SendWhileEnding"
         ty, draws = s["type"], [bytes.fromhex(d) for d in s["draws"]]
         ref.direction_rules(ty, self.role)
         if self.role == "wallet":
@@ -224,36 +231,39 @@ class Side:
         if self.revoked:
             return "Revoked", None
         mid, frame = bytes.fromhex(s["id"]), bytes.fromhex(s["frame"])
-        pt, in_prev = self.cur.recv.open(mid, frame), False
-        if pt is None and self.prev is not None:
-            pt, in_prev = self.prev.recv.open(mid, frame), True
+        chain = self.cur.recv
+        kept, pt = chain.kept(), chain.open(mid, frame)
+        in_prev = pt is None and self.prev is not None
+        if in_prev:
+            chain = self.prev.recv
+            kept, pt = chain.kept(), chain.open(mid, frame)
         if pt is None:
             return "Crypto", None
+        body = unblock(pt)
+        ty, body = body[0], body[1:]
+        if ty == 0x20:                            # §5.4
+            assert body == b""
+            self.requests.revoke(sent=False)
+            if in_prev or chain.skipped:
+                chain.unread(kept)
+                self.ending = mid
+                SEEN["revoked in the previous epoch" if in_prev else "revoked past an unread id"] += 1
+                return "ending", None
+            self.wipe()
+            return "revoked", None
         if not in_prev:
             # the peer has moved to this epoch: copies are no longer needed
             if self.prev is not None:
                 self.prev.send = None
             self.sent_accept = None
-        body = unblock(pt)
-        ty, body = body[0], body[1:]
-        self.confirmed = True
-        if ty == 0x20:
-            assert body == b""
-            self.requests.revoke(sent=False)
-            if in_prev:
-                self.ending = True
-                SEEN["revoked in the previous epoch"] += 1
-                return "ending", None
-            self.wipe()
-            return "revoked", None
+        again, self.confirmed = self.confirmed, True
         if ty == 0x19:
             if self.role == "wallet":
                 return "WrongDirection", None
             ref.parse_pairing_confirmed(body, self.caps)
-            again, self.told = self.told, True
             SEEN["pairing confirmed"] += not again
             return ("ignored" if again else "confirmed"), None
-        if ty == 0x30 and self.ending:
+        if ty == 0x30 and self.ending is not None:
             return "ignored", None                # §5.4: it has no answer
         if in_prev and ty == 0x30:
             if self.sent_accept is not None and H(body) == self.sent_accept[0]:
@@ -272,12 +282,12 @@ class Side:
                 got = self.received_request(ty, body)
             # §5.4 has W answer and sign nothing now, and does not say whether
             # the host still hears of what it read
-            return (got + "|ignored" if self.ending else got), None
+            return (got if self.ending is None else got + "|ignored"), None
         if ty == 0x11:
             if self.role == "wallet":
                 return "WrongDirection", None
             self.sent.answered(ref.parse_payment_result(body)[0])
-            SEEN["result read before the end"] += self.ending
+            SEEN["result read before the end"] += self.ending is not None
             return "result", None
         if ty == 0x13:
             if self.role == "wallet":
@@ -303,12 +313,13 @@ class Side:
         return "Malformed", None
 
     def end(self, waiting):
-        """§5.4: the deletion a Revoke under the previous epoch asks for, once
-        the current epoch's next MAX_SKIP + 1 ids are empty."""
-        assert self.ending and not self.revoked, "EndWithoutRevoke"
+        """§5.4: the deletion an unread Revoke asks for, once no other frame
+        waits under the current epoch's next MAX_SKIP + 1 ids or a stored one."""
+        assert self.ending is not None and not self.revoked, "EndWithoutRevoke"
         chain = self.cur.recv
         ids = {frame_id(chain.mb, chain.e, chain.n + k).hex() for k in range(MAX_SKIP + 1)}
-        assert not ids & waiting, "EndedEarly"
+        ids |= {i.hex() for i in chain.skipped}
+        assert not (ids - {self.ending.hex()}) & waiting, "EndedEarly"
         self.wipe()
 
 

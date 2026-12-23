@@ -507,12 +507,34 @@ def test_session_machine_revoke_behind_a_rekey():
     refused(lambda: run(sent + [("deliver", 2, "rekeyed 1 -"), ("deliver", 4, "revoked")]), "step 9: ending here")
     # read in order there is nothing left to wait for
     run(sent + [("deliver", 2, "rekeyed 1 -"), ("deliver", 3, "result"), ("deliver", 4, "ending"), ("end", "app")])
-    # under the receiver's current epoch it ends the session at once
-    run(sent + [("deliver", 4, "revoked"), ("deliver", 3, "Revoked")])
+    # read before the accept, it waits for that and for what follows it
+    run(sent + [("deliver", 4, "ending"), ("deliver", 2, "rekeyed 1 -"), ("deliver", 3, "result"), ("deliver", 4, "ending"),
+                ("end", "app")])
+    refused(lambda: run(sent + [("deliver", 4, "ending"), ("end", "app")]), "EndedEarly")
+    # under the receiver's current epoch, with nothing before it unread, it ends the session at once
     run([("send", "app", 0x20, b""), ("deliver", 0, "revoked")])
     # W answers what is pending first
     refused(lambda: run([request(RID), ("deliver", 0, "request"), revoke]), "RevokeWithPending")
     run([request(RID), ("deliver", 0, "request"), answer(2), revoke, ("deliver", 1, "result"), ("deliver", 2, "revoked")])
+
+
+def test_session_machine_revoke_past_an_unread_id():
+    # one epoch: the poll reads the Revoke, frame 2, and came too early for the result, frame 1
+    sent = [request(RID), ("deliver", 0, "request"), answer(0), ("send", "wallet", 0x20, b"")]
+    run(sent + [("deliver", 2, "ending"), ("deliver", 1, "result"), ("end", "app")])
+    run(sent + [("deliver", 2, "ending"), ("deliver", 2, "ending"), ("deliver", 1, "result"), ("deliver", 2, "revoked")])
+    run(sent + [("lost", 1), ("deliver", 2, "ending"), ("end", "app")])
+    refused(lambda: run(sent + [("deliver", 2, "ending"), ("end", "app")]), "EndedEarly")
+    refused(lambda: run(sent + [("deliver", 2, "revoked")]), "step 6: ending here")
+    refused(lambda: run(sent + [("deliver", 2, "ending"), ("send", "app", 0x18, RID)]), "SendWhileEnding")
+
+
+def test_session_machine_confirmed_once():
+    # any frame of the wallet's confirms the pairing: a PairingConfirmed after one says nothing new
+    again = ("send", "wallet", 0x19, b"")
+    run([again, again, ("deliver", 1, "ignored"), ("deliver", 0, "ignored")])
+    run([again, again, ("deliver", 1, "confirmed"), ("deliver", 0, "ignored")], confirm=False)
+    refused(lambda: run([again, again, ("deliver", 1, "confirmed"), ("deliver", 0, "confirmed")], confirm=False), "step 3: ignored here")
 
 
 def test_session_machine_reads_the_window_before_the_end():
