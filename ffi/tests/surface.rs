@@ -513,6 +513,30 @@ fn check_payee_is_exported() {
     }
 }
 
+#[test]
+fn check_swap_payment_is_exported() {
+    let good = SwapPaymentSpec {
+        zat: 1000,
+        asset: "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913".into(),
+        recipient: "0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2".into(),
+        label: "Ana".into(),
+    };
+    check_swap_payment(good.clone(), 1000).unwrap();
+    check_swap_payment(SwapPaymentSpec { label: String::new(), ..good.clone() }, 1000).unwrap();
+    for (what, bad) in [
+        ("zero", SwapPaymentSpec { zat: 0, ..good.clone() }),
+        ("past the limit", SwapPaymentSpec { zat: 1001, ..good.clone() }),
+        ("asset", SwapPaymentSpec { asset: "USDC".into(), ..good.clone() }),
+        ("long asset", SwapPaymentSpec { asset: format!("eip155:8453/erc20:0x{}", "a".repeat(200)), ..good.clone() }),
+        ("recipient", SwapPaymentSpec { recipient: "has space".into(), ..good.clone() }),
+        ("no recipient", SwapPaymentSpec { recipient: String::new(), ..good.clone() }),
+        ("long recipient", SwapPaymentSpec { recipient: "a".repeat(1000), ..good.clone() }),
+        ("label", SwapPaymentSpec { label: "two\nlines".into(), ..good.clone() }),
+    ] {
+        assert!(check_swap_payment(bad, 1000).is_err(), "{what}");
+    }
+}
+
 /// §6.1 regtest: a regtest wallet pairs, the app learns `Regtest`, and a
 /// request carries regtest addresses only.
 #[test]

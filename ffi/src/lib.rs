@@ -1622,3 +1622,12 @@ pub fn single_payee_uri(payment: PaymentSpec, network: Network) -> Result<String
 pub fn check_payee(address: String, network: Network, nu63: bool) -> Result<CheckedPayee> {
     Ok(CheckedPayee { address: core::payment::check_payee(&address, network.into(), nu63)?.encode() })
 }
+
+/// SWAP §2 rules 2-4 and the message's field lengths for one swap payment:
+/// what `receive` holds a request to, for a request stored earlier.
+/// `max_zat` is the limit the app declared at pairing.
+#[uniffi::export]
+pub fn check_swap_payment(payment: SwapPaymentSpec, max_zat: u64) -> Result<()> {
+    core::messages::SwapPaymentRequest::from(payment).encode(max_zat)?;
+    Ok(())
+}

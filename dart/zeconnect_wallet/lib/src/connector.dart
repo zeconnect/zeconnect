@@ -177,6 +177,9 @@ typedef TxStatusHandler = Future<List<TxReport>> Function(List<Uint8List> txids)
 /// the core's rules refuse one of its payees.
 const refusedPayeeReason = 'The wallet can no longer pay an address in this request.';
 
+/// The reason sent for a restored swap request the core's rules now refuse.
+const refusedSwapReason = 'The wallet can no longer make this swap.';
+
 /// Module bits of ACCESS §2.1.
 abstract final class AccessModule {
   /// The session's own address, a Unified Address with an Orchard receiver
@@ -420,6 +423,10 @@ class WalletConnector extends ChangeNotifier {
   /// answered by the next [poll] ([refusedRequest]).
   final List<IncomingRequest> _refused = [];
   final List<IncomingSwapRequest> _swapRequests = [];
+
+  /// Ids of refused swap requests whose record was read since [open] and
+  /// shows no answer the next [poll] can give without a deposit.
+  final Set<String> _swapsForHost = {};
   final List<IncomingAccessRequest> _accessRequests = [];
 
   /// Restored AccessRequests naming no module this wallet offers and the
@@ -448,7 +455,8 @@ class WalletConnector extends ChangeNotifier {
   List<IncomingRequest> get requests => List.unmodifiable(_requests);
 
   /// Swap payment requests waiting for the person's decision, oldest first
-  /// (SWAP §2). Only arrive when [wallet] declares `swaps`.
+  /// (SWAP §2). Only arrive when [wallet] declares `swaps`. One with
+  /// [IncomingSwapRequest.refused] set is not for the person to approve.
   List<IncomingSwapRequest> get swapRequests => List.unmodifiable(_swapRequests);
 
   /// AccessRequests waiting for the person, oldest first (ACCESS §2.2). Show
@@ -630,7 +638,9 @@ class WalletConnector extends ChangeNotifier {
           for (final r in st.requests) {
             (_payable(r, info.wallet) ? _requests : _refused).add(r);
           }
-          _swapRequests.addAll(st.swapRequests);
+          for (final r in st.swapRequests) {
+            _swapRequests.add(IncomingSwapRequest(r.requestId, r.payment, refused: !_swappable(r, info.app)));
+          }
           for (final r in st.accessRequests) {
             (_asksForSomething(r.modules, info.granted) ? _accessRequests : _emptyAccessRequests).add(r);
           }
@@ -655,12 +665,26 @@ class WalletConnector extends ChangeNotifier {
     }
   }
 
+  /// Whether the core accepts [r] under the limit [app] declared at pairing
+  /// (SWAP §2 rules 2-4).
+  static bool _swappable(IncomingSwapRequest r, AppHello app) {
+    try {
+      checkSwapPayment(r.payment, app.maxZat);
+      return true;
+    } on ConnectErrorException {
+      return false;
+    }
+  }
+
   /// Whether an AccessRequest for [modules] has anything for the person to
   /// decide, given what the session was [granted] (ACCESS §2.2).
   bool _asksForSomething(int modules, int granted) => modules & accessModules & ~granted != 0;
 
   /// Queues the answers of restored requests that are not offered to the
-  /// person: [_refused] and [_emptyAccessRequests].
+  /// person: [_refused], [_emptyAccessRequests], and the refused swap
+  /// requests the wallet's record says it declined or did not build. A
+  /// refused swap request with any other record stays in [swapRequests]: a
+  /// built deposit is answered with its address, which the host holds.
   Future<void> _answerRestored() async {
     final s = _session;
     if (s == null) return;
@@ -686,15 +710,33 @@ class WalletConnector extends ChangeNotifier {
       _answerUnchanged(s, _relay!, r.requestId);
       await _save();
     }
+    for (final r in _swapRequests.where((r) => r.refused).toList()) {
+      if (!_swapsForHost.add(r.requestIdHex)) continue;
+      final answer = await _refusedAnswer(r.requestId, refusedSwapReason);
+      if (_disposed) return;
+      if (answer is! Declined && answer is! NotBuilt) continue;
+      Outgoing? out;
+      try {
+        out = s.sendSwapResult(_swapResult(r.requestId, answer, null));
+      } on ConnectErrorExceptionUnknownRequest catch (e) {
+        lastError = e; // the session holds no such request: nothing to answer
+      } on ConnectErrorException catch (e) {
+        lastError = e; // the handler's reason was refused
+        out = s.sendSwapResult(_swapResult(r.requestId, const NotBuilt(refusedSwapReason), null));
+      }
+      _swapRequests.remove(r);
+      if (out != null) _outbox.add(StoredFrame(_relay!, out.id, out.frame));
+      await _save();
+    }
   }
 
-  Future<Answer> _refusedAnswer(Uint8List requestId) async {
+  Future<Answer> _refusedAnswer(Uint8List requestId, [String reason = refusedPayeeReason]) async {
     try {
       if (refusedRequest case final h?) return await h(requestId);
       final r = await requestStatus?.call(requestId);
       return switch (r?.state) {
         RequestState.declined => const Declined(),
-        RequestState.notBuilt => const NotBuilt(refusedPayeeReason),
+        RequestState.notBuilt => NotBuilt(reason),
         RequestState.broadcast || RequestState.mined => Broadcast(r!.txid ?? Uint8List(32)),
         _ => BuiltUnsent(txid: r?.txid),
       };
@@ -1052,6 +1094,20 @@ class WalletConnector extends ChangeNotifier {
     };
   }
 
+  static SwapPaymentResult _swapResult(Uint8List requestId, Answer answer, SwapDeposit? deposit) {
+    final r = _paymentResult(requestId, answer);
+    return SwapPaymentResult(
+      requestId: requestId,
+      status: r.status,
+      txid: r.txid,
+      provider: deposit?.provider ?? '',
+      depositAddress: deposit?.depositAddress ?? '',
+      depositMemo: deposit?.depositMemo ?? '',
+      reference: deposit?.reference ?? '',
+      reason: r.reason,
+    );
+  }
+
   /// Answers swap payment request [requestId] once (SWAP §2). [deposit] is
   /// required with [Broadcast] and [BuiltUnsent], where a deposit was
   /// built, and refused with [Declined] and [NotBuilt].
@@ -1066,23 +1122,7 @@ class WalletConnector extends ChangeNotifier {
         if (built != (deposit != null)) {
           throw ArgumentError.value(deposit, 'deposit', built ? 'required for a built deposit' : 'only for a built deposit');
         }
-        final zero = Uint8List(32);
-        final (status, txid, reason) = switch (answer) {
-          Broadcast(:final txid) => (ResultStatus.broadcast, txid, ''),
-          Declined(:final reason) => (ResultStatus.declined, zero, reason),
-          NotBuilt(:final reason) => (ResultStatus.notBuilt, zero, reason),
-          BuiltUnsent(:final txid, :final reason) => (ResultStatus.builtUnsent, txid ?? zero, reason),
-        };
-        final out = s.sendSwapResult(SwapPaymentResult(
-          requestId: requestId,
-          status: status,
-          txid: txid,
-          provider: deposit?.provider ?? '',
-          depositAddress: deposit?.depositAddress ?? '',
-          depositMemo: deposit?.depositMemo ?? '',
-          reference: deposit?.reference ?? '',
-          reason: reason,
-        ));
+        final out = s.sendSwapResult(_swapResult(requestId, answer, deposit));
         _swapRequests.removeAt(i);
         return _send(StoredFrame(_relay!, out.id, out.frame));
       });
@@ -1183,6 +1223,7 @@ class WalletConnector extends ChangeNotifier {
     _requests.clear();
     _refused.clear();
     _swapRequests.clear();
+    _swapsForHost.clear();
     _accessRequests.clear();
     _emptyAccessRequests.clear();
     _signIns.clear();

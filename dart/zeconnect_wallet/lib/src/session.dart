@@ -405,7 +405,8 @@ class ZeconnectSession extends ChangeNotifier {
 
   /// The oldest request not yet shown on a review screen in this process,
   /// payment requests before swap requests: an [IncomingRequest] or an
-  /// [IncomingSwapRequest]. Null while the pairing is not open and
+  /// [IncomingSwapRequest], never one the rules now refuse
+  /// ([IncomingSwapRequest.refused]). Null while the pairing is not open and
   /// recovered, or while a review screen is mounted.
   Object? get nextUnsurfaced {
     final c = _connector;
@@ -416,7 +417,7 @@ class ZeconnectSession extends ChangeNotifier {
       if (!_surfaced.contains(r.requestIdHex)) return r;
     }
     for (final r in c.swapRequests) {
-      if (!_surfaced.contains(r.requestIdHex)) return r;
+      if (!r.refused && !_surfaced.contains(r.requestIdHex)) return r;
     }
     return null;
   }
@@ -667,7 +668,9 @@ class ZeconnectSession extends ChangeNotifier {
   Future<Answer> _refusedRequest(Uint8List requestId) async {
     final held = _unrecorded[hexOf(requestId)] ?? (await records.load())[requestId];
     if (held != null) return answerFromRecord(held);
-    const a = NotBuilt(refusedPayeeReason);
+    final key = hexOf(requestId);
+    final swap = _connector?.swapRequests.any((r) => r.requestIdHex == key) ?? false;
+    final a = NotBuilt(swap ? refusedSwapReason : refusedPayeeReason);
     try {
       await records.put(requestId, recordFor(a));
     } on Object {

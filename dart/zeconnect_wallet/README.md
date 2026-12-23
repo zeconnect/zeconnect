@@ -738,6 +738,12 @@ of your own asks `refusedRequest(requestId)`; without that handler it uses
 `requestStatus`, and answers built-unsent (in doubt) for a request reported
 unknown. Return `NotBuilt` only when you know nothing was signed.
 
+Saved swap requests are checked the same way. One the rules refuse has
+`refused` set in `swapRequests`: never offer it for approval. The next poll
+answers it when your record says declined or not built; with any other record
+it stays there for you to answer with `answerSwap`, because a built deposit is
+answered with its address. `ZeconnectSession` does both.
+
 ## 8. Answer status queries
 
 The app holds no keys and cannot read your history. When your `WalletHello`

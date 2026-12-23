@@ -6800,6 +6800,16 @@ class ZeconnectFfiFfi {
     if (_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee != 26020) {
       throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_check_payee`: expected 26020, got $_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee');
     }
+    final int _checksum_uniffi_zeconnect_ffi_checksum_func_check_swap_payment;
+    try {
+      final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_func_check_swap_payment');
+      _checksum_uniffi_zeconnect_ffi_checksum_func_check_swap_payment = checksumFn();
+    } catch (err) {
+      throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_func_check_swap_payment`: $err');
+    }
+    if (_checksum_uniffi_zeconnect_ffi_checksum_func_check_swap_payment != 59351) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_check_swap_payment`: expected 59351, got $_checksum_uniffi_zeconnect_ffi_checksum_func_check_swap_payment');
+    }
     final int _checksum_uniffi_zeconnect_ffi_checksum_func_handoff_wake_link;
     try {
       final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_func_handoff_wake_link');
@@ -7429,6 +7439,87 @@ class ZeconnectFfiFfi {
       final Uint8List retBytes = retBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(retBufPtr.ref.data.asTypedList(retBufPtr.ref.len));
       final decodedValue = _uniffiDecodeCheckedPayee(retBytes);
       return decodedValue;
+    } finally {
+      for (final ptr in foreignArgPtrs) {
+        if (ptr != ffi.nullptr) {
+          calloc.free(ptr);
+        }
+      }
+      for (final bufPtr in rustRetBufferPtrs) {
+        if (bufPtr.ref.data == ffi.nullptr && bufPtr.ref.len == 0 && bufPtr.ref.capacity == 0) {
+          continue;
+        }
+        final ffi.Pointer<_UniFfiRustCallStatus> freeStatusPtr = calloc<_UniFfiRustCallStatus>();
+        freeStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+        freeStatusPtr.ref.errorBuf
+          ..capacity = 0
+          ..len = 0
+          ..data = ffi.nullptr;
+        _uniFfiRustBufferFree(bufPtr.ref, freeStatusPtr);
+        calloc.free(freeStatusPtr);
+        calloc.free(bufPtr);
+      }
+      calloc.free(argBuf);
+      calloc.free(returnBuf);
+    }
+  }
+
+  late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _checkSwapPaymentFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_func_check_swap_payment');
+
+  void checkSwapPayment(SwapPaymentSpec payment, int maxZat) {
+    final ffi.Pointer<_UniFfiFfiBufferElement> argBuf = calloc<_UniFfiFfiBufferElement>(4);
+    final ffi.Pointer<_UniFfiFfiBufferElement> returnBuf = calloc<_UniFfiFfiBufferElement>(4);
+    final foreignArgPtrs = <ffi.Pointer<ffi.Uint8>>[];
+    final rustRetBufferPtrs = <ffi.Pointer<_UniFfiRustBuffer>>[];
+    try {
+      final Uint8List paymentBytes = _uniffiEncodeSwapPaymentSpec(payment);
+      final ffi.Pointer<ffi.Uint8> paymentPtr = paymentBytes.isEmpty ? ffi.nullptr : calloc<ffi.Uint8>(paymentBytes.length);
+      if (paymentBytes.isNotEmpty) { paymentPtr.asTypedList(paymentBytes.length).setAll(0, paymentBytes); }
+      foreignArgPtrs.add(paymentPtr);
+      final ffi.Pointer<_UniFfiRustCallStatus> paymentFromBytesStatusPtr = calloc<_UniFfiRustCallStatus>();
+      paymentFromBytesStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+      paymentFromBytesStatusPtr.ref.errorBuf
+        ..capacity = 0
+        ..len = 0
+        ..data = ffi.nullptr;
+      final ffi.Pointer<_UniFfiForeignBytes> paymentForeignPtr = calloc<_UniFfiForeignBytes>();
+      paymentForeignPtr.ref
+        ..len = paymentBytes.length
+        ..data = paymentPtr;
+      final _UniFfiRustBuffer paymentRustBuffer = _uniFfiRustBufferFromBytes(paymentForeignPtr.ref, paymentFromBytesStatusPtr);
+      calloc.free(paymentForeignPtr);
+      final int paymentFromBytesCode = paymentFromBytesStatusPtr.ref.code;
+      final _UniFfiRustBuffer paymentFromBytesErrBuf = paymentFromBytesStatusPtr.ref.errorBuf;
+      calloc.free(paymentFromBytesStatusPtr);
+      if (paymentFromBytesCode != _uniFfiRustCallStatusSuccess) {
+        final ffi.Pointer<_UniFfiRustBuffer> paymentFromBytesErrBufPtr = calloc<_UniFfiRustBuffer>();
+        paymentFromBytesErrBufPtr.ref
+          ..capacity = paymentFromBytesErrBuf.capacity
+          ..len = paymentFromBytesErrBuf.len
+          ..data = paymentFromBytesErrBuf.data;
+        rustRetBufferPtrs.add(paymentFromBytesErrBufPtr);
+        throw StateError('UniFFI rustbuffer_from_bytes failed with status $paymentFromBytesCode');
+      }
+      (argBuf + 0).ref.u64 = paymentRustBuffer.capacity;
+      (argBuf + 1).ref.u64 = paymentRustBuffer.len;
+      (argBuf + 2).ref.ptr = paymentRustBuffer.data.cast<ffi.Void>();
+      (argBuf + 3).ref.u64 = maxZat;
+      _checkSwapPaymentFfiBuffer(argBuf, returnBuf);
+      final int statusCode = (returnBuf + 0).ref.i8;
+      if (statusCode != _uniFfiRustCallStatusSuccess) {
+        final ffi.Pointer<_UniFfiRustBuffer> errBufPtr = calloc<_UniFfiRustBuffer>();
+        errBufPtr.ref
+          ..capacity = (returnBuf + 1).ref.u64
+          ..len = (returnBuf + 2).ref.u64
+          ..data = (returnBuf + 3).ref.ptr.cast<ffi.Uint8>();
+        rustRetBufferPtrs.add(errBufPtr);
+        if (statusCode == _uniFfiRustCallStatusError) {
+          final Uint8List errBytes = errBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(errBufPtr.ref.data.asTypedList(errBufPtr.ref.len));
+          throw _uniffiLiftConnectErrorException(errBytes);
+        }
+        throw StateError('UniFFI ffibuffer call failed with status $statusCode');
+      }
+      return;
     } finally {
       for (final ptr in foreignArgPtrs) {
         if (ptr != ffi.nullptr) {
@@ -12257,6 +12348,13 @@ BuildInfo buildInfo() {
 /// wallet's declaration). Sapling-only addresses are refused (ZIP 219).
 CheckedPayee checkPayee(String address, Network network, bool nu63) {
   return _bindings().checkPayee(address, network, nu63);
+}
+
+/// SWAP §2 rules 2-4 and the message's field lengths for one swap payment:
+/// what `receive` holds a request to, for a request stored earlier.
+/// `max_zat` is the limit the app declared at pairing.
+void checkSwapPayment(SwapPaymentSpec payment, int maxZat) {
+  _bindings().checkSwapPayment(payment, maxZat);
 }
 
 /// The link that wakes the side claiming `link` (§2.2): `link#zeconnect1w`.

@@ -110,12 +110,18 @@ class IncomingRequest {
       );
 }
 
-/// A swap payment request (SWAP §2) that passed every rule in the core,
-/// waiting for the person's decision.
+/// A swap payment request (SWAP §2) that passed every rule in the core when
+/// it arrived, waiting for the person's decision.
 class IncomingSwapRequest {
-  IncomingSwapRequest(this.requestId, this.payment);
+  IncomingSwapRequest(this.requestId, this.payment, {this.refused = false});
 
   final Uint8List requestId;
+
+  /// Restored, and the core's rules now refuse it: it must not be offered
+  /// for approval. Answer it from the wallet's own record: `Broadcast` or
+  /// `BuiltUnsent` with the recorded deposit, or `NotBuilt` when no deposit
+  /// was signed. Not stored: every restore checks again.
+  final bool refused;
 
   /// Send exactly `zat` to a swap that pays `recipient` in `asset`, a
   /// CAIP-19 asset type naming its chain. `label` is the app's name for the

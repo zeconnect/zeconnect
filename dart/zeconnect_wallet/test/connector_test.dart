@@ -1526,6 +1526,75 @@ void main() {
     }
   });
 
+  /// A stored session holding one swap request per entry of [saved], each
+  /// with those fields replaced after it was saved.
+  Future<(AppDriver, MemoryWalletStore, List<Uint8List>)> storedSwaps(List<Map<String, Object>> saved) async {
+    final (w, app, st) = await paired(swaps: true);
+    final ids = [for (final _ in saved) await app.requestSwap(usdc)];
+    for (var i = 0; i < 40 && w.swapRequests.length < saved.length; i++) {
+      await w.poll();
+    }
+    w.dispose();
+    final j = jsonDecode(utf8.decode(st.bytes!)) as Map<String, dynamic>;
+    for (final (i, r) in (j['swapRequests'] as List).indexed) {
+      (r as Map<String, dynamic>).addAll(saved[i]);
+    }
+    return (app, MemoryWalletStore()..bytes = utf8.encode(jsonEncode(j)), ids);
+  }
+
+  test('a restored swap request the rules now refuse is marked, and answered when nothing was built', () async {
+    final (app, st, ids) = await storedSwaps([
+      {'zat': 0},
+      {},
+      {'zat': 2100000000000001}, // past the app's limit and the supply
+      {'zat': 2100000000000000}, // the limit itself
+      {'asset': 'USDC'},
+      {'asset': 'eip155:8453/erc20:0x${'a' * 200}'},
+      {'recipient': 'has space'},
+      {'recipient': ''},
+      {'label': 'two\nlines'},
+      {'label': ''},
+    ]);
+    const good = [1, 3, 9];
+    final w = connector(st,
+        swaps: true, requestStatus: (_) async => const RequestReport(RequestState.notBuilt));
+    await w.open();
+    expect([for (final (i, r) in w.swapRequests.indexed) if (!r.refused) i], good);
+    expect(await w.poll(), isA<Done<void>>());
+    expect(w.swapRequests.map((r) => r.requestIdHex), [for (final i in good) hexOf(ids[i])]);
+    for (var i = 0; i < ids.length; i++) {
+      if (good.contains(i)) continue;
+      final r = (await app.nextEvent() as EventSwapPaymentResult).result;
+      expect((hexOf(r.requestId), r.status, r.reason), (hexOf(ids[i]), ResultStatus.notBuilt, refusedSwapReason));
+    }
+    // One that still passes is the person's to decide.
+    expect(await w.answerSwap(ids[1], Broadcast(bytes(32, 5)), deposit: deposit), isA<Done<void>>());
+    expect((await app.nextEvent() as EventSwapPaymentResult).result.status, ResultStatus.broadcast);
+    w.dispose();
+  });
+
+  test('a refused swap request that may have been built waits for the answer with its deposit', () async {
+    for (final state in [RequestState.unknown, RequestState.builtUnsent, RequestState.broadcast, null]) {
+      final (app, st, ids) = await storedSwaps([
+        {'recipient': 'has space'}
+      ]);
+      var asked = 0;
+      final w = connector(st, swaps: true, requestStatus: (_) async {
+        asked++;
+        return state == null ? throw StateError('unreadable') : RequestReport(state);
+      });
+      await w.open();
+      await w.poll();
+      await w.poll();
+      expect((w.swapRequests.single.refused, asked, w.outboxLength), (true, 1, 0), reason: '$state');
+      expect(await app.nextEvent(tries: 2), isNull);
+      expect(await w.answerSwap(ids[0], Broadcast(bytes(32, 5)), deposit: deposit), isA<Done<void>>());
+      final r = (await app.nextEvent() as EventSwapPaymentResult).result;
+      expect((r.status, r.depositAddress), (ResultStatus.broadcast, deposit.depositAddress));
+      w.dispose();
+    }
+  });
+
   test('a swap answer with the wrong deposit, or as a payment answer, is refused and stays answerable', () async {
     final (w, app, _) = await paired(swaps: true);
     await app.requestSwap(usdc);

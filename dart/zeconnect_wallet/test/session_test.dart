@@ -999,6 +999,45 @@ void main() {
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a restored swap request the rules now refuse is never shown, and is answered from the record', () async {
+    const usdc = SwapPaymentSpec(
+        zat: 718453, asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', recipient: '0xf842d34A6Ee667a6aDa37791dCc030e6c0eC2Eb2', label: 'Ana');
+    const deposit = SwapDeposit(provider: 'near-intents', depositAddress: 't1ZGyMmS4GN1CmUixCXrKgpfB7RuUDGsrRe');
+    final s = Secrets();
+    var z = session(s);
+    final app = await paired(z);
+    final ids = [for (var i = 0; i < 4; i++) await app.requestSwap(usdc)];
+    await until(z, () => z.connector!.swapRequests.length == 4);
+    // The second began signing with its deposit; the third's record lost it.
+    await z.records.put(ids[1], const RequestRecord(RecordState.signing, deposit: deposit));
+    await z.records.put(ids[2], const RequestRecord(RecordState.signing));
+    z.dispose();
+    const key = SessionKeys();
+    final j = jsonDecode(utf8.decode(base64Decode(s.m[key.connector]!))) as Map<String, dynamic>;
+    for (final r in (j['swapRequests'] as List).take(3)) {
+      (r as Map)['recipient'] = 'has space';
+    }
+    s.m[key.connector] = base64Encode(utf8.encode(jsonEncode(j)));
+
+    z = session(s);
+    await z.openForRequests();
+    await until(z, () => z.connector!.swapRequests.length == 2);
+    final got = <String, SwapPaymentResult>{};
+    for (var i = 0; i < 2; i++) {
+      final r = (await app.nextEvent(tries: 200) as EventSwapPaymentResult).result;
+      got[hexOf(r.requestId)] = r;
+    }
+    expect((got[hexOf(ids[0])]!.status, got[hexOf(ids[0])]!.reason), (ResultStatus.notBuilt, refusedSwapReason));
+    expect((got[hexOf(ids[1])]!.status, got[hexOf(ids[1])]!.depositAddress),
+        (ResultStatus.builtUnsent, deposit.depositAddress));
+    // The third is held and not shown; the fourth is the person's.
+    expect((z.nextUnsurfaced! as IncomingSwapRequest).requestIdHex, hexOf(ids[3]));
+    z.markSurfaced(hexOf(ids[3]));
+    expect(z.nextUnsurfaced, isNull);
+    z.dispose();
+    app.close();
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('disconnect forgets the account and every record', () async {
     final s = Secrets();
     final z = session(s);
