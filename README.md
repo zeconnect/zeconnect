@@ -153,6 +153,12 @@ non-global` the archive `flutter build ipa` makes strips their names.
 `nm -gU build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Runner | grep -c uniffi_zeconnect_ffi`
 must not print 0.
 
+## AI use
+
+Most of the code and documentation here was written with AI tools (Claude
+Code). The maintainer directs the work and is responsible for all of it. It
+has not had an external audit.
+
 ## License
 
 MIT or Apache-2.0, at your option.
