@@ -25,8 +25,9 @@ never holds spending keys or a viewing key.
   broadcast, declined, not built, or built and not sent (which may still
   land).
 - Queries, to a wallet that declares `queries`: what became of a request,
-  and where up to 90 transactions stand in the wallet's history (mined,
-  waiting, expired, absent, unread) with what each brought to its account.
+  and where transactions stand in the wallet's history (mined, waiting,
+  expired, absent, unread) with what each brought to its account, up to 90
+  transactions per query.
 
 Specification: [docs/CONNECT.md](docs/CONNECT.md); the optional swap
 extension: [docs/SWAP.md](docs/SWAP.md); optional access modules for
