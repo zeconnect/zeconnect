@@ -471,6 +471,91 @@ void main() {
     expect(await w.revoke(), isA<Refused<void>>());
   });
 
+  /// A wallet that knows it signed nothing.
+  Future<RequestReport> nothing(Uint8List _) async => const RequestReport(RequestState.notBuilt);
+
+  for (final stored in [0, 60]) {
+    test('ending the pairing takes the same few reads with $stored more frames stored by the app', () async {
+      final client = SwitchableClient();
+      final (w, app, _) = await paired(client: client, requestStatus: nothing);
+      final id = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 7, label: null)]);
+      await nextRequest(w);
+      for (var i = 0; i < stored; i++) {
+        await app.request([const PaymentSpec(address: orchardUa2, amountZat: 8, label: null)]);
+      }
+      final before = client.gets;
+      expect(await w.revoke(), isA<Done<void>>());
+      expect(client.gets - before,
+          lessThanOrEqualTo(WalletConnector.shortPollWindow + (WalletConnector.lastRounds - 1) * WalletConnector.nextPollWindow));
+      expect((w.phase, w.ended), (WalletPhase.idle, SessionEnd.byWallet));
+      final first = (await app.nextEvent())! as EventPaymentResult;
+      expect((hexOf(first.result.requestId), first.result.status), (hexOf(id), ResultStatus.notBuilt));
+      Event? ev;
+      var answered = 1;
+      while ((ev = await app.nextEvent()) is EventPaymentResult) {
+        answered++;
+      }
+      expect(ev, isA<EventRevoked>());
+      expect(answered, stored == 0 ? 1 : 1 + WalletConnector.shortPollWindow + WalletConnector.lastRounds - 1,
+          reason: 'every request that was read has its answer');
+    });
+  }
+
+  test('from the call of revoke on nothing is offered or signed; what is being signed stays', () async {
+    final client = SwitchableClient();
+    String? signing;
+    final (w, app, _) = await paired(
+        client: client,
+        requestStatus: (id) async =>
+            hexOf(id) == signing ? const RequestReport.inDoubt() : const RequestReport(RequestState.notBuilt));
+    final first = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 7, label: null)]);
+    final open = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 8, label: null)]);
+    while (w.requests.length < 2) {
+      await w.poll();
+    }
+    signing = hexOf(first);
+    expect(await w.markSigning(first), isA<Done<void>>());
+    final late = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 9, label: null)]);
+    final offered = <String>{};
+    w.addListener(() => offered.addAll(w.requests.map((r) => r.requestIdHex)));
+    client.getGate = Completer<void>();
+    final started = (client.getStarted = Completer<void>()).future;
+    final ending = w.revoke();
+    await started;
+    expect(w.requests.map((r) => r.requestIdHex), [signing]);
+    expect((w.signingBar(open), w.signingBar(first)), (SigningBar.ended, SigningBar.begun));
+    final mark = w.markSigning(open);
+    client.getGate!.complete();
+    client.getGate = null;
+    expect(await ending, isA<Done<void>>());
+    expect(((await mark) as Refused<void>).cause, isA<SigningRefused>().having((e) => e.bar, 'bar', SigningBar.ended));
+    expect(offered, {signing});
+    final got = {
+      for (var i = 0; i < 2; i++)
+        if (await app.nextEvent() case EventPaymentResult(:final result)) hexOf(result.requestId): result.status,
+    };
+    expect(got, {signing: ResultStatus.builtUnsent, hexOf(open): ResultStatus.notBuilt});
+    // The waiting approval cut the read short: the request still at the
+    // mailbox is answered when it was read, and never shown.
+    final last = await app.nextEvent();
+    expect(last is EventRevoked || last is EventPaymentResult && hexOf(last.result.requestId) == hexOf(late), isTrue);
+  });
+
+  test('a revoke that cannot be stored leaves the requests as they were', () async {
+    final st = CrashingStore();
+    final (w, app, _) = await paired(store: st, requestStatus: nothing);
+    final id = await app.request([const PaymentSpec(address: orchardUa2, amountZat: 7, label: null)]);
+    await nextRequest(w);
+    await app.request([const PaymentSpec(address: orchardUa2, amountZat: 8, label: null)]);
+    st.crashWhen = (_) => true; // saving what the last read fetched
+    expect(await w.revoke(), isA<Refused<void>>());
+    expect(w.phase, WalletPhase.paired);
+    expect(w.requests.first.requestIdHex, hexOf(id));
+    expect(w.signingBar(id), isNull);
+    expect(await w.revoke(), isA<Done<void>>());
+    expect((await app.nextEvent() as EventPaymentResult).result.requestId, id);
+  });
+
   group('a slow wide poll, as over Tor', () {
     /// A paired wallet reopened, whose first poll of the run is out with
     /// every GET held; [release] lets them go, each then taking 100 ms.

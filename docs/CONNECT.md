@@ -954,7 +954,9 @@ A session does not end with a payment open on the screen:
   account it belongs to, it MUST answer every request without a result: 1 or
   2 where signing has not begun, 3 where it is in doubt. It SHOULD poll once
   before that, so a request still at the mailbox is answered too: A gets no
-  answer for one W never read.
+  answer for one W never read. When the person ends the session, that poll
+  MUST end within a number of reads A cannot raise, and it does not read
+  behind a Revoke of A's: A could otherwise hold the session open by sending.
 - Once W has sent or received a Revoke it MUST take every request of the
   session for which signing has not begun off its screen, and MUST NOT begin
   to sign it.

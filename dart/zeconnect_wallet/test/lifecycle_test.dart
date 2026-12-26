@@ -613,6 +613,14 @@ void main() {
       expect((p.w.phase, p.d.puts.length, p.store.bytes), (WalletPhase.idle, puts, null));
     });
 
+    test('found by the disconnect itself, what is behind it is not read', () async {
+      final (p, _) = await behind();
+      final (puts, gets) = (p.d.puts.length, p.d.gets.length);
+      expect(await p.w.revoke(), isA<Done<void>>());
+      expect((p.w.phase, p.d.puts.length, p.store.bytes), (WalletPhase.idle, puts, null));
+      expect(p.d.gets.length - gets, lessThanOrEqualTo(WalletConnector.shortPollWindow), reason: 'the round that found it');
+    });
+
     test('a Revoke of the previous epoch: the current one is read first', () async {
       final p = await pair();
       await p.poll(); // records the epoch's start

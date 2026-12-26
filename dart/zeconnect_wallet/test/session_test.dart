@@ -1455,6 +1455,22 @@ void main() {
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('a status query read as the person disconnects: waiting, then not built', () async {
+    final s = Secrets();
+    final z = session(s);
+    final app = await paired(z);
+    final id = await request(app, 1000);
+    await until(z, () => z.connector!.requests.length == 1);
+    z.pause();
+    await app.queryRequest(id);
+    expect(await z.disconnect(), isA<Done<void>>());
+    expect(((await app.nextEvent(tries: 200))! as EventRequestStatus).answer.state, RequestState.waiting);
+    expect((await result(app)).status, ResultStatus.notBuilt);
+    expect(await app.nextEvent(tries: 200), isA<EventRevoked>());
+    z.dispose();
+    app.close();
+  });
+
   test('disconnect forgets the account and every record', () async {
     final s = Secrets();
     final z = session(s);

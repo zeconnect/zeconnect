@@ -542,7 +542,8 @@ class WalletConnector extends ChangeNotifier {
 
   /// Requests waiting for the person's decision or being signed, oldest
   /// first. One that expired or was withdrawn before signing began is not
-  /// among them ([signingBar] says which); the next [poll] answers it.
+  /// among them ([signingBar] says which); the next [poll] answers it. From
+  /// the call of [revoke] on, only those being signed are.
   List<IncomingRequest> get requests => List.unmodifiable(_requests.where(_open));
 
   /// Swap payment requests, as [requests] (SWAP §2). Only arrive when
@@ -550,7 +551,10 @@ class WalletConnector extends ChangeNotifier {
   /// not for the person to approve.
   List<IncomingSwapRequest> get swapRequests => List.unmodifiable(_swapRequests.where(_open));
 
-  bool _open(PendingRequest r) => r.signing || (!r.withdrawn && !_expired(r));
+  bool _open(PendingRequest r) => r.signing || (_revoking == 0 && !r.withdrawn && !_expired(r));
+
+  /// Calls of [revoke] under way.
+  int _revoking = 0;
 
   /// §6.7: expired when the clock reads more than `expires`.
   bool _expired(PendingRequest r) => r.expires != 0 && _clock() > r.expires;
@@ -566,6 +570,12 @@ class WalletConnector extends ChangeNotifier {
   /// would pass it. An open approval screen reads it to say how the request
   /// ended.
   SigningBar? signingBar(Uint8List requestId) {
+    final bar = _bar(requestId);
+    return bar == null && _revoking > 0 ? SigningBar.ended : bar;
+  }
+
+  /// [signingBar] but for a [revoke] under way.
+  SigningBar? _bar(Uint8List requestId) {
     final key = hexOf(requestId);
     final r = _pending(key);
     if (r == null) {
@@ -623,8 +633,34 @@ class WalletConnector extends ChangeNotifier {
   List<IncomingAccessRequest> get accessRequests => List.unmodifiable(_accessRequests);
 
   /// SignInRequests waiting for the person, oldest first (ACCESS §5); answer
-  /// with [answerSignIn].
-  List<IncomingSignIn> get signInRequests => List.unmodifiable(_signIns);
+  /// with [answerSignIn]. Never one past its `expires`, which the next [poll]
+  /// answers declined, nor one the core has forgotten: a session holds 16 open
+  /// queries, and another forgets the oldest (CONNECT §6.4).
+  List<IncomingSignIn> get signInRequests => List.unmodifiable(_signIns.where((r) => !_lapsed(r)));
+
+  bool _lapsed(IncomingSignIn r) => _clock() > r.request.expires;
+
+  /// Drops the sign-ins [s] holds no open query for.
+  void _dropForgottenSignIns(Session s) {
+    if (_signIns.isEmpty) return;
+    final open = {for (final id in s.info().pendingQueries) hexOf(id)};
+    _signIns.removeWhere((r) => !open.contains(r.queryIdHex));
+  }
+
+  /// Queues a decline of each sign-in past its `expires` (ACCESS §5.3).
+  Future<void> _declineLapsedSignIns() async {
+    final s = _session;
+    if (s == null || _revoke != null) return;
+    for (final r in _signIns.where(_lapsed).toList()) {
+      final frames = s.answerSignIn(
+          SignInDecision(queryId: r.queryId, approved: false, seed: Uint8List(0), account: 0, now: _clock()));
+      _signIns.remove(r);
+      for (final o in frames.frames) {
+        _outbox.add(StoredFrame(_relay!, o.id, o.frame));
+      }
+      await _save();
+    }
+  }
 
   /// Modules the session holds (ACCESS §2.1); 0 without a session.
   int get grantedModules => _session?.info().granted ?? 0;
@@ -805,6 +841,7 @@ class WalletConnector extends ChangeNotifier {
             (_asksForSomething(r.modules, info.granted) ? _accessRequests : _emptyAccessRequests).add(r);
           }
           _signIns.addAll(st.signIns);
+          _dropForgottenSignIns(s);
           _sessionAddress = st.sessionAddress;
           _pairedAt = st.pairedAt;
           _revoke = st.revoke;
@@ -1425,41 +1462,52 @@ class WalletConnector extends ChangeNotifier {
         return const Done(null);
       });
 
-  /// Ends the pairing (§5.4). Reads the mailbox once, answers every request
+  /// Ends the pairing (§5.4). From this call on no request is offered or can
+  /// begin to be signed. Reads the mailbox once, at most [lastRounds] rounds
+  /// however much the app sends, answers every request
   /// without a result ([recordedAnswer]), then sends Revoke and deletes the
   /// session here. Call it also before the wallet or the account the pairing
   /// pays from is erased. Works offline: [Deferred] when the mailbox was not
   /// reached, with the answers and the Revoke stored, in that order, for the
   /// next [poll].
-  Future<Outcome<void>> revoke() => _act(() async {
-        if (phase != WalletPhase.paired || _session == null) throw StateError('no session');
-        MailboxException? failed;
-        if (_revoke == null) {
-          try {
-            await _flush();
-            await _pollSession(last: true);
-          } on MailboxException catch (e) {
-            lastError = e;
-            failed = e;
-          }
-        }
-        final s = _session;
-        if (s == null) return const Done(null); // the app's Revoke was read
-        if (_revoke != null) {
-          // The app is gone: it is sent nothing.
-          _endSession(SessionEnd.byWallet);
-          await _save();
-          return const Done(null);
-        }
-        await _settle(ending: true);
-        final out = s.revoke();
-        _outbox.add(StoredFrame(_relay!, out.id, out.frame));
-        _endSession(SessionEnd.byWallet);
-        await _save();
-        if (failed != null) return Deferred(failed);
+  Future<Outcome<void>> revoke() {
+    _revoking++;
+    return _act(_revokeNow).whenComplete(() {
+      _revoking--;
+      if (phase == WalletPhase.paired) _notify(); // refused: the requests are open again
+    });
+  }
+
+  Future<Outcome<void>> _revokeNow() async {
+    if (phase != WalletPhase.paired || _session == null) throw StateError('no session');
+    MailboxException? failed;
+    if (_revoke == null) {
+      try {
         await _flush();
-        return const Done(null);
-      });
+        await _pollSession(last: true);
+      } on MailboxException catch (e) {
+        lastError = e;
+        failed = e;
+      }
+    }
+    final s = _session;
+    if (s == null) return const Done(null); // the app's Revoke was read
+    if (_revoke != null) {
+      // The app is gone: it is sent nothing.
+      _endSession(SessionEnd.byWallet);
+      await _save();
+      return const Done(null);
+    }
+    await _settle(ending: true);
+    final out = s.revoke();
+    _outbox.add(StoredFrame(_relay!, out.id, out.frame));
+    _endSession(SessionEnd.byWallet);
+    await _save();
+    _notify(); // over here, however long the answers take to send
+    if (failed != null) return Deferred(failed);
+    await _flush();
+    return const Done(null);
+  }
 
   void _endSession(SessionEnd by) {
     _session?.close();
@@ -1509,6 +1557,7 @@ class WalletConnector extends ChangeNotifier {
         MailboxException? failed;
         await _settle();
         await _answerEmptyAccess();
+        await _declineLapsedSignIns();
         try {
           await _flush();
         } on MailboxException catch (e) {
@@ -1540,8 +1589,8 @@ class WalletConnector extends ChangeNotifier {
       });
 
   /// Reads the session's frames; with [last], as [revoke] does, over
-  /// [shortPollWindow] ids so the person does not wait for a wide poll, and
-  /// without starting a rekey.
+  /// [shortPollWindow] ids so the person does not wait for a wide poll, for
+  /// at most [lastRounds] rounds, and without starting a rekey.
   Future<void> _pollSession({bool last = false}) async {
     // §6.7: nothing is read before PairingConfirmed is sent.
     if (_outbox.any((f) => f.confirmsPairing)) return;
@@ -1552,22 +1601,24 @@ class WalletConnector extends ChangeNotifier {
     if (s == null) return;
     final relay = _relay;
     if (relay == null) return;
-    if (_revoke != null) return _readBehindRevoke(s, relay);
+    // The person ends the pairing: what is behind the app's Revoke would only
+    // be dropped.
+    if (_revoke != null) return last ? null : _readBehindRevoke(s, relay);
     final now = _clock();
     final window = last ? shortPollWindow : _pollWindow(now);
     final reader = _Reader();
     final stored = <String>{}, seen = <String>{};
     var first = true;
     // Rounds, until one opens no frame.
-    while (true) {
+    for (var round = 1;; round++) {
       final ids = _roundIds(s, first ? window : nextPollWindow, first: first, stored: stored, seen: seen);
       if (!await _readIds(s, relay, ids, reader)) return;
-      if (_revoke != null) return _readBehindRevoke(s, relay);
+      if (_revoke != null) return last ? null : _readBehindRevoke(s, relay);
       // Only a wide poll that read every id counts; one that failed or was
       // cut short leaves the next poll wide.
       if (first && window == widePollWindow && _waiting == 0) _lastWidePoll = now;
       first = false;
-      if (!reader.opened) break;
+      if (!reader.opened || (last && round == lastRounds)) break;
       await _settle();
       // Answers to what was read go out before the next round trip.
       if (_waiting == 0) await _flush();
@@ -1701,6 +1752,10 @@ class WalletConnector extends ChangeNotifier {
   /// Ids of each live epoch read every [shortPollEvery] seconds.
   static const int shortPollWindow = 4;
 
+  /// Rounds of the poll [revoke] makes: the second and third read what a rekey
+  /// or a passed-over id in the first one uncovers.
+  static const int lastRounds = 3;
+
   /// Seconds between polls over [shortPollWindow] ids.
   static const int shortPollEvery = 60;
 
@@ -1808,6 +1863,8 @@ class WalletConnector extends ChangeNotifier {
       case null:
         break;
     }
+    // Any query opened may have made the core forget a sign-in.
+    if (_session case final open?) _dropForgottenSignIns(open);
     await _save();
     _notify();
     return opened;
@@ -1830,7 +1887,7 @@ class WalletConnector extends ChangeNotifier {
       r = const RequestReport.inDoubt();
     }
     final lifecycle = s.info().wallet.lifecycle;
-    if (r.state == RequestState.unknown && _pending(hexOf(requestId)) != null && signingBar(requestId) == null) {
+    if (r.state == RequestState.unknown && _pending(hexOf(requestId)) != null && _bar(requestId) == null) {
       if (!lifecycle) return null;
       r = const RequestReport(RequestState.waiting);
     }

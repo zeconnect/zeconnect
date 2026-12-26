@@ -254,6 +254,86 @@ void main() {
     app.close();
   });
 
+  group('sign-ins the person has not decided', () {
+    Future<(WalletConnector, TestApp, MemoryWalletStore, List<String>)> asked16() async {
+      final (w, app, st) = await paired();
+      await grant(w, app, AccessModule.signIn | AccessModule.address, AccessModule.signIn | AccessModule.address);
+      final ids = <String>[];
+      for (var i = 0; i < 16; i++) {
+        final q = app.session!.requestSignIn(signInRequest());
+        await put(app, q.outgoing);
+        ids.add(hexOf(q.queryId));
+      }
+      await pollUntil(w, () => w.signInRequests.length == 16);
+      return (w, app, st, ids);
+    }
+
+    List<String> held(WalletConnector w) => [for (final r in w.signInRequests) r.queryIdHex];
+
+    test('16 wait, and the oldest of them can be answered', () async {
+      final (w, app, _, ids) = await asked16();
+      expect(held(w), ids);
+      expect(await w.answerSignIn(w.signInRequests.first.queryId, approved: false), isA<Done<void>>());
+      expect((await app.nextEvent() as EventSignIn).outcome, isA<SignInOutcomeDeclined>());
+      w.dispose();
+      app.close();
+    });
+
+    test('one more, of any kind, takes the place of the oldest, also after a restart', () async {
+      final (w, app, st, ids) = await asked16();
+      final size = st.bytes!.length;
+      for (var i = 0; i < 20; i++) {
+        final q = app.session!.requestSignIn(signInRequest());
+        await put(app, q.outgoing);
+        ids.add(hexOf(q.queryId));
+      }
+      await pollUntil(w, () => w.signInRequests.isNotEmpty && held(w).last == ids.last);
+      expect(held(w), ids.sublist(20));
+      expect(st.bytes!.length, lessThan(size + 200), reason: 'what is saved does not grow');
+      // an address query opens as the seventeenth
+      await put(app, app.session!.queryAddress().outgoing);
+      expect(await answerOf(w, app), isA<EventAddress>());
+      expect(held(w), ids.sublist(21));
+      w.dispose();
+
+      // a state saved with more of them than the core holds
+      final full = WalletState.decode(st.bytes!);
+      full.signIns.insert(0, IncomingSignIn(signInRequest()));
+      await st.write(full.encode());
+      final again = connector(st);
+      expect(await again.open(), isA<Done<void>>());
+      expect(held(again), ids.sublist(21));
+      for (final r in again.signInRequests) {
+        expect(await again.answerSignIn(r.queryId, approved: false), isA<Done<void>>());
+      }
+      again.dispose();
+      app.close();
+    });
+
+    test('one past its end is not offered, and is answered declined', () async {
+      final (w, app, _) = await paired();
+      await grant(w, app, AccessModule.signIn, AccessModule.signIn);
+      await put(app, app.session!.requestSignIn(signInRequest()).outgoing);
+      await pollUntil(w, () => w.signInRequests.isNotEmpty);
+      now += 600;
+      expect(w.signInRequests, hasLength(1), reason: 'its last second');
+      now += 1;
+      expect(w.signInRequests, isEmpty);
+      expect((await answerOf(w, app) as EventSignIn).outcome, isA<SignInOutcomeDeclined>());
+      // one that arrives past its end is never offered
+      var offered = 0;
+      w.addListener(() => offered += w.signInRequests.length);
+      final late = app.session!.requestSignIn(signInRequest());
+      now += 601;
+      await put(app, late.outgoing);
+      expect((await answerOf(w, app) as EventSignIn).outcome, isA<SignInOutcomeDeclined>());
+      expect(offered, 0);
+      now -= 1202;
+      w.dispose();
+      app.close();
+    });
+  });
+
   test('a transparent or failing session address leaves the query unanswered and is asked again', () async {
     var answer = 'tmEZhbWHTpdKMw5it8YDspUXSMGQyFwovpU';
     final (w, app, _) = await paired(sessionAddress: () async {

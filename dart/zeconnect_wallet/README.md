@@ -1034,7 +1034,9 @@ a session.
 
 The person decides `accessRequests` and `signInRequests`, which persist
 until answered. A request that asks for nothing you offer and the session
-lacks is answered at once, without a screen.
+lacks is answered at once, without a screen. A sign-in past its end leaves
+`signInRequests` and is answered declined. The oldest leaves too, without an
+answer, when the app opens more than 16 queries: the core has forgotten it.
 
 ```dart
 import 'dart:typed_data';
@@ -1117,7 +1119,7 @@ mailbox (while handshaking or paired) and gets its answers.
 ## 10. Disconnect
 
 ```dart
-await connector.revoke(); // answers what is open, sends Revoke, deletes the session here
+await connector.revoke(); // offers nothing more, reads a last time (a few ids), answers what is open, sends Revoke
 ```
 
 It reads the mailbox once, answers every request without a result from
