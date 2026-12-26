@@ -200,12 +200,14 @@ What the hooks of `ZeconnectWalletUi` do:
 What the screens decide, so the wallet does not:
 
 - The proposal or quote is taken when a review opens, so the fee shown is
-  the fee signed. Until it arrives only Decline acts.
-- A tap meant for something else approves nothing. Decline stays in a bar
-  at the bottom while the review fills in above it, and each button that
-  approves a request, an app or the codes takes taps only once it has been
-  live for 0.8 s with the screen fully open and in front; it is shown
-  disabled until then.
+  the fee signed. Until it arrives the review shows the request and that the
+  wallet is working, with no Approve and no Decline; then both appear
+  together. Back leaves the review at any time before an answer.
+- A tap meant for something else approves nothing. Approve and Decline stand
+  side by side, so nothing added above them moves one to where the other
+  was, and each button that approves a request, an app or the codes takes
+  taps only once it has been live for 0.8 s with the screen fully open and in
+  front; it is shown disabled until then.
 - Each payee is shown with its amount and address; a label is the app's
   claim and is shown above the address, never instead of it. Its whole memo
   and message are shown, and the app's name as the name it gave itself. The

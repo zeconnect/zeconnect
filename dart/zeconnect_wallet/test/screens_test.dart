@@ -313,8 +313,9 @@ void main() {
   group('a tap aimed at what the screen showed before', () {
     for (final phone in [const Size(390, 844), const Size(412, 915), const Size(360, 640)]) {
       for (final swap in [false, true]) {
-        testWidgets('${swap ? 'swap' : 'payment'}: where Decline was, never approves (${phone.width}x${phone.height})', (t) async {
-          final z = newSession(t);
+        testWidgets('${swap ? 'swap' : 'payment'}: no button until the ${swap ? 'quote' : 'fee'}, then both at once, side by side (${phone.width}x${phone.height})', (t) async {
+          final s = LockedSecrets();
+          final z = newSession(t, s);
           final ui = Wallet()..prepareGate = Completer<void>();
           final app = await paired(t, z, ui);
           t.view.physicalSize = phone;
@@ -325,22 +326,45 @@ void main() {
           }
           final declineKey = swap ? ZeconnectKeys.swapDecline : ZeconnectKeys.decline;
           final approveKey = swap ? ZeconnectKeys.swapApprove : ZeconnectKeys.approve;
-          await drive(t, () => find.byKey(declineKey).evaluate().isNotEmpty, poll: z);
+          final review = find.byType(swap ? ZeconnectSwapReview : ZeconnectPaymentReview);
+          final list = find.descendant(of: review, matching: find.byType(Scrollable)).first;
+          Finder inReview(Type w) => find.descendant(of: review, matching: find.byType(w), skipOffstage: false);
+          await drive(t, () => review.evaluate().isNotEmpty, poll: z);
           await frames(t, 1500);
-          final was = t.getRect(find.byKey(declineKey));
+          await t.scrollUntilVisible(find.byType(CircularProgressIndicator), 100, scrollable: list);
+          expect(find.text(swap ? 'Getting a quote…' : 'Working out the fee…'), findsOneWidget);
+          expect(inReview(FilledButton), findsNothing);
+          expect(inReview(OutlinedButton), findsNothing);
           ui.prepareGate!.complete();
           ui.prepareGate = null;
-          await drive(t, () => find.byKey(swap ? ZeconnectKeys.swapFee : ZeconnectKeys.fee, skipOffstage: false).evaluate().isNotEmpty ||
-              ui.prepared > 0 && find.byType(CircularProgressIndicator).evaluate().isEmpty);
-          await t.scrollUntilVisible(find.byKey(approveKey), 100, scrollable: find.descendant(
-              of: find.byType(swap ? ZeconnectSwapReview : ZeconnectPaymentReview), matching: find.byType(Scrollable)).first);
+          await drive(t, () => inReview(CircularProgressIndicator).evaluate().isEmpty);
+          await t.scrollUntilVisible(find.byKey(approveKey), 100, scrollable: list);
+          expect(find.byKey(declineKey), findsOneWidget);
+          expect(live(t, approveKey), isFalse, reason: 'the wait starts when it appears');
           await frames(t, 1500);
           expect(live(t, approveKey), isTrue);
-          expect(t.getRect(find.byKey(declineKey)), was, reason: 'Decline did not move');
-          expect(t.getRect(find.byKey(approveKey)).overlaps(was), isFalse);
+
+          // A decline that is not saved adds its notice above both: neither
+          // is moved to where the other was, so a second tap declines.
+          final was = t.getRect(find.byKey(declineKey));
+          final approve = t.getRect(find.byKey(approveKey));
+          expect(was.right, lessThan(approve.left));
+          s.failWrite = (_) => true;
           await t.tapAt(was.center);
+          await drive(t, () => find.byKey(ZeconnectKeys.answerFailed, skipOffstage: false).evaluate().isNotEmpty);
+          s.failWrite = null;
+          expect(find.byKey(ZeconnectKeys.answerFailed), findsOneWidget, reason: 'the notice is on screen');
+          await t.scrollUntilVisible(find.byKey(declineKey), 100, scrollable: list);
+          await frames(t, 1500);
+          expect(live(t, approveKey), isTrue);
+          final now = t.getRect(find.byKey(approveKey));
+          expect(now.left, approve.left);
+          expect(was.right, lessThan(now.left));
+          await t.tap(find.byKey(declineKey));
           await drive(t, () => find.byKey(ZeconnectKeys.done).evaluate().isNotEmpty);
+          expect(textOf(t, ZeconnectKeys.statusTitle), 'Declined');
           expect(ui.sends, isEmpty);
+          expect(ui.released, 1);
           await end(t, z, app);
         });
       }
@@ -373,30 +397,6 @@ void main() {
         await end(t, z, app);
       });
     }
-
-    testWidgets('a decline that could not be saved moves nothing under a second tap', (t) async {
-      final s = LockedSecrets();
-      final z = newSession(t, s);
-      final ui = Wallet();
-      final app = await paired(t, z, ui);
-      t.view.physicalSize = const Size(390, 844);
-      await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
-      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty, poll: z);
-      await frames(t, 1500);
-      final was = t.getRect(find.byKey(ZeconnectKeys.decline));
-      s.failWrite = (_) => true;
-      await t.tapAt(was.center);
-      await drive(t, () => find.byKey(ZeconnectKeys.answerFailed).evaluate().isNotEmpty);
-      s.failWrite = null;
-      expect(live(t, ZeconnectKeys.approve), isFalse, reason: 'the wait starts again');
-      await frames(t, 1500);
-      expect(live(t, ZeconnectKeys.approve), isTrue);
-      expect(t.getRect(find.byKey(ZeconnectKeys.decline)), was);
-      await t.tapAt(was.center);
-      await drive(t, () => find.byKey(ZeconnectKeys.done).evaluate().isNotEmpty);
-      expect(ui.sends, isEmpty);
-      await end(t, z, app);
-    });
   });
 
   group('ConsentButton', () {
@@ -880,17 +880,17 @@ void main() {
       await end(t, z, app);
     });
 
-    testWidgets('while the wallet prepares, only Decline acts; declining releases and answers declined', (t) async {
+    testWidgets('while the wallet prepares, neither button shows; declining then releases and answers declined', (t) async {
       final z = newSession(t);
       final ui = Wallet()..prepareGate = Completer<void>();
       final app = await paired(t, z, ui);
       final id = await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
       await drive(t, () => find.byKey(ZeconnectKeys.review(hexOf(id))).evaluate().isNotEmpty, poll: z);
-      final working = t.widget<FilledButton>(find.widgetWithText(FilledButton, 'Working out the fee…'));
-      expect(working.onPressed, isNull);
+      expect(find.text('Working out the fee…'), findsOneWidget);
       expect(find.byKey(ZeconnectKeys.fee), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      expect(t.widget<OutlinedButton>(find.byKey(ZeconnectKeys.decline)).onPressed, isNotNull);
+      expect(find.byKey(ZeconnectKeys.decline, skipOffstage: false), findsNothing);
+      expect(find.byKey(ZeconnectKeys.approve, skipOffstage: false), findsNothing);
       ui.prepareGate!.complete();
       await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty);
       await t.ensureVisible(find.byKey(ZeconnectKeys.decline));
@@ -904,6 +904,33 @@ void main() {
       await end(t, z, app);
     });
 
+    for (final cannot in [false, true]) {
+      testWidgets('large text on a narrow phone: both buttons whole and side by side${cannot ? ', when it cannot pay' : ''}', (t) async {
+        final z = newSession(t);
+        final ui = Wallet()..cannot = cannot ? const CannotPay('Not enough funds') : null;
+        final app = await paired(t, z, ui);
+        t.view.physicalSize = const Size(320, 568);
+        t.platformDispatcher.textScaleFactorTestValue = 1.5;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+        final review = find.byType(ZeconnectPaymentReview);
+        await drive(t, () => review.evaluate().isNotEmpty, poll: z);
+        final answer = find.byKey(cannot ? ZeconnectKeys.notBuilt : ZeconnectKeys.approve);
+        await t.scrollUntilVisible(answer, 100, scrollable: find.descendant(of: review, matching: find.byType(Scrollable)).first);
+        final (no, yes) = (t.getRect(find.byKey(ZeconnectKeys.decline)), t.getRect(answer));
+        expect(no.left, greaterThanOrEqualTo(0));
+        expect(no.right, lessThan(yes.left));
+        expect(yes.right, lessThanOrEqualTo(320));
+        for (final b in [find.byKey(ZeconnectKeys.decline), answer]) {
+          final text = t.getRect(find.descendant(of: b, matching: find.byType(Text)));
+          final box = t.getRect(b);
+          expect(box.expandToInclude(text), box, reason: 'the label is inside its button');
+        }
+        expect(t.takeException(), isNull);
+        await end(t, z, app);
+      });
+    }
+
     testWidgets('a wallet that cannot pay says why, and the app hears notBuilt with that reason', (t) async {
       final z = newSession(t);
       final ui = Wallet()..cannot = const CannotPay('Not enough funds\nin this account');
@@ -911,6 +938,7 @@ void main() {
       await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
       await drive(t, () => find.byKey(ZeconnectKeys.cannot).evaluate().isNotEmpty, poll: z);
       expect(find.byKey(ZeconnectKeys.approve), findsNothing);
+      expect(find.byKey(ZeconnectKeys.decline), findsOneWidget, reason: 'the person may still say no');
       expect(textOf(t, ZeconnectKeys.cannot), 'Kit Wallet cannot pay this request: Not enough funds\nin this account');
       await t.ensureVisible(find.byKey(ZeconnectKeys.notBuilt));
       await consent(t, ZeconnectKeys.notBuilt);
@@ -1016,7 +1044,7 @@ void main() {
       await end(t, z, app);
     });
 
-    testWidgets('a review left while the wallet prepares releases the proposal when it arrives', (t) async {
+    testWidgets('a review left while the wallet prepares releases the proposal when it arrives, and is listed', (t) async {
       final z = newSession(t);
       final ui = Wallet()..prepareGate = Completer<void>();
       final app = await paired(t, z, ui);
@@ -1029,6 +1057,8 @@ void main() {
       await drive(t, () => ui.released == 1);
       expect(ui.sends, isEmpty);
       expect(z.connector!.requests.length, 1);
+      expect(find.byKey(ZeconnectKeys.request(hexOf(id))), findsOneWidget);
+      expect(await appEvent(t, app, tries: 30), isNull, reason: 'leaving answers nothing');
       await end(t, z, app);
     });
 

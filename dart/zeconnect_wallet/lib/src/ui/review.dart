@@ -275,9 +275,11 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     );
   }
 
-  /// The request code, the payees or swap, the proposal and the approval,
-  /// with Decline in a bar of its own: nothing that arrives in the list moves
-  /// another control to where Decline is.
+  /// The request code, the payees or swap, then the proposal and the two
+  /// buttons, which appear together once the wallet has prepared; until then
+  /// [working] shows and Back leaves the request listed. The buttons stand
+  /// side by side, so a notice added above them moves neither to where the
+  /// other was.
   Widget scaffold(
     BuildContext context, {
     required Key key,
@@ -292,12 +294,9 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     required String appName,
   }) {
     final t = Theme.of(context);
-    final ready = prepared != null;
-    final (label, onPressed, k) = ready
-        ? (s.approveAndSend, sending ? null : approve, approveKey)
-        : cannot != null
-            ? (s.tellCannotPay(appName), sending ? null : notBuilt, notBuiltKey)
-            : (working, null, null);
+    final (label, onPressed, k) = prepared != null
+        ? (s.approveAndSend, approve, approveKey)
+        : (s.tellCannotPay(appName), notBuilt, notBuiltKey);
     return Scaffold(
       key: key,
       appBar: AppBar(title: Text(title)),
@@ -316,29 +315,40 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
             ...request,
             const SizedBox(height: 12),
             if (preparing)
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Center(child: CircularProgressIndicator()),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 12),
+                  Text(working, textAlign: TextAlign.center, style: t.textTheme.bodyMedium),
+                ]),
               )
-            else
+            else ...[
               ...proposal,
-            if (failed case final f?) ...[
-              const SizedBox(height: 8),
-              _Notice(text: f, key: ZeconnectKeys.answerFailed, error: true),
+              if (failed case final f?) ...[
+                const SizedBox(height: 8),
+                _Notice(text: f, key: ZeconnectKeys.answerFailed, error: true),
+              ],
+              const SizedBox(height: 24),
+              Row(children: [
+                Expanded(
+                  child: OutlinedButton(
+                    key: declineKey,
+                    onPressed: sending ? null : decline,
+                    child: Text(s.decline, textAlign: TextAlign.center),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: ConsentButton(
+                    buttonKey: k,
+                    onPressed: sending ? null : onPressed,
+                    child: Text(label, textAlign: TextAlign.center),
+                  ),
+                ),
+              ]),
             ],
-            const SizedBox(height: 24),
-            ConsentButton(
-              buttonKey: k ?? const Key('zeconnect_working'),
-              onPressed: onPressed,
-              child: Text(label, textAlign: TextAlign.center),
-            ),
           ],
-        ),
-      ),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-          child: OutlinedButton(key: declineKey, onPressed: sending ? null : decline, child: Text(s.decline)),
         ),
       ),
     );
