@@ -14,6 +14,7 @@ import '../records.dart' show requestTotalZat;
 import '../handoff.dart' show ConcurrentOffers;
 import '../handoff_channel.dart';
 import '../session.dart';
+import 'consent_button.dart';
 import 'keys.dart';
 import 'review.dart';
 import 'strings.dart';
@@ -273,8 +274,8 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
           Text(s.openedFrom(source.isEmpty ? s.anAppOnThisPhone : source, _walletName),
               key: ZeconnectKeys.openedFrom, textAlign: TextAlign.center, style: t.textTheme.bodyLarge),
           const SizedBox(height: 24),
-          FilledButton(
-            key: ZeconnectKeys.approve,
+          ConsentButton(
+            buttonKey: ZeconnectKeys.approve,
             onPressed: left > 0 && !_busy ? _confirm : null,
             child: Text(s.approveWithin(clock)),
           ),
@@ -290,7 +291,7 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
               textAlign: TextAlign.center,
               style: t.textTheme.displaySmall?.copyWith(color: t.colorScheme.primary, letterSpacing: 4)),
           const SizedBox(height: 24),
-          FilledButton(key: ZeconnectKeys.confirm, onPressed: _busy ? null : _confirm, child: Text(s.codesMatch)),
+          ConsentButton(buttonKey: ZeconnectKeys.confirm, onPressed: _busy ? null : _confirm, child: Text(s.codesMatch)),
           const SizedBox(height: 8),
           OutlinedButton(key: ZeconnectKeys.reject, onPressed: _busy ? null : () => _act(_session.reject), child: Text(s.codesDiffer)),
         ];

@@ -201,6 +201,11 @@ What the screens decide, so the wallet does not:
 
 - The proposal or quote is taken when a review opens, so the fee shown is
   the fee signed. Until it arrives only Decline acts.
+- A tap meant for something else approves nothing. Decline stays in a bar
+  at the bottom while the review fills in above it, and each button that
+  approves a request, an app or the codes takes taps only once it has been
+  live for 0.8 s with the screen fully open and in front; it is shown
+  disabled until then.
 - Each payee is shown with its amount and address; a label is the app's
   claim and is shown above the address, never instead of it. Its whole memo
   and message are shown, and the app's name as the name it gave itself. The
@@ -758,7 +763,9 @@ the app's name for the payee and is not verified: show it beside the
 address, never instead of it. Show the whole memo, which the payee receives,
 and the whole message; the total and the fee; and `connector.app!.appName` as
 a name the app gave itself (rule 13). Answer `NotBuilt` for a request you
-cannot show whole.
+cannot show whole. The app chooses when a request arrives: do not let your
+Approve button appear where another button was a moment before, or take a tap
+the moment a screen opens by itself.
 
 A request can end by itself: it expires, the app withdraws it, or the pairing
 ends. It then leaves `requests`; close its approval screen, which

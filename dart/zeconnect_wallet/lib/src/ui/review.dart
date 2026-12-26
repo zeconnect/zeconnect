@@ -19,6 +19,7 @@ import '../ffi/zeconnect_ffi.dart' show CheckedPayment;
 import '../records.dart' show clipReason;
 import '../session.dart';
 import '../state.dart' show IncomingRequest, IncomingSwapRequest, hexOf;
+import 'consent_button.dart';
 import 'keys.dart';
 import 'strings.dart';
 import 'wallet_ui.dart';
@@ -274,7 +275,9 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     );
   }
 
-  /// The request code, the payees or swap, the proposal and the actions.
+  /// The request code, the payees or swap, the proposal and the approval,
+  /// with Decline in a bar of its own: nothing that arrives in the list moves
+  /// another control to where Decline is.
   Widget scaffold(
     BuildContext context, {
     required Key key,
@@ -324,10 +327,18 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
               _Notice(text: f, key: ZeconnectKeys.answerFailed, error: true),
             ],
             const SizedBox(height: 24),
-            FilledButton(key: k, onPressed: onPressed, child: Text(label, textAlign: TextAlign.center)),
-            const SizedBox(height: 8),
-            OutlinedButton(key: declineKey, onPressed: sending ? null : decline, child: Text(s.decline)),
+            ConsentButton(
+              buttonKey: k ?? const Key('zeconnect_working'),
+              onPressed: onPressed,
+              child: Text(label, textAlign: TextAlign.center),
+            ),
           ],
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          child: OutlinedButton(key: declineKey, onPressed: sending ? null : decline, child: Text(s.decline)),
         ),
       ),
     );
@@ -606,7 +617,9 @@ class _Row extends StatelessWidget {
               text,
             ])
           : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(label, style: t.bodyMedium),
+              // The app's name is in some labels: it wraps, and leaves the
+              // value its half.
+              Flexible(child: Text(label, style: t.bodyMedium)),
               const SizedBox(width: 16),
               Expanded(child: text),
             ]),

@@ -10,9 +10,11 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show debugSemanticsDisableAnimations;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zeconnect_wallet/src/handoff_channel.dart' show handoffChannelName;
+import 'package:zeconnect_wallet/src/ui/consent_button.dart';
 import 'package:zeconnect_wallet/testing.dart';
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
@@ -86,6 +88,7 @@ class Wallet extends ZeconnectWalletUi {
   @override
   Future<PreparedSwap> prepareSwap(IncomingSwapRequest r, String account) async {
     prepared++;
+    await prepareGate?.future;
     if (cannot case final c?) throw c;
     if (quoteLife case final life?) quotedUntil = DateTime.now().add(life);
     return PreparedSwap(
@@ -239,6 +242,24 @@ void main() {
     }
   }
 
+  bool live(WidgetTester t, Key k) => t.widget<FilledButton>(find.byKey(k)).onPressed != null;
+
+  /// Taps the consent button keyed [k] once it takes taps.
+  Future<void> consent(WidgetTester t, Key k) async {
+    for (var i = 0; i < 60 && !live(t, k); i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(live(t, k), isTrue);
+    await t.tap(find.byKey(k));
+  }
+
+  /// Frames for [ms] of the test's time.
+  Future<void> frames(WidgetTester t, int ms) async {
+    for (var i = 0; i < ms; i += 20) {
+      await t.pump(const Duration(milliseconds: 20));
+    }
+  }
+
   /// Pairs by pasting the app's code; stops at the code comparison.
   Future<TestApp> toCode(WidgetTester t, ZeconnectSession z, Wallet ui, {bool Function()? canSurface}) async {
     final app = TestApp(server.route, wallClock);
@@ -258,7 +279,7 @@ void main() {
   /// Pairs by code and confirms.
   Future<TestApp> paired(WidgetTester t, ZeconnectSession z, Wallet ui, {bool Function()? canSurface}) async {
     final app = await toCode(t, z, ui, canSurface: canSurface);
-    await t.tap(find.byKey(ZeconnectKeys.confirm));
+    await consent(t, ZeconnectKeys.confirm);
     await drive(t, () => z.connector!.phase == WalletPhase.paired);
     // The first frame of the pairing is sent before Disconnect acts.
     await drive(t, () {
@@ -289,6 +310,191 @@ void main() {
     };
   }
 
+  group('a tap aimed at what the screen showed before', () {
+    for (final phone in [const Size(390, 844), const Size(412, 915), const Size(360, 640)]) {
+      for (final swap in [false, true]) {
+        testWidgets('${swap ? 'swap' : 'payment'}: where Decline was, never approves (${phone.width}x${phone.height})', (t) async {
+          final z = newSession(t);
+          final ui = Wallet()..prepareGate = Completer<void>();
+          final app = await paired(t, z, ui);
+          t.view.physicalSize = phone;
+          if (swap) {
+            await t.runAsync(() => app.requestSwap(usdc));
+          } else {
+            await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+          }
+          final declineKey = swap ? ZeconnectKeys.swapDecline : ZeconnectKeys.decline;
+          final approveKey = swap ? ZeconnectKeys.swapApprove : ZeconnectKeys.approve;
+          await drive(t, () => find.byKey(declineKey).evaluate().isNotEmpty, poll: z);
+          await frames(t, 1500);
+          final was = t.getRect(find.byKey(declineKey));
+          ui.prepareGate!.complete();
+          ui.prepareGate = null;
+          await drive(t, () => find.byKey(swap ? ZeconnectKeys.swapFee : ZeconnectKeys.fee, skipOffstage: false).evaluate().isNotEmpty ||
+              ui.prepared > 0 && find.byType(CircularProgressIndicator).evaluate().isEmpty);
+          await t.scrollUntilVisible(find.byKey(approveKey), 100, scrollable: find.descendant(
+              of: find.byType(swap ? ZeconnectSwapReview : ZeconnectPaymentReview), matching: find.byType(Scrollable)).first);
+          await frames(t, 1500);
+          expect(live(t, approveKey), isTrue);
+          expect(t.getRect(find.byKey(declineKey)), was, reason: 'Decline did not move');
+          expect(t.getRect(find.byKey(approveKey)).overlaps(was), isFalse);
+          await t.tapAt(was.center);
+          await drive(t, () => find.byKey(ZeconnectKeys.done).evaluate().isNotEmpty);
+          expect(ui.sends, isEmpty);
+          await end(t, z, app);
+        });
+      }
+
+      testWidgets('where Cancel was, never confirms the codes (${phone.width}x${phone.height})', (t) async {
+        final z = newSession(t);
+        final app = TestApp(server.route, wallClock);
+        final offer = (await t.runAsync(() => app.offer()))!;
+        t.view.physicalSize = phone;
+        await t.pumpWidget(host(z, Wallet()));
+        await drive(t, () => z.connector != null);
+        await t.enterText(find.byKey(ZeconnectKeys.offerField), offer);
+        await t.tap(find.byKey(ZeconnectKeys.pasteConnect));
+        await drive(t, () => find.byKey(ZeconnectKeys.cancel).evaluate().isNotEmpty);
+        await frames(t, 1500);
+        final was = t.getRect(find.byKey(ZeconnectKeys.cancel));
+        var accepted = false;
+        await drive(t, () => find.byKey(ZeconnectKeys.confirm).evaluate().isNotEmpty,
+            step: () async => accepted = accepted || await app.acceptMsg1(), poll: z);
+        final now = t.getRect(find.byKey(ZeconnectKeys.confirm));
+        expect(now.overlaps(was), isTrue, reason: 'the two share a place, so only the wait keeps them apart');
+        for (var ms = 0; ms < 700; ms += 100) {
+          await t.tapAt(now.intersect(was).center);
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        await drive(t, () => inflight == null);
+        expect(z.connector!.phase, WalletPhase.confirming);
+        await consent(t, ZeconnectKeys.confirm);
+        await drive(t, () => z.connector!.phase == WalletPhase.paired);
+        await end(t, z, app);
+      });
+    }
+
+    testWidgets('a decline that could not be saved moves nothing under a second tap', (t) async {
+      final s = LockedSecrets();
+      final z = newSession(t, s);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      t.view.physicalSize = const Size(390, 844);
+      await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty, poll: z);
+      await frames(t, 1500);
+      final was = t.getRect(find.byKey(ZeconnectKeys.decline));
+      s.failWrite = (_) => true;
+      await t.tapAt(was.center);
+      await drive(t, () => find.byKey(ZeconnectKeys.answerFailed).evaluate().isNotEmpty);
+      s.failWrite = null;
+      expect(live(t, ZeconnectKeys.approve), isFalse, reason: 'the wait starts again');
+      await frames(t, 1500);
+      expect(live(t, ZeconnectKeys.approve), isTrue);
+      expect(t.getRect(find.byKey(ZeconnectKeys.decline)), was);
+      await t.tapAt(was.center);
+      await drive(t, () => find.byKey(ZeconnectKeys.done).evaluate().isNotEmpty);
+      expect(ui.sends, isEmpty);
+      await end(t, z, app);
+    });
+  });
+
+  group('ConsentButton', () {
+    late int taps;
+    late ValueNotifier<(Key, bool)> shown;
+    const k = Key('a');
+    setUp(() {
+      taps = 0;
+      shown = ValueNotifier((k, true));
+    });
+    Widget button() => Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: shown,
+            builder: (_, v, _) =>
+                ConsentButton(buttonKey: v.$1, onPressed: v.$2 ? () => taps++ : null, child: const Text('Approve')),
+          ),
+        );
+    Future<void> tapAnyway(WidgetTester t, Key key) async {
+      await t.tap(find.byKey(key), warnIfMissed: false);
+      await t.pump();
+    }
+
+    testWidgets('takes a tap after the wait, and settles in pumpAndSettle', (t) async {
+      await t.pumpWidget(MaterialApp(home: button()));
+      await t.pump(const Duration(milliseconds: 780));
+      await tapAnyway(t, k);
+      expect(taps, 0);
+      await t.pump(const Duration(milliseconds: 40));
+      await tapAnyway(t, k);
+      expect(taps, 1);
+      shown.value = (k, false);
+      await t.pump();
+      shown.value = (k, true);
+      await t.pump();
+      await tapAnyway(t, k);
+      expect(taps, 1, reason: 'live again, so it waits again');
+      await t.pumpAndSettle();
+      await tapAnyway(t, k);
+      expect(taps, 2);
+    });
+
+    testWidgets('another action in its place waits again', (t) async {
+      await t.pumpWidget(MaterialApp(home: button()));
+      await t.pumpAndSettle();
+      shown.value = (const Key('b'), true);
+      await t.pump();
+      await tapAnyway(t, const Key('b'));
+      expect(taps, 0);
+      await t.pumpAndSettle();
+      await tapAnyway(t, const Key('b'));
+      expect(taps, 1);
+    });
+
+    testWidgets('waits from the end of the opening transition, and again once uncovered', (t) async {
+      final nav = GlobalKey<NavigatorState>();
+      await t.pumpWidget(MaterialApp(navigatorKey: nav, home: const Text('home')));
+      nav.currentState!.push(PageRouteBuilder<void>(
+          transitionDuration: const Duration(seconds: 1), pageBuilder: (_, _, _) => button()));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 990));
+      await t.pump(const Duration(milliseconds: 20));
+      await t.pump(const Duration(milliseconds: 700));
+      await tapAnyway(t, k);
+      expect(taps, 0);
+      await t.pumpAndSettle();
+      nav.currentState!.push(DialogRoute<void>(context: nav.currentContext!, builder: (_) => const AlertDialog()));
+      await t.pumpAndSettle();
+      nav.currentState!.pop();
+      await t.pump();
+      expect(live(t, k), isFalse);
+      await t.pumpAndSettle();
+      await tapAnyway(t, k);
+      expect(taps, 1);
+    });
+
+    testWidgets('waits again when the app comes back to the front', (t) async {
+      await t.pumpWidget(MaterialApp(home: button()));
+      await t.pumpAndSettle();
+      expect(live(t, k), isTrue);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      expect(live(t, k), isFalse);
+      await t.pumpAndSettle();
+      expect(live(t, k), isTrue);
+    });
+
+    testWidgets('reduced motion does not shorten the wait', (t) async {
+      debugSemanticsDisableAnimations = true;
+      addTearDown(() => debugSemanticsDisableAnimations = null);
+      await t.pumpWidget(MaterialApp(home: button()));
+      await t.pump(const Duration(milliseconds: 700));
+      expect(live(t, k), isFalse);
+      await t.pump(const Duration(milliseconds: 200));
+      expect(live(t, k), isTrue);
+    });
+  });
+
   group('Connect an app', () {
     testWidgets('the code both sides show is compared, and confirming pairs with the account', (t) async {
       final z = newSession(t);
@@ -296,7 +502,7 @@ void main() {
       final app = await toCode(t, z, ui);
       expect(textOf(t, ZeconnectKeys.code), app.code);
       expect(find.text('Test App shows this code:'), findsOneWidget);
-      await t.tap(find.byKey(ZeconnectKeys.confirm));
+      await consent(t, ZeconnectKeys.confirm);
       await drive(t, () => z.connector!.phase == WalletPhase.paired);
       expect(textOf(t, ZeconnectKeys.paired), 'Connected to Test App');
       expect(z.account, 'acct-1');
@@ -319,12 +525,12 @@ void main() {
       final z = newSession(t);
       final ui = Wallet()..account = null;
       final app = await toCode(t, z, ui);
-      await t.tap(find.byKey(ZeconnectKeys.confirm));
+      await consent(t, ZeconnectKeys.confirm);
       await t.pump();
       expect(textOf(t, ZeconnectKeys.error), 'Open an account first.');
       expect(z.connector!.phase, WalletPhase.confirming);
       ui.account = 'acct-2';
-      await t.tap(find.byKey(ZeconnectKeys.confirm));
+      await consent(t, ZeconnectKeys.confirm);
       await drive(t, () => z.connector!.phase == WalletPhase.paired);
       expect(z.account, 'acct-2');
       await end(t, z, app);
@@ -431,7 +637,7 @@ void main() {
       expect(find.byKey(ZeconnectKeys.code), findsNothing);
       await drive(t, () => textOf(t, ZeconnectKeys.openedFrom).startsWith('Opened from Example App (org.example.app).'));
       expect(find.textContaining(RegExp(r'^Approve · [12]:\d\d$')), findsOneWidget);
-      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await consent(t, ZeconnectKeys.approve);
       await drive(t, () => z.connector!.phase == WalletPhase.paired && platform.sent.length == 2);
       final (method, args) = platform.sent.last;
       expect((method, args['package']), ('returnTo', 'org.example.app'));
@@ -446,7 +652,7 @@ void main() {
       final ui = Wallet();
       final app = await toApproval(t, z, ui, ios: true);
       await drive(t, () => textOf(t, ZeconnectKeys.openedFrom).startsWith('Opened from app.example.'));
-      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await consent(t, ZeconnectKeys.approve);
       await drive(t, () => z.connector!.phase == WalletPhase.paired && platform.sent.length == 2);
       final (method, args) = platform.sent.last;
       expect(method, 'openUniversalLink');
@@ -619,7 +825,7 @@ void main() {
       platform.delivers = (c) => (c.arguments as Map)['text'] == 'zeconnect1w';
       final ui = Wallet();
       final app = await toApproval(t, z, ui);
-      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await consent(t, ZeconnectKeys.approve);
       await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
       expect(textOf(t, ZeconnectKeys.error), 'Could not return to the app, so Kit Wallet disconnected it.');
       expect((z.connector!.phase, z.account), (WalletPhase.idle, null));
@@ -653,7 +859,7 @@ void main() {
 
       ui.sendGate = Completer<void>();
       await t.ensureVisible(find.byKey(ZeconnectKeys.approve));
-      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await consent(t, ZeconnectKeys.approve);
       await drive(t, () => z.connector!.requests.isEmpty || find.text('Sending…').evaluate().isNotEmpty);
       expect(textOf(t, ZeconnectKeys.statusTitle), 'Sending…');
       expect(find.byKey(ZeconnectKeys.done), findsNothing);
@@ -707,7 +913,7 @@ void main() {
       expect(find.byKey(ZeconnectKeys.approve), findsNothing);
       expect(textOf(t, ZeconnectKeys.cannot), 'Kit Wallet cannot pay this request: Not enough funds\nin this account');
       await t.ensureVisible(find.byKey(ZeconnectKeys.notBuilt));
-      await t.tap(find.byKey(ZeconnectKeys.notBuilt));
+      await consent(t, ZeconnectKeys.notBuilt);
       final ev = await appEvent(t, app) as EventPaymentResult;
       expect((ev.result.status, ev.result.reason), (ResultStatus.notBuilt, 'Not enough funds in this account'));
       expect(ui.sends, isEmpty);
@@ -719,7 +925,7 @@ void main() {
       await request(t, app, [const PaymentSpec(address: orchardUa2, amountZat: 1001, label: null)]);
       await drive(t, () => find.byKey(ZeconnectKeys.cannot).evaluate().isNotEmpty, poll: z);
       await t.ensureVisible(find.byKey(ZeconnectKeys.notBuilt));
-      await t.tap(find.byKey(ZeconnectKeys.notBuilt));
+      await consent(t, ZeconnectKeys.notBuilt);
       final ev2 = await appEvent(t, app) as EventPaymentResult;
       expect((ev2.result.status, ev2.result.reason), (ResultStatus.notBuilt, 'Kit Wallet cannot pay this request.'));
       await end(t, z, app);
@@ -788,7 +994,7 @@ void main() {
       await drive(t, () => find.byKey(ZeconnectKeys.fee).evaluate().isNotEmpty);
       ui.sendGate = Completer<void>();
       await t.ensureVisible(find.byKey(ZeconnectKeys.approve));
-      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await consent(t, ZeconnectKeys.approve);
       await drive(t, () => ui.sendGate != null && z.paying && find.text('Sending…').evaluate().isNotEmpty);
       final other = TestApp(server.route, wallClock,
           hello: const AppHello(appName: 'Other App', maxZat: 2100000000000000, returnLink: returnLink));
@@ -913,7 +1119,7 @@ void main() {
       await drive(t, () => inflight == null);
       clockSkew = 3601;
       addTearDown(() => clockSkew = 0);
-      await t.tap(find.byKey(ZeconnectKeys.approve));
+      await consent(t, ZeconnectKeys.approve);
       await drive(t, () => find.byKey(ZeconnectKeys.statusTitle).evaluate().isNotEmpty);
       expect(find.text('This request expired. Nothing was sent.'), findsOneWidget);
       expect(ui.sends, isEmpty);
@@ -936,7 +1142,8 @@ void main() {
       expect(await appEvent(t, app, tries: 20), isNull);
       // The proposal is kept: Approve, still offered, pays a live proposal.
       expect(ui.released, 0);
-      expect(t.widget<FilledButton>(find.byKey(ZeconnectKeys.approve)).onPressed, isNotNull);
+      await frames(t, 1500);
+      expect(live(t, ZeconnectKeys.approve), isTrue);
       s.failWrite = null;
       await t.ensureVisible(find.byKey(ZeconnectKeys.decline));
       await t.tap(find.byKey(ZeconnectKeys.decline));
@@ -1003,7 +1210,7 @@ void main() {
       expect(textOf(t, ZeconnectKeys.swapTotal), '0.00733453 ZEC');
       expect(find.byKey(ZeconnectKeys.swapPublic), findsOneWidget);
       await t.ensureVisible(find.byKey(ZeconnectKeys.swapApprove));
-      await t.tap(find.byKey(ZeconnectKeys.swapApprove));
+      await consent(t, ZeconnectKeys.swapApprove);
       final ev = await appEvent(t, app) as EventSwapPaymentResult;
       expect((ev.result.status, ev.result.depositAddress, ev.result.provider),
           (ResultStatus.broadcast, deposit.depositAddress, deposit.provider));
@@ -1019,7 +1226,7 @@ void main() {
       final (app, id) = await swapReview(t, z, ui);
       s.failRead = (k) => k == const SessionKeys().records;
       await t.ensureVisible(find.byKey(ZeconnectKeys.swapApprove));
-      await t.tap(find.byKey(ZeconnectKeys.swapApprove));
+      await consent(t, ZeconnectKeys.swapApprove);
       await drive(t, () => find.byKey(ZeconnectKeys.swapAnswer).evaluate().isNotEmpty);
       s.failRead = null;
       expect(textOf(t, ZeconnectKeys.statusTitle), 'Not sent');
@@ -1059,7 +1266,7 @@ void main() {
       expect(textOf(t, ZeconnectKeys.swapCannot), contains('The quote expired before it could be shown.'));
       expect(ui.released, 1);
       await t.ensureVisible(find.byKey(ZeconnectKeys.swapNotBuilt));
-      await t.tap(find.byKey(ZeconnectKeys.swapNotBuilt));
+      await consent(t, ZeconnectKeys.swapNotBuilt);
       final ev = await appEvent(t, app) as EventSwapPaymentResult;
       expect((ev.result.status, ev.result.reason), (ResultStatus.notBuilt, 'The quote expired before it could be shown.'));
       expect(ui.sends, isEmpty);
@@ -1076,7 +1283,7 @@ void main() {
       final by = ui.quotedUntil!;
       await t.runAsync(() => Future<void>.delayed(by.difference(DateTime.now()) + const Duration(milliseconds: 50)));
       await t.ensureVisible(find.byKey(ZeconnectKeys.swapApprove));
-      await t.tap(find.byKey(ZeconnectKeys.swapApprove));
+      await consent(t, ZeconnectKeys.swapApprove);
       final ev = await appEvent(t, app) as EventSwapPaymentResult;
       expect((ev.result.status, ev.result.reason, ev.result.depositAddress),
           (ResultStatus.notBuilt, 'The quote expired before approval; ask again.', ''));
