@@ -144,6 +144,18 @@ fn sign_in_request_refusals() {
         assert_eq!(with_origin("http://a.example"), origin);
     }
     assert!(with_origin("https://a.example:8443").is_ok());
+    // §5.3: the origin is shown, so CONNECT §6.2 rule 8 bars characters in it
+    for bad in ["\u{202E}", "\u{2066}", "\u{200B}", "\u{00AD}", "\u{3164}", "\u{034F}", "\u{FE0F}", "\u{E0041}"] {
+        let o = format!("https://a{bad}.example");
+        assert_eq!(with_origin(&o), origin, "{bad:?}");
+        // the same from a peer that encodes freely, and at the wallet's signing
+        let mut b = ok.encode().unwrap();
+        b.splice(16..18 + ok.origin.len(), [&(o.len() as u16).to_be_bytes()[..], o.as_bytes()].concat());
+        assert_eq!(SignInRequest::decode(&b).err(), origin.clone().err(), "{bad:?}");
+        let req = SignInRequest { origin: o, ..ok.clone() };
+        assert_eq!(sign_in(&SEED, 0, &req, ok.issued_at, [0; 32]).err(), origin.clone().err(), "{bad:?}");
+    }
+    assert!(with_origin("https://bücher.example").is_ok());
     let with_expiry = |e| SignInRequest { expires: e, ..ok.clone() }.encode();
     assert_eq!(with_expiry(ok.issued_at), validity);
     assert_eq!(with_expiry(ok.issued_at - 1), validity);
@@ -165,6 +177,94 @@ fn sign_in_request_refusals() {
     assert_eq!(SignInRequest::decode(&b).err(), count.err());
     assert_eq!(sign_in(&SEED, 0, &ok, ok.expires + 1, [0; 32]), Err(Error::Expired));
     assert!(sign_in(&SEED, 0, &ok, ok.expires, [0; 32]).is_ok());
+}
+
+/// ACCESS §5.3: the end of a statement is bounded by the wallet's own clock,
+/// whatever `issued_at` the app wrote.
+#[test]
+fn a_statement_that_ends_too_far_ahead_is_not_signed() {
+    let now = 1_800_000_000;
+    let day = |issued_at| SignInRequest { issued_at, expires: issued_at + SIGN_IN_MAX_VALIDITY, ..request(&[1]) };
+    let sign = |req: &SignInRequest| sign_in(&SEED, 0, req, now, [0; 32]);
+    let far = Err(Error::Access("expires too far ahead"));
+    // a full day from an app whose clock is behind, equal, or 300 s ahead
+    for issued_at in [now - SIGN_IN_MAX_VALIDITY, now - 300, now, now + 300] {
+        assert!(sign(&day(issued_at)).is_ok(), "{issued_at}");
+    }
+    // one second further, ten years ahead, and the last times a u64 holds
+    assert_eq!(sign(&day(now + 301)), far);
+    assert_eq!(sign(&day(now + 10 * 365 * 86_400)), far);
+    assert_eq!(sign(&day(u64::MAX - SIGN_IN_MAX_VALIDITY)), far);
+    // a short statement issued ahead is bounded by its end, not its length
+    let short = |issued_at| SignInRequest { issued_at, expires: issued_at + 600, ..request(&[1]) };
+    assert!(sign(&short(now + SIGN_IN_MAX_VALIDITY + 300 - 600)).is_ok());
+    assert_eq!(sign(&short(now + SIGN_IN_MAX_VALIDITY + 300 - 599)), far);
+}
+
+/// ACCESS §5.1: a part that cannot belong to an accepted answer is refused as
+/// it arrives and not kept, so what the app keeps is bounded.
+#[test]
+fn parts_are_checked_as_they_arrive() {
+    let full = |alg: u16, part: u8| SignInPart {
+        query_id: [1; 16], status: 0, alg, part, parts: 255, bytes: vec![7; SIGN_IN_PART_MAX],
+    };
+    // an algorithm not offered, and one offered but not implemented
+    let mut asm = SignInAssembly::default();
+    assert_eq!(asm.add(&request(&[1]), full(0x7777, 0)), Err(Error::Access("algorithm not accepted")));
+    assert_eq!(asm.add(&request(&[1]), full(2, 0)), Err(Error::Access("algorithm not accepted")));
+    assert_eq!(asm.add(&request(&[0x7777, 1]), full(0x7777, 0)), Err(Error::Access("algorithm not implemented")));
+    assert_eq!(asm, SignInAssembly::default(), "nothing kept");
+    // past the algorithm's length, wherever the part stands
+    for (alg, most) in [(1u16, 3732usize), (2, 5261), (3, 7219)] {
+        let req = request(&[alg]);
+        let mut asm = SignInAssembly::default();
+        let mut kept = 0;
+        for part in (0..255).rev() {
+            let before = asm.clone();
+            match asm.add(&req, full(alg, part)) {
+                Ok(None) => kept += SIGN_IN_PART_MAX,
+                r => {
+                    assert_eq!(r, Err(Error::Access("sign-in length")));
+                    assert_eq!(asm, before, "a refused part is not kept");
+                }
+            }
+        }
+        assert!(kept <= most, "alg {alg}: {kept}");
+        // up to the length exactly, one more byte refused
+        let mut asm = SignInAssembly::default();
+        let of = |part, n| SignInPart { bytes: vec![7; n], ..full(alg, part) };
+        let half = most / 2;
+        assert_eq!(asm.add(&req, of(9, half)), Ok(None));
+        assert_eq!(asm.add(&req, of(3, most - half + 1)), Err(Error::Access("sign-in length")));
+        assert_eq!(asm.add(&req, of(3, most - half)), Ok(None));
+    }
+}
+
+/// Real answers of every algorithm, cut anywhere and in any order, assemble.
+#[test]
+fn an_answer_assembles_in_any_order() {
+    for alg in [1u16, 2, 3] {
+        let req = request(&[alg]);
+        let want = signed(&req);
+        let SignInOutcome::Signed { public_key, signature, .. } = &want else { panic!() };
+        let all = [public_key.as_slice(), signature].concat();
+        for size in [137, 1000, SIGN_IN_PART_MAX] {
+            let chunks: Vec<&[u8]> = all.chunks(size).collect();
+            let mut parts: Vec<SignInPart> = chunks
+                .iter()
+                .enumerate()
+                .map(|(k, c)| SignInPart {
+                    query_id: req.query_id, status: 0, alg, part: k as u8, parts: chunks.len() as u8, bytes: c.to_vec(),
+                })
+                .collect();
+            assert_eq!(assemble(&req, parts.clone()), Ok(Some(want.clone())));
+            parts.reverse();
+            assert_eq!(assemble(&req, parts.clone()), Ok(Some(want.clone())));
+            let mid = parts.len() / 2;
+            parts.rotate_left(mid);
+            assert_eq!(assemble(&req, parts), Ok(Some(want.clone())));
+        }
+    }
 }
 
 #[test]

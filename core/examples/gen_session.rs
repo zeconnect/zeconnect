@@ -12,8 +12,9 @@
 //! answered with status 2. The wallet answers every request it received
 //! before it sends a Revoke. A side that opens a Revoke of the previous
 //! epoch, or one past an unread id, sends nothing more, reads what waits and
-//! then ends the session, an "end" step (§5.4). The last run goes through each of these in
-//! a fixed order.
+//! then ends the session, an "end" step (§5.4). The last runs go
+//! through each of these in a fixed order, and through a rekey offer sent
+//! again before the Revoke.
 //!
 //! cargo run --example gen_session --features fuzzing -- <runs> > runs.json
 
@@ -391,15 +392,16 @@ fn random_run(i: u32) -> Value {
     run.json()
 }
 
+/// `x` reads the newest frame sent to it.
+fn last(run: &mut Run, x: usize) -> String {
+    let k = run.sides[x].inbox.len() - 1;
+    run.read(x, k)
+}
+
 /// Requests withdrawn while pending, once answered and before they arrive;
 /// then a result in epoch 1 and a Revoke of epoch 0 the app reads first.
 fn lifecycle_run() -> Value {
     let mut run = Run::new(&sha256(&[b"zeconnect session lifecycle run"]), true);
-    // the newest frame waiting for `x`
-    fn last(run: &mut Run, x: usize) -> String {
-        let k = run.sides[x].inbox.len() - 1;
-        run.read(x, k)
-    }
     let newest = |run: &Run| *run.sides[APP].s.pending_requests().last().unwrap();
     run.confirm();
     assert_eq!(last(&mut run, APP), "confirmed");
@@ -439,8 +441,35 @@ fn lifecycle_run() -> Value {
     run.json()
 }
 
+/// §5.4: `x` accepted its peer's rekey, the accept is lost, and the peer sends
+/// the offer again and revokes. `x` reads the Revoke first: the offer behind it
+/// draws no reply, and `x` sends nothing more, its own Revoke included.
+fn ending_run(x: usize) -> Value {
+    let peer = 1 - x;
+    let mut run = Run::new(&sha256(&[b"zeconnect session ending run", NAME[x].as_bytes()]), true);
+    run.confirm();
+    assert_eq!(last(&mut run, APP), "confirmed");
+    run.rekey(peer, NOW);
+    assert_eq!(last(&mut run, x), "rekeyed 1 reply");
+    let accept = run.sides[peer].inbox.len() - 1;
+    run.lose(peer, accept);
+    run.rekey(peer, NOW + REKEY_RESEND_SECS);
+    let offer = run.sides[x].inbox.len() - 1;
+    run.revoke(peer);
+    assert_eq!(last(&mut run, x), "ending");
+    // a send the core lets through is a step the reference refuses
+    let before = run.steps.len();
+    run.revoke(x);
+    run.rekey(x, NOW);
+    assert_eq!(run.steps.len(), before, "sent after the peer's Revoke");
+    assert_eq!(run.read(x, offer), "ignored");
+    run.revoke(x);
+    run.end(x);
+    run.json()
+}
+
 fn main() {
     let n: u32 = std::env::args().nth(1).map(|s| s.parse().unwrap()).unwrap_or(32);
-    let runs: Vec<Value> = (0..n).map(random_run).chain([lifecycle_run()]).collect();
+    let runs: Vec<Value> = (0..n).map(random_run).chain([lifecycle_run(), ending_run(APP), ending_run(WALLET)]).collect();
     println!("{}", serde_json::to_string(&json!({"runs": runs})).unwrap());
 }

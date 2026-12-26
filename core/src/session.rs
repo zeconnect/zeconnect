@@ -566,15 +566,30 @@ impl Session {
     }
 
     pub(crate) fn seal(&mut self, ty: u8, body: &[u8]) -> Result<Outgoing, Error> {
+        self.check_may_send()?;
+        let out = seal_in(&mut self.cur, ty, body)?;
+        self.sent_in_epoch = self.sent_in_epoch.saturating_add(1);
+        Ok(out)
+    }
+
+    /// Accepter: seals `ty || body` as the next message of the previous epoch,
+    /// whose send chain it keeps with the accept it sent (§5.3).
+    fn seal_prev(&mut self, ty: u8, body: &[u8]) -> Result<Outgoing, Error> {
+        self.check_may_send()?;
+        let prev = self.prev.as_mut().ok_or(Error::State("accept kept without the previous epoch"))?;
+        seal_in(prev, ty, body)
+    }
+
+    /// Nothing is sent, in any epoch, once this session ended or a Revoke of
+    /// the peer's was read (§5.4).
+    fn check_may_send(&self) -> Result<(), Error> {
         if self.revoked {
             return Err(Error::Revoked);
         }
         if self.revoke_behind {
             return Err(Error::State("the peer revoked"));
         }
-        let out = seal_in(&mut self.cur, ty, body)?;
-        self.sent_in_epoch = self.sent_in_epoch.saturating_add(1);
-        Ok(out)
+        Ok(())
     }
 
     /// Decrypts a frame fetched from `id`. A frame that fails leaves the
@@ -1208,15 +1223,14 @@ impl Session {
     /// Accepter, still holding the previous epoch: for a RekeyOffer opened
     /// under it that carries the key this side accepted, the same `ctR`
     /// sealed again as the next message of the previous epoch (§5.3).
-    /// None for any other offer.
+    /// None for any other offer, and after a `RevokeBehind` (§5.4).
     fn accept_again(&mut self, pk: &[u8]) -> Result<Option<Outgoing>, Error> {
         let Some(sent) = &self.sent_accept else { return Ok(None) };
-        if pk.len() != KEM_PK_LEN || sha256(&[pk]) != sent.offer {
+        if self.revoke_behind || pk.len() != KEM_PK_LEN || sha256(&[pk]) != sent.offer {
             return Ok(None);
         }
         let ct = sent.ct;
-        let prev = self.prev.as_mut().ok_or(Error::State("accept kept without the previous epoch"))?;
-        Ok(Some(seal_in(prev, T_REKEY_ACCEPT, &ct)?))
+        Ok(Some(self.seal_prev(T_REKEY_ACCEPT, &ct)?))
     }
 
     /// Decrypts and interprets a frame fetched from mailbox `id`.
@@ -1493,14 +1507,10 @@ impl Session {
     /// epoch, unable to open a frame of this one; the Revoke is then sealed
     /// on the previous epoch's send chain, which the peer opens whether it
     /// has switched (its kept receive chain) or not (its current one).
+    /// Refused after a [`Event::RevokeBehind`], as every send is:
+    /// [`Session::accept_revoke`] then ends the session.
     pub fn revoke(&mut self) -> Result<Outgoing, Error> {
-        if self.revoked {
-            return Err(Error::Revoked);
-        }
-        let out = match (&self.sent_accept, self.prev.as_mut()) {
-            (Some(_), Some(prev)) => seal_in(prev, T_REVOKE, &[])?,
-            _ => self.seal(T_REVOKE, &[])?,
-        };
+        let out = if self.sent_accept.is_some() { self.seal_prev(T_REVOKE, &[])? } else { self.seal(T_REVOKE, &[])? };
         self.wipe();
         Ok(out)
     }
@@ -1699,9 +1709,9 @@ impl Session {
                 w.u8(0);
             }
         }
-        let wh = self.wallet_hello.encode()?;
+        let wh = self.wallet_hello.encode_saved()?;
         w.u16(wh.len() as u16).bytes(&wh);
-        let ah = self.app_hello.encode()?;
+        let ah = self.app_hello.encode_saved()?;
         w.u16(ah.len() as u16).bytes(&ah);
         write_ids(&mut w, &self.pending);
         write_ids(&mut w, &self.seen);
@@ -1739,7 +1749,7 @@ impl Session {
                     w.u8(2);
                 }
                 Query::SignIn(req, asm) => {
-                    let b = req.encode()?;
+                    let b = req.encode_saved()?;
                     w.u8(3).u16(b.len() as u16).bytes(&b);
                     asm.write(&mut w);
                 }
@@ -1799,9 +1809,9 @@ impl Session {
             (true, false) => Some(Epoch::read_cur(&mut r)?.0), // its root drops here, zeroized
         };
         let n = r.u16()? as usize;
-        let wallet_hello = WalletHello::decode(r.take(n)?)?;
+        let wallet_hello = WalletHello::decode_saved(r.take(n)?)?;
         let n = r.u16()? as usize;
-        let app_hello = AppHello::decode(r.take(n)?, wallet_hello.caps)?;
+        let app_hello = AppHello::decode_saved(r.take(n)?, wallet_hello.caps)?;
         let pending = read_ids(&mut r, SEEN_CAP)?;
         let mut seen = read_ids(&mut r, SEEN_CAP)?;
         if role == Role::App && version < 3 {
@@ -1832,7 +1842,7 @@ impl Session {
                     2 if version >= 8 => Query::Address,
                     3 if version >= 8 => {
                         let n = r.u16()? as usize;
-                        let req = SignInRequest::decode(r.take(n)?)?;
+                        let req = SignInRequest::decode_saved(r.take(n)?)?;
                         if req.query_id != id {
                             return Err(Error::Malformed("sign-in query id"));
                         }

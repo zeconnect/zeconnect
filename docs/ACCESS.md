@@ -197,7 +197,7 @@ same person shows a different public key to every site.
 
 ```
 SignInRequest (0x44): query_id  [16]
-                      origin    str16 (8..=256)  an origin under CONNECT §2's URL rule
+                      origin    str16 (8..=256)  an origin under CONNECT §2's URL rule; §5.3
                       nonce     [32]             chosen by the verifier
                       issued_at u64              unix seconds
                       expires   u64              unix seconds, after issued_at
@@ -227,9 +227,18 @@ by leaving it out of `algs`.
 
 The public key and signature are sent concatenated and split into parts of
 at most 4000 bytes each, in order, so that every part fits one frame
-(CONNECT §5.2 allows a body of 4077 bytes). A reassembles parts 0..`parts`-1 of one `query_id` and MUST
+(CONNECT §5.2 allows a body of 4077 bytes). A reassembles parts
+0..`parts`-1 of one `query_id`, in whatever order they arrive, and MUST
 refuse a set whose `alg`, `status` or `parts` differ between parts, or whose
 total length is not the algorithm's public key length plus signature length.
+
+A keeps the parts of an unfinished answer with its session, so it checks each
+one as it arrives. It MUST refuse a signed part whose `alg` is not in the
+request's `algs` or not one A implements, and one whose `bytes`, added to
+those of the parts already kept, exceed the algorithm's public key length plus
+signature length. A refused part is not kept and leaves the others in place.
+What A keeps of one answer is thus at most a key and a signature, 7219 bytes
+for ML-DSA-87.
 
 ### 5.2 Keys
 
@@ -261,8 +270,15 @@ M = u16(alg) || str16(origin) || nonce || u64(issued_at) || u64(expires) || publ
 A MUST refuse a signed answer whose signature does not verify against its
 own request.
 
-W MUST refuse a request whose `expires` has passed or is more than 24 hours
-after `issued_at`. W shows `origin` on its approval screen.
+Both sides MUST refuse a request whose `expires` is more than 24 hours after
+`issued_at`. W MUST NOT sign one whose `expires` has passed by W's own clock,
+or is more than 24 hours and 300 s (86700 s) after it: `issued_at` is A's
+word, and 300 s is how far A's clock may run ahead, as for the offer's
+`expiry` (CONNECT §2).
+
+W shows `origin` on its approval screen. Both sides MUST refuse a request whose
+`origin` holds a character CONNECT §6.2 rule 8 bars: the string shown is the
+string signed, so W cannot remove one from what it shows.
 
 ## 6. Module `appHistory`
 

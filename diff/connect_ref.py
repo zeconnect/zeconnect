@@ -164,14 +164,14 @@ def offer_bytes(psk, commit, expiry, relay, ohttp_relay, keys_hash, app_name):  
     assert len(keys_hash) == 32
     origin_rules(relay)
     url_rules(ohttp_relay)
-    shown_text_rules(app_name)
+    shown_name_rules(app_name)
     return (b"\x03" + psk + commit + u64(expiry) + str8(relay) + str8(ohttp_relay)
             + keys_hash + str8(app_name))
 
 NAME = dict(lo=1, hi=64, what="Name")                              # §6.1 str16 (1..=64)
 
 def wallet_hello(name, network, caps, max_payments):               # §6.1
-    shown_text_rules(name)
+    shown_name_rules(name)
     assert network in NETWORKS, "UnknownNetwork %d" % network
     assert caps & ~(CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_MAX_PAYMENTS | CAP_SWAPS
                     | CAP_HANDOFF_RETURN | CAP_ACCESS | CAP_VIEW_ONLY | CAP_LIFECYCLE) == 0, "UnknownCap"
@@ -195,7 +195,7 @@ def link_prefix_rules(link):                          # §2.1, §6.1 return_link
     assert all(SEGMENT.match(g) for g in path.split("/")), "link_prefix path %r" % path
 
 def app_hello(name, max_zat, return_link=None, view_only=False):    # §6.1; ACCESS §3
-    shown_text_rules(name)
+    shown_name_rules(name)
     assert (0 if view_only else 1) <= max_zat <= MAX_MONEY_ZAT, "Amount(max_zat)"
     if return_link is None:
         return str16(name, **NAME) + u64(max_zat)
@@ -559,31 +559,45 @@ def uri_labels(uri):
     return [pays[i].get("label") for i in sorted(pays)]
 
 MAX_LABEL = 96
-HIDDEN = ({0x00AD, 0x180E, 0x200B, 0xFEFF}
-          | set(range(0x2028, 0x202F)) | set(range(0x2060, 0x2065))
-          | set(range(0x2066, 0x206A)) | set(range(0xFFF9, 0xFFFC))
-          | set(range(0xE0000, 0xE0080)))
+# §6.2 rule 8 as character classes: barred everywhere (Cc, separators, bidi
+# controls, invisible characters), what is blank, the variation selectors
+# and the bases each kind may follow
+ALWAYS_BARRED = ("\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069"
+                 "\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180e\u200b\u2060-\u2065\u206a-\u206f\u3164\ufeff"
+                 "\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
+                 "\U000e0000-\U000e00ff\U000e01f0-\U000e0fff")
+BLANK = "\u0020\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2800\u061c\u200c-\u200f"
+MONGOLIAN, STANDARD, IDEOGRAPHIC = "\u180b-\u180d\u180f", "\ufe00-\ufe0f", "\U000e0100-\U000e01ef"
+BARRED = re.compile(
+    "[%s]" % ALWAYS_BARRED
+    + "|(?<![\u1820-\u18aa])[%s]" % MONGOLIAN
+    + "|(?<![#*0-9\u00a9\u00ae]|[^\x00-\u0fff%s])[%s]" % (BLANK + MONGOLIAN + STANDARD + IDEOGRAPHIC, STANDARD)
+    + "|(?<![\u3400-\u4dbf\u4e00-\u9fff\ufa0e-\ufa29\U00020000-\U0003ffff])[%s]" % IDEOGRAPHIC)
 
-def shown_text_rules(text, also="", refusal="LabelControl"):
-    """§6.2 rule 8's characters: no Cc (C0, DEL, C1), no line or paragraph
-    separator, no bidi embedding, override or isolate, no invisible
-    character; bidi marks and U+200C, U+200D are allowed. `also` names
-    characters allowed beside these."""
-    for ch in text:
-        c = ord(ch)
-        assert ch in also or not (c < 0x20 or 0x7F <= c <= 0x9F or c in HIDDEN), "%s %#x" % (refusal, c)
+def shown_text_rules(text, line_feeds=False, refusal="LabelControl"):
+    """§6.2 rule 8's characters. `line_feeds`: rule 6's memo, where U+000A
+    is allowed and is no base of a variation selector."""
+    for m in BARRED.finditer(text):
+        assert line_feeds and m.group() == "\n", "%s %#x" % (refusal, ord(m.group()))
+
+def shown_name_rules(text):
+    """§6.2 rule 8: shown_text_rules, and a text that is not empty shows
+    something."""
+    shown_text_rules(text)
+    assert text == "" or re.search("[^%s]" % BLANK, text), "LabelBlank"
 
 def label_rules(label):
-    """§6.2 rule 8: 1..=96 bytes of UTF-8 and shown_text_rules."""
+    """§6.2 rule 8: 1..=96 bytes of UTF-8 and shown_name_rules."""
     assert 1 <= len(label.encode("utf-8")) <= MAX_LABEL, "LabelLength"
-    shown_text_rules(label)
+    shown_name_rules(label)
 
 def memo_text(memo):
     """§6.2 rule 6: the text of a decoded `memo` parameter, None for no memo.
     ZIP 321 fills it with zero bytes to 512, and ZIP 302 reads the result: a
     first byte of 0xF4 or below is UTF-8 text once trailing zero bytes are
     stripped, 0xF6 then 511 zero bytes is no memo, and every other form is
-    not text. The text holds rule 8's characters and U+000A."""
+    not text. The text holds rule 8's characters and U+000A, and is not
+    blank."""
     assert len(memo) <= 512
     field = memo.ljust(512, b"\x00")
     if field == b"\xf6" + bytes(511):
@@ -593,7 +607,8 @@ def memo_text(memo):
         text = field.rstrip(b"\x00").decode("utf-8")
     except UnicodeDecodeError:
         raise AssertionError("MemoUtf8")
-    shown_text_rules(text, also="\n", refusal="MemoControl")
+    shown_text_rules(text, line_feeds=True, refusal="MemoControl")
+    assert text == "" or re.search("[^\n%s]" % BLANK, text), "MemoBlank"
     return text or None
 
 MAX_MONEY_ZAT = 21_000_000 * 10**8
@@ -619,7 +634,7 @@ def request_rules(uri, network, caps, max_payments, max_zat):
         if "label" in p:
             label_rules(p["label"])
         if "message" in p:
-            shown_text_rules(p["message"])
+            shown_name_rules(p["message"])
         memo = memo_text(p["memo"]) if "memo" in p else None
         total += p["amount"]
         out.append(Payment(p["address"].lower(), p["amount"], p.get("label"), p.get("message") or None, memo))

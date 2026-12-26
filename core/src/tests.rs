@@ -2549,7 +2549,7 @@ fn shown_peer_strings_are_held_to_rule_8() {
         deposit_address: String::new(), deposit_memo: String::new(), reference: String::new(),
         reason: reason.into(), quoted: String::new(),
     };
-    for bad in ["\u{202E}", "\u{2028}", "\u{2066}", "\u{FEFF}"] {
+    for bad in ["\u{202E}", "\u{2028}", "\u{2066}", "\u{FEFF}", "\u{3164}", "\u{FE0F}", "\u{034F}"] {
         let s = format!("A{bad}B");
         // original: encode refuses
         assert_eq!(WalletHello { wallet_name: s.clone(), ..wh() }.encode().map(|_| ()), refused, "{bad:?}");
@@ -2572,10 +2572,26 @@ fn shown_peer_strings_are_held_to_rule_8() {
         let sb = swapped(&swap_not_built(PLACE).encode(false).unwrap(), bad);
         assert_eq!(SwapPaymentResult::decode(&sb, false).map(|_| ()), refused);
     }
-    // a C0 control in a name, as the audit's probe sent
+    // a C0 control in a name
     assert_eq!(WalletHello { wallet_name: "A\nB".into(), ..wh() }.encode().map(|_| ()), refused);
+    // names that show nothing are refused on both sides; a reason that shows
+    // nothing is delivered, since refusing it would lose the result
+    let blank = Err(Error::Label("blank"));
+    for bad in ["\u{2800}", "\u{3000}", "\u{200D}"] {
+        assert_eq!(WalletHello { wallet_name: bad.into(), ..wh() }.encode().map(|_| ()), blank, "{bad:?}");
+        assert_eq!(AppHello { app_name: bad.into(), max_zat: 1, return_link: None }.encode().map(|_| ()), blank);
+        assert_eq!(offer(bad).encode().map(|_| ()), blank);
+        let wb = swapped(&WalletHello { wallet_name: "~~~".into(), ..wh() }.encode().unwrap(), bad);
+        assert_eq!(WalletHello::decode(&wb).map(|_| ()), blank);
+        let ab = swapped(&AppHello { app_name: "~~~".into(), max_zat: 1, return_link: None }.encode().unwrap(), bad);
+        assert_eq!(AppHello::decode(&ab, 0).map(|_| ()), blank);
+        let ob = swapped(&offer("~~~").encode().unwrap(), bad);
+        assert_eq!(Offer::decode(&ob).map(|_| ()), blank);
+        assert_eq!(PaymentResult::decode(&not_built(bad).encode().unwrap()).unwrap().reason, bad);
+        assert_eq!(SwapPaymentResult::decode(&swap_not_built(bad).encode(false).unwrap(), false).unwrap().reason, bad);
+    }
     // honest: right-to-left, a joiner sequence, bidi marks and an empty reason pass
-    for ok in ["محفظة\u{200F}", "Zoë 👩\u{200D}💻", "東京 Wallet"] {
+    for ok in ["محفظة\u{200F}", "Zoë 👩\u{200D}💻", "東京 Wallet", "Pay \u{2764}\u{FE0F}", "葛\u{E0100}飾"] {
         let w = WalletHello { wallet_name: ok.into(), ..wh() };
         assert_eq!(WalletHello::decode(&w.encode().unwrap()).unwrap().wallet_name, ok);
         assert_eq!(Offer::decode(&offer(ok).encode().unwrap()).unwrap().app_name, ok);
@@ -3095,6 +3111,73 @@ fn sign_in_crosses_in_parts_for_every_algorithm() {
     let (qid, q) = a.request_sign_in("https://shop.example", [6; 32], NOW, NOW + 600, &[2], &mut rng()).unwrap();
     w.receive(&q.id, &q.frame, &mut rng()).unwrap();
     assert!(w.answer_sign_in(qid, true, &[7; 32], 0, NOW + 601, [1; 32]).is_err());
+}
+
+/// ACCESS §5.1: a wallet cannot make the app's saved state grow with parts of
+/// an answer the request does not ask for, and the real answer still arrives.
+#[test]
+fn parts_no_answer_holds_do_not_grow_the_saved_state() {
+    use crate::access::{SIGN_IN_PART_MAX, SignInPart};
+    let (mut a, mut w) = access_pair(118);
+    grant(&mut a, &mut w, Modules::SIGN_IN, Modules::SIGN_IN, 0);
+    let (qid, q) = a.request_sign_in("https://shop.example", [6; 32], NOW, NOW + 600, &[1], &mut rng()).unwrap();
+    w.receive(&q.id, &q.frame, &mut rng()).unwrap();
+    let before = a.to_bytes().unwrap().len();
+    for (alg, why) in [(0x7777, "algorithm not accepted"), (3, "algorithm not accepted"), (1, "sign-in length")] {
+        for part in 0..255 {
+            let p = SignInPart { query_id: qid, status: 0, alg, part, parts: 255, bytes: vec![7; SIGN_IN_PART_MAX] };
+            let f = w.seal(crate::session::T_SIGN_IN_PART, &p.encode().unwrap()).unwrap();
+            assert_eq!(deliver(&mut w, &mut a, &f).err(), Some(Error::Access(why)));
+        }
+    }
+    assert_eq!(a.to_bytes().unwrap().len(), before);
+    for f in w.answer_sign_in(qid, true, &[7; 32], 0, NOW, [1; 32]).unwrap() {
+        assert!(matches!(deliver(&mut w, &mut a, &f).unwrap(), Event::SignIn { outcome: SignInOutcome::Signed { .. }, .. }));
+    }
+}
+
+/// ACCESS §5.3: the wallet's clock bounds the statement; it can still decline.
+#[test]
+fn a_sign_in_ending_too_far_ahead_can_only_be_declined() {
+    let (mut a, mut w) = access_pair(119);
+    grant(&mut a, &mut w, Modules::SIGN_IN, Modules::SIGN_IN, 0);
+    let day = crate::access::SIGN_IN_MAX_VALIDITY;
+    for (ahead, signs) in [(300, true), (301, false), (3650 * day, false)] {
+        let at = NOW + ahead;
+        let (qid, q) = a.request_sign_in("https://shop.example", [6; 32], at, at + day, &[1], &mut rng()).unwrap();
+        w.receive(&q.id, &q.frame, &mut rng()).unwrap();
+        let r = w.answer_sign_in(qid, true, &[7; 32], 0, NOW, [1; 32]);
+        assert_eq!(r.err(), (!signs).then_some(Error::Access("expires too far ahead")), "{ahead}");
+        if !signs {
+            assert_eq!(w.answer_sign_in(qid, false, &[], 0, NOW, [0; 32]).unwrap().len(), 1);
+        }
+        assert!(w.pending_queries().is_empty());
+    }
+}
+
+/// A session saved with names or an open sign-in that rule 8 bars loads and
+/// saves to the same bytes; such a sign-in is declined, never signed.
+#[test]
+fn saved_text_is_not_held_to_rule_8() {
+    let (mut a, mut w) = access_pair(120);
+    grant(&mut a, &mut w, Modules::SIGN_IN, Modules::SIGN_IN, 0);
+    let (qid, q) = a.request_sign_in("https://QQQ.example", [6; 32], NOW, NOW + 600, &[1], &mut rng()).unwrap();
+    w.receive(&q.id, &q.frame, &mut rng()).unwrap();
+    for (s, wallet) in [(&a, false), (&w, true)] {
+        let mut b = s.to_bytes().unwrap().to_vec();
+        for (find, put) in [("Example Wallet", "Exampl\u{200B}allet"), ("Example App", "Ex\u{3164}le App"), ("QQQ", "\u{202E}")] {
+            assert_eq!(find.len(), put.len());
+            let at = b.windows(find.len()).position(|x| x == find.as_bytes()).unwrap();
+            b[at..at + put.len()].copy_from_slice(put.as_bytes());
+        }
+        let mut back = Session::from_bytes(&b).unwrap();
+        assert_eq!(back.to_bytes().unwrap()[..], b[..]);
+        assert_eq!(back.app_hello().app_name, "Ex\u{3164}le App");
+        if wallet {
+            assert_eq!(back.answer_sign_in(qid, true, &[7; 32], 0, NOW, [1; 32]).err(), Some(Error::Access("origin")));
+            assert_eq!(back.answer_sign_in(qid, false, &[], 0, NOW, [0; 32]).unwrap().len(), 1);
+        }
+    }
 }
 
 #[test]
@@ -4022,6 +4105,45 @@ fn a_revoke_behind_a_result_waits_for_it() {
         a.accept_revoke().unwrap();
         assert!(a.is_revoked() && a.poll_lists(4) == PollIds::default());
         assert_eq!(a.accept_revoke().err(), Some(Error::Revoked));
+    }
+}
+
+/// §5.4: a side that accepted a rekey and reads its peer's Revoke behind an
+/// unread id sends nothing in the previous epoch either: the offer sent again
+/// draws no accept, and its own Revoke is refused.
+#[test]
+fn nothing_is_sent_in_any_epoch_after_a_revoke_behind() {
+    for app_accepts in [false, true] {
+        let (app, wallet) = lifecycle_pair(171);
+        let (mut offers, mut accepts) = if app_accepts { (wallet, app) } else { (app, wallet) };
+        if app_accepts {
+            let f = offers.confirm_pairing().unwrap();
+            accepts.receive(&f.id, &f.frame, &mut rng()).unwrap();
+        }
+        let c1 = offers.start_rekey(NOW, &mut rng()).unwrap();
+        let Event::Rekeyed { reply: Some(_lost), .. } = accepts.receive(&c1.id, &c1.frame, &mut rng()).unwrap() else { panic!() };
+        let c2 = offers.start_rekey(NOW + REKEY_RESEND_SECS, &mut rng()).unwrap();
+        let c3 = offers.start_rekey(NOW + 2 * REKEY_RESEND_SECS, &mut rng()).unwrap();
+        let rv = offers.revoke().unwrap();
+        // honest: until the Revoke is read, the offer draws the accept again
+        let mut live = Session::from_bytes(&accepts.to_bytes().unwrap()).unwrap();
+        let Event::Rekeyed { reply: Some(_), .. } = live.receive(&c2.id, &c2.frame, &mut rng()).unwrap() else { panic!() };
+        assert!(live.revoke().is_ok());
+
+        assert_eq!(accepts.receive(&rv.id, &rv.frame, &mut rng()).unwrap(), Event::RevokeBehind);
+        let gone = Some(Error::State("the peer revoked"));
+        let before = accepts.to_bytes().unwrap();
+        assert_eq!(accepts.revoke().err(), gone);
+        assert_eq!(accepts.start_rekey(NOW, &mut rng()).err(), gone);
+        assert_eq!(accepts.to_bytes().unwrap(), before, "a refused send changes nothing");
+        // from its stored key, and again
+        for f in [&c3, &c2] {
+            assert_eq!(accepts.receive(&f.id, &f.frame, &mut rng()).unwrap(), Event::Ignored);
+        }
+        assert_eq!(accepts.revoke().err(), gone);
+        assert!(!accepts.is_revoked());
+        accepts.accept_revoke().unwrap();
+        assert_eq!(accepts.revoke().err(), Some(Error::Revoked));
     }
 }
 

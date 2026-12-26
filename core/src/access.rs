@@ -20,6 +20,7 @@ use zip32::ChildIndex;
 
 use crate::codec::{Reader, Writer};
 use crate::messages::{Network, MAX_MONEY_ZAT};
+use crate::offer::MAX_SKEW_SECS;
 use crate::Error;
 
 /// The WalletHello capabilities of ACCESS §1, defined with the others.
@@ -345,7 +346,14 @@ pub struct SignInRequest {
 }
 
 impl SignInRequest {
+    /// The rules of ACCESS §5 and §5.3 that need no clock. The origin is shown
+    /// for approval, so it is held to CONNECT §6.2 rule 8's characters.
     pub fn check(&self) -> Result<(), Error> {
+        crate::payment::check_shown_text(&self.origin).map_err(|_| Error::Access("origin"))?;
+        self.check_saved()
+    }
+    /// [`SignInRequest::check`] without the characters of the origin.
+    fn check_saved(&self) -> Result<(), Error> {
         crate::offer::check_origin(&self.origin).map_err(|_| Error::Access("origin"))?;
         if !(ORIGIN_MIN..=ORIGIN_MAX).contains(&self.origin.len()) {
             return Err(Error::Access("origin length"));
@@ -365,15 +373,25 @@ impl SignInRequest {
     pub fn chosen_alg(&self) -> Option<SignInAlg> {
         self.algs.iter().find_map(|id| SignInAlg::from_id(*id))
     }
-    /// ACCESS §5.3: W refuses a statement that has expired at `now`.
+    /// ACCESS §5.3: W refuses a statement that has expired at `now`, and one
+    /// that ends more than [`SIGN_IN_MAX_VALIDITY`] + [`MAX_SKEW_SECS`] after it.
     pub fn check_time(&self, now: u64) -> Result<(), Error> {
         if now > self.expires {
             return Err(Error::Expired);
+        }
+        if self.expires - now > SIGN_IN_MAX_VALIDITY + MAX_SKEW_SECS {
+            return Err(Error::Access("expires too far ahead"));
         }
         Ok(())
     }
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         self.check()?;
+        self.encode_saved()
+    }
+    /// [`SignInRequest::encode`] for a session's saved state: a request that
+    /// is open keeps its origin, and [`sign_in`] checks it again.
+    pub(crate) fn encode_saved(&self) -> Result<Vec<u8>, Error> {
+        self.check_saved()?;
         let mut w = Writer::default();
         w.bytes(&self.query_id).str16(&self.origin, ORIGIN_MIN, ORIGIN_MAX)?;
         w.bytes(&self.nonce).u64(self.issued_at).u64(self.expires).u16(self.algs.len() as u16);
@@ -383,6 +401,12 @@ impl SignInRequest {
         Ok(w.0)
     }
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
+        let req = Self::decode_saved(b)?;
+        req.check()?;
+        Ok(req)
+    }
+    /// [`SignInRequest::decode`] of what [`SignInRequest::encode_saved`] wrote.
+    pub(crate) fn decode_saved(b: &[u8]) -> Result<Self, Error> {
         let mut r = Reader::new(b);
         let query_id = r.array()?;
         let origin = r.str16(ORIGIN_MIN, ORIGIN_MAX)?;
@@ -396,7 +420,7 @@ impl SignInRequest {
         let algs = (0..n).map(|_| r.u16()).collect::<Result<Vec<_>, _>>()?;
         r.finish()?;
         let req = SignInRequest { query_id, origin, nonce, issued_at, expires, algs };
-        req.check()?;
+        req.check_saved()?;
         Ok(req)
     }
 
@@ -531,37 +555,42 @@ pub struct SignInAssembly {
 impl SignInAssembly {
     /// Adds a part. Returns the outcome once every part is in, checking the
     /// signature against `req`. Refuses a part that disagrees with the
-    /// first in status, algorithm or count, one already received, and a
-    /// set that does not make exactly one key and one valid signature.
+    /// first in status, algorithm or count, one already received, a signed
+    /// one of an algorithm `req` does not accept, one that takes the bytes
+    /// kept past that algorithm's key and signature, and a set that does not
+    /// make exactly one key and one valid signature. A refused part is not
+    /// kept.
     pub fn add(&mut self, req: &SignInRequest, p: SignInPart) -> Result<Option<SignInOutcome>, Error> {
         p.check()?;
         let head = (p.status, p.alg, p.parts);
-        match self.first {
-            None => {
-                self.first = Some(head);
-                self.parts = vec![None; p.parts as usize];
-            }
-            Some(h) if h != head => return Err(Error::Access("sign-in parts disagree")),
-            Some(_) => {}
+        if self.first.is_some_and(|f| f != head) {
+            return Err(Error::Access("sign-in parts disagree"));
         }
-        let slot = &mut self.parts[p.part as usize];
+        let signed = match p.status {
+            0 if !req.algs.contains(&p.alg) => return Err(Error::Access("algorithm not accepted")),
+            0 => Some(SignInAlg::from_id(p.alg).ok_or(Error::Access("algorithm not implemented"))?),
+            _ => None,
+        };
+        let mut parts = if self.first.is_some() { self.parts.clone() } else { vec![None; p.parts as usize] };
+        let slot = &mut parts[p.part as usize];
         if slot.is_some() {
             return Err(Error::Access("sign-in part repeated"));
         }
         *slot = Some(p.bytes);
-        if self.parts.iter().any(Option::is_none) {
+        let len: usize = parts.iter().flatten().map(Vec::len).sum();
+        if signed.is_some_and(|alg| len > alg.public_key_len() + alg.signature_len()) {
+            return Err(Error::Access("sign-in length"));
+        }
+        if parts.iter().any(Option::is_none) {
+            *self = SignInAssembly { first: Some(head), parts };
             return Ok(None);
         }
-        let all: Vec<u8> = self.parts.iter().flatten().flatten().copied().collect();
-        match head.0 {
-            1 => Ok(Some(SignInOutcome::Declined)),
-            2 => Ok(Some(SignInOutcome::NoAcceptedAlgorithm)),
-            _ => {
-                let alg = SignInAlg::from_id(head.1).ok_or(Error::Access("algorithm not implemented"))?;
-                if !req.algs.contains(&head.1) {
-                    return Err(Error::Access("algorithm not accepted"));
-                }
-                if all.len() != alg.public_key_len() + alg.signature_len() {
+        let all: Vec<u8> = parts.iter().flatten().flatten().copied().collect();
+        match signed {
+            None if head.0 == 1 => Ok(Some(SignInOutcome::Declined)),
+            None => Ok(Some(SignInOutcome::NoAcceptedAlgorithm)),
+            Some(alg) => {
+                if len != alg.public_key_len() + alg.signature_len() {
                     return Err(Error::Access("sign-in length"));
                 }
                 let (public_key, signature) = all.split_at(alg.public_key_len());

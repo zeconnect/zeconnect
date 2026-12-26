@@ -142,6 +142,7 @@ def parse_address_answer(b, network):
 # ---------------------------------------------------------------- §5 sign-in
 
 def sign_in_request_rules(origin, issued_at, expires, algs):
+    c.shown_text_rules(origin, refusal="OriginText")                  # §5.3, CONNECT §6.2 rule 8
     c.origin_rules(origin)                                            # CONNECT §2 URL rule, an origin
     assert 8 <= len(origin.encode()) <= 256, "OriginLength"
     assert issued_at < expires <= issued_at + MAX_VALIDITY, "Validity"
@@ -188,6 +189,42 @@ def parse_sign_in_part(b):
     r.done()
     sign_in_part_rules(out["status"], out["alg"], out["part"], out["parts"], out["bytes"])
     return out
+
+
+def sign_time_rules(expires, now):                                    # §5.3, by W's clock
+    assert now <= expires, "Expired"
+    assert expires - now <= MAX_VALIDITY + 300, "TooFarAhead"
+
+
+class Assembly:
+    """§5.1: A's side of one answer. `add` returns None until every part is
+    in, then the outcome; a refused part leaves the parts kept as they were."""
+
+    def __init__(self, req):
+        self.req, self.head, self.kept = req, None, {}
+
+    def add(self, p):
+        signed, head = p["status"] == 0, (p["status"], p["alg"], p["parts"])
+        if signed:
+            assert p["alg"] in self.req["algs"], "AlgNotAccepted"
+            assert p["alg"] in ALGS, "AlgNotImplemented"
+        assert self.head in (None, head), "PartsDisagree"
+        assert p["part"] not in self.kept, "PartRepeated"
+        kept = {**self.kept, p["part"]: p["bytes"]}
+        data = b"".join(kept[k] for k in sorted(kept))
+        if signed:
+            scheme, pk_len, sig_len = ALGS[p["alg"]]
+            assert len(data) <= pk_len + sig_len, "AnswerLength"
+        if len(kept) == p["parts"]:
+            if not signed:
+                return "declined" if p["status"] == 1 else "none accepted"
+            assert len(data) == pk_len + sig_len, "AnswerLength"
+            r, pk = self.req, data[:pk_len]
+            m = statement(p["alg"], r["origin"], X(r["nonce"]), r["issued_at"], r["expires"], pk)
+            assert scheme.verify(pk, m, data[pk_len:], ctx=SIGN_IN_CTX), "Signature"
+            return "signed"
+        self.head, self.kept = head, kept
+        return None
 
 
 def blake2b_512(person, data):
@@ -405,9 +442,39 @@ def check_sign_in(cases, ctx, key_ctx, zip_number):
         assert not scheme.verify(pk, m, sig, ctx=b""), "signature verifies without the context"
         parts = split_parts(X(s["query_id"]), alg, pk + sig)
         assert [p.hex() for p in parts] == s["parts"], "parts differ (alg %d)" % alg
-        assert s["issued_at"] <= s["now"] <= s["expires"], "signed outside its validity"
+        assert s["issued_at"] <= s["now"], "signed before it was issued"
+        sign_time_rules(s["expires"], s["now"])
     print("sign-in: %d keys, signatures and parts recomputed (algs %s)" % (
         len(cases), sorted({s["alg"] for s in cases})))
+
+
+def check_sign_times(times):
+    for t in times:
+        mine = verdict(lambda: sign_time_rules(t["expires"], t["now"]))
+        assert (mine == "ok") == (t["verdict"] == "ok"), "sign-in ending %d s after the clock: %s here, %s in the core" % (
+            t["expires"] - t["now"], mine, t["verdict"])
+    refused = sum(t["verdict"] != "ok" for t in times)
+    print("sign-in clocks: %d agree (%d refused)" % (len(times), refused))
+
+
+def check_part_runs(runs):
+    seen = {}
+    for k, r in enumerate(runs):
+        asm = Assembly(r)
+        for n, s in enumerate(r["steps"]):
+            try:
+                mine = asm.add(parse_sign_in_part(X(s["part"]))) or "pending"
+                why = mine
+            except AssertionError as e:
+                mine, why = "refused", str(e)
+            assert mine == s["verdict"].split(":")[0], "part run %d (%s), step %d: %s here, %s in the core" % (
+                k, r["what"], n, why, s["verdict"])
+            assert sum(map(len, asm.kept.values())) == s["kept"], "part run %d (%s), step %d: bytes kept differ" % (k, r["what"], n)
+            seen[why] = seen.get(why, 0) + 1
+    print("sign-in part runs: %d agree; %s" % (len(runs), ", ".join("%s %d" % kv for kv in sorted(seen.items()))))
+    want = {"pending", "signed", "declined", "none accepted", "AlgNotAccepted", "AlgNotImplemented", "PartsDisagree",
+            "PartRepeated", "AnswerLength", "Signature"}
+    assert set(seen) == want, "part runs reach %s" % sorted(set(seen) ^ want)
 
 
 def check_zip32(path):
@@ -432,6 +499,8 @@ def main():
     check_mutations(d["mutations"])
     check_addresses(d["addresses"])
     check_sign_in(d["sign_in"], d["sign_in_context"], d["key_context"], d["zip_number"])
+    check_sign_times(d["sign_times"])
+    check_part_runs(d["part_runs"])
 
 
 if __name__ == "__main__":

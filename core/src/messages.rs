@@ -123,9 +123,14 @@ impl WalletHello {
         Ok(())
     }
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        crate::payment::check_shown_name(&self.wallet_name)?;
+        self.encode_saved()
+    }
+    /// [`WalletHello::encode`] for a session's saved state, which keeps the
+    /// name it was paired with.
+    pub(crate) fn encode_saved(&self) -> Result<Vec<u8>, Error> {
         self.check()?;
         let mut w = Writer::default();
-        crate::payment::check_shown_text(&self.wallet_name)?;
         w.str16(&self.wallet_name, 1, 64)?;
         w.u8(self.network.to_u8()).u32(self.caps);
         if self.max_payments != 0 {
@@ -134,9 +139,14 @@ impl WalletHello {
         Ok(w.0)
     }
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
+        let h = Self::decode_saved(b)?;
+        crate::payment::check_shown_name(&h.wallet_name)?;
+        Ok(h)
+    }
+    /// [`WalletHello::decode`] of what [`WalletHello::encode_saved`] wrote.
+    pub(crate) fn decode_saved(b: &[u8]) -> Result<Self, Error> {
         let mut r = Reader::new(b);
         let wallet_name = r.str16(1, 64)?;
-        crate::payment::check_shown_text(&wallet_name)?;
         let network = Network::from_u8(r.u8()?)?;
         let caps = r.u32()?;
         if caps & !CAPS_KNOWN != 0 {
@@ -162,11 +172,16 @@ impl AppHello {
     /// `max_zat` 0 is a view-only pairing (ACCESS §3), sent only to a
     /// wallet that declared `viewOnly`.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        crate::payment::check_shown_name(&self.app_name)?;
+        self.encode_saved()
+    }
+    /// [`AppHello::encode`] for a session's saved state, which keeps the name
+    /// it was paired with.
+    pub(crate) fn encode_saved(&self) -> Result<Vec<u8>, Error> {
         if self.max_zat > MAX_MONEY_ZAT {
             return Err(Error::Amount("max_zat"));
         }
         let mut w = Writer::default();
-        crate::payment::check_shown_text(&self.app_name)?;
         w.str16(&self.app_name, 1, 64)?;
         w.u64(self.max_zat);
         if let Some(link) = &self.return_link {
@@ -179,10 +194,15 @@ impl AppHello {
     /// may follow `max_zat` (§6.1); without `viewOnly` `max_zat` is at
     /// least 1 (ACCESS §3).
     pub fn decode(b: &[u8], wallet_caps: u32) -> Result<Self, Error> {
+        let h = Self::decode_saved(b, wallet_caps)?;
+        crate::payment::check_shown_name(&h.app_name)?;
+        Ok(h)
+    }
+    /// [`AppHello::decode`] of what [`AppHello::encode_saved`] wrote.
+    pub(crate) fn decode_saved(b: &[u8], wallet_caps: u32) -> Result<Self, Error> {
         let handoff_return = wallet_caps & CAP_HANDOFF_RETURN != 0;
         let mut r = Reader::new(b);
         let app_name = r.str16(1, 64)?;
-        crate::payment::check_shown_text(&app_name)?;
         let max_zat = r.u64()?;
         let return_link = if handoff_return && !r.is_empty() {
             let link = r.str16(RETURN_LINK_MIN, RETURN_LINK_MAX)?;

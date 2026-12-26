@@ -374,7 +374,9 @@ Android, whose launching package is known (below); it leaves the bit clear
 for an offer it scanned. When the bit is clear, A sends no `return_link` in
 its AppHello and both sides show the code of §4.4, whatever message 0
 carried.
-`model/handoff.pv` models this section.
+`model/handoff.pv` models this section in its iOS form, where the return is a
+link any app can open and W shows a host A wrote; the Android form below gives an
+attacker less.
 
 ```
 ret       = H("zeconnect/v1/handoff-return" || sas)        sas of §4.4
@@ -429,7 +431,12 @@ it started by §2.1 with a wallet whose registry entry takes this section,
 and then shows no confirmation code. A accepts `ret_text` only through
 that link, as the fragment `return_link || "#" || ret_text`, and confirms
 the pairing when `ret` equals the value of its own session; any other
-value A refuses and says that the wallet approved a different app. A wake
+value A refuses, and shows that a return which is not this pairing's
+arrived. Any app can open A's link, so a refused return says nothing of
+the pairing in progress: A MUST NOT end that pairing because of one,
+however many arrive, and keeps waiting for its own `ret`. That return
+completes the pairing; without it, only the offer's `expiry`, the person,
+or a wake of A's that could not be delivered (above) ends it. A wake
 is never a return. A MUST NOT send a frame of the session, nor act on one
 it opens, before it confirms.
 
@@ -440,8 +447,10 @@ before the approval, as for the code of §4.4. W refuses an AppHello whose
 `ret_text`:
 
 - iOS: W opens `return_link || "#" || ret_text` only as a Universal Link
-  (`universalLinksOnly`) and shows `return_link`'s host as the app. When
-  iOS opens no app, W discards the pairing.
+  (`universalLinksOnly`) and shows `return_link`'s host as the host the app
+  names for itself. iOS does not tell W which app or page opened its link,
+  so W MUST NOT say that it was opened from that host (§8). When iOS opens
+  no app, W discards the pairing.
 - Android: W shows the label and package of the app that started it, from
   `Activity.getLaunchedFromPackage()` [^android-launched-from] on the intent that carried the offer,
   which is non-null only when A started W with
@@ -615,7 +624,10 @@ one to the directory would show the directory the client's address.
 relay of its own POSTs to `{base}/{relay}`, where `base` is that relay's URL
 without a trailing `/` and `{relay}` the offer's directory origin as written,
 for example `https://ohttp.example/https://mailbox.example`. A client with
-none POSTs to `ohttp_relay`.
+none POSTs to `ohttp_relay`. That is the relay the app named in the offer:
+a W with no relay of its own sends all its traffic there, the key
+configuration fetch included, and whoever runs it learns W's IP address
+and when W is active (§8).
 
 - A client with its own relay MUST NOT fall back to `ohttp_relay` when its
   own fails; it retries, or tries another relay of its own. Otherwise a
@@ -1109,7 +1121,8 @@ Rules for the sender, re-checked by the receiver before it shows anything:
 6. **Memos.** Nothing depends on a memo arriving; payments are matched by
    txid and amount. A payment's `memo` MUST be text the wallet can show: the
    UTF-8 text form of ZIP 302 [^zip-0302], held to the characters of rule 8
-   with U+000A (line feed) also allowed. A memo of any other form, or one that
+   with U+000A (line feed) also allowed, and not blank as rule 8 defines it, a
+   line feed counting as blank. A memo of any other form, or one that
    breaks this, or whose base64url text has unused bits that are not zero,
    MUST be refused with the whole request. The ZIP 302 "no memo" encoding and
    an empty text are no memo, and an empty `message` is no message.
@@ -1124,23 +1137,50 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    NOT pay the Sapling one (rule 1). Decided by receiver typecode, as in
    rule 1; each payee is checked in paramindex order, rules 1 and 2 before
    the others.
-8. **Labels.** A payment MAY carry a ZIP 321 `label`: who is paid, for the
-   wallet's approval screen. Decoded, it MUST be 1..=96 bytes of UTF-8 and
-   MUST NOT contain a control character (Unicode general category Cc:
-   U+0000..=U+001F, U+007F..=U+009F), a line or paragraph separator
-   (U+2028, U+2029), a bidirectional embedding, override or isolate
-   (U+202A..=U+202E, U+2066..=U+2069), or an invisible character (U+00AD,
-   U+180E, U+200B, U+2060..=U+2064, U+FEFF, U+FFF9..=U+FFFB,
-   U+E0000..=U+E007F), which break, reorder or hide text on screen. Bidi
-   marks (U+061C, U+200E, U+200F) and U+200C, U+200D are allowed:
-   right-to-left text, scripts and emoji sequences use them. A ZIP 321 `message` is held to
-   the same characters, with no length rule beyond the URI's. So is every
-   other peer string a party shows: the offer's `app_name` (§2), the
-   `wallet_name` and `app_name` of the hellos (§6.1) and the `reason` of a
-   payment or swap result (§6.3, SWAP §2); an offer or message carrying one
-   that breaks them MUST be refused. Percent-decoding is RFC 3986's: `+` is a literal
-   plus sign. A request with a label that breaks this MUST be refused whole. A
-   label is the app's claim, not authenticated against the address; a
+8. **Labels and shown text.** A payment MAY carry a ZIP 321 `label`: who is
+   paid, for the wallet's approval screen. Decoded, it MUST be 1..=96 bytes
+   of UTF-8, MUST NOT be blank and MUST NOT contain a barred character.
+   Barred are the characters that break, reorder or hide text on screen:
+   - a control character (Unicode general category Cc: U+0000..=U+001F,
+     U+007F..=U+009F), a line or paragraph separator (U+2028, U+2029);
+   - a bidirectional embedding, override or isolate (U+202A..=U+202E,
+     U+2066..=U+2069);
+   - an invisible character: U+00AD, U+034F, U+115F, U+1160, U+17B4, U+17B5,
+     U+180E, U+200B, U+2060..=U+2065, U+206A..=U+206F, U+3164, U+FEFF,
+     U+FFA0, U+FFF0..=U+FFFB, U+1BCA0..=U+1BCA3, U+1D173..=U+1D17A,
+     U+E0000..=U+E00FF, U+E01F0..=U+E0FFF;
+   - a variation selector that does not come directly after a character of its
+     bases:
+
+     | Selector | Bases |
+     |---|---|
+     | U+180B..=U+180D, U+180F | U+1820..=U+18AA (Mongolian letters) |
+     | U+FE00..=U+FE0F | `#`, `*`, `0`..=`9`, U+00A9, U+00AE, and every character from U+1000 on that is neither blank nor a variation selector |
+     | U+E0100..=U+E01EF | U+3400..=U+4DBF, U+4E00..=U+9FFF, U+FA0E..=U+FA29, U+20000..=U+3FFFF (ideographs) |
+
+   Text is **blank** when it holds no character but these: the spaces U+0020,
+   U+00A0, U+1680, U+2000..=U+200A, U+202F, U+205F, U+3000; the empty Braille
+   pattern U+2800; and the marks and joiners U+061C, U+200C..=U+200F.
+
+   The barred characters and the variation selectors are together every
+   character of the property Default_Ignorable_Code_Point of Unicode 17.0
+   [^ucd-derived] but U+061C and U+200C..=U+200F, with Cc, U+2028, U+2029 and
+   U+FFF9..=U+FFFB added. Those five are allowed anywhere: right-to-left text,
+   Persian and Indic scripts and emoji sequences use them. Variation selectors
+   are allowed on their bases because emoji (U+FE0F), Mongolian and the
+   ideographs of Japanese names use them.
+
+   A ZIP 321 `message` that is not empty MUST NOT be blank and MUST NOT
+   contain a barred character, with no length rule beyond the URI's. The same
+   holds for the offer's `app_name` (§2) and for the `wallet_name` and
+   `app_name` of the hellos (§6.1). The `reason` of a payment or swap result
+   (§6.3, SWAP §2) MUST NOT contain a barred character either, but may be
+   blank: refusing it would lose the result, and the app shows no reason. An
+   offer or message carrying a string that breaks this MUST be refused, a
+   request with one label that does MUST be refused whole. These rules are
+   applied to what arrives and what is sent, not to the names of a session
+   already saved. Percent-decoding is RFC 3986's: `+` is a literal plus sign.
+   A label is the app's claim, not authenticated against the address; a
    wallet shows it beside the address, never in its place.
 9. **Exact outputs.** A wallet that accepts a request MUST pay exactly its
    payments in one transaction: each address the amount the request gives
@@ -1168,7 +1208,11 @@ Rules for the sender, re-checked by the receiver before it shows anything:
    is pending (rule 12); the refused request is never shown. An id that has
    left the record and is not pending is not refused by this rule; A draws
    request ids at random (16 bytes), so only a sender repeating an id
-   reaches it.
+   reaches it. The record is not a record of payments: A can push an id out
+   of it, by withdrawing 1024 ids it never sent (§6.7) for example, and the
+   id is then taken as a new request. A host MUST NOT decide from this record
+   whether a request was already paid: it keeps its own record of what it
+   signed for that.
 12. **Pending limit.** At most 1024 requests (0x10 and 0x16 together) are
    pending — sent or received without a result. A MUST refuse to send a
    request while 1024 of its own are pending, and W MUST refuse a request
@@ -1602,6 +1646,12 @@ The limits of what §1–§7 protect:
     records, link addresses to mailbox ids. Frames stay sealed by the
     session. The directory sees which relay carried a request, so a relay
     with few users narrows whose it is.
+- A W with no relay of its own sends its traffic to the relay the app named
+  in the offer (§3.1). Whoever runs that relay, which may be the app's own
+  operator, learns W's IP address and when W is active, from the first
+  request of the handshake, before the person has confirmed, for as long as
+  the session lasts. Only a relay that W chose keeps its address from the
+  app's operator.
 - The key configuration is fetched through the relay (§3.1). A direct fetch
   would show the directory the client's address shortly before its first
   oblivious request, and the timing would link that address to a mailbox id.
@@ -1637,7 +1687,11 @@ The limits of what §1–§7 protect:
   offers (§2.2) covers the case where that app races A; one that sends
   its offer when A has sent none shows the person an approval nobody
   asked for. On Android W names the app that started it, from the
-  operating system.
+  operating system. On iOS the host W shows is the app's own claim, and
+  nothing vouches for it: the link that hands W an offer works from a web
+  page or a message too, so an offer that names A's `return_link` can be
+  started without A, and the wakes then bring A itself to the front. W's
+  screen therefore MUST NOT say that the app was opened from that host.
 - The wakes of §2.2 are not authenticated. An app that opens either
   side's link or intent makes it read the mailbox early or for nothing,
   and can bring it to the foreground; it learns nothing and changes no
@@ -1888,6 +1942,7 @@ In `core/tests/vectors/`:
 | `ua-revisions.json` | Unified Address revisions 0 and 2 and the other address kinds, their outcomes under §6.1 and §6.2, the encoding a request carries, and their outcomes as a session address (access extension) | generated |
 | `offer-urls.json` | `relay` and `ohttp_relay` strings and their verdicts under the URL rule of §2 | written from §2 |
 | `txid-order.json` | txid byte order | `zcash_primitives` test data |
+| `shown-text.json` | the characters of §6.2 rule 8, and texts with their verdicts as a label or name and as a memo | the characters from Unicode 17.0 [^ucd-derived], the texts written from §6.2 |
 | `link-prefix.json` | `link_prefix` and `return_link` strings and their verdicts under §2.1 and §6.1 | written from §2.1 |
 
 
@@ -1951,6 +2006,8 @@ In `core/tests/vectors/`:
 [^pqnoise]: [Yawning Angel, Benjamin Dowling, Andreas Hülsing, Peter Schwabe, and Fiona Johanna Weber. "Post Quantum Noise". ACM CCS 2022. Cryptology ePrint Archive, Paper 2022/539](https://eprint.iacr.org/2022/539)
 
 [^noise]: [The Noise Protocol Framework, revision 34](https://noiseprotocol.org/noise.html)
+
+[^ucd-derived]: [Unicode Character Database 17.0.0, DerivedCoreProperties.txt](https://www.unicode.org/Public/17.0.0/ucd/DerivedCoreProperties.txt)
 
 [^zcash_address]: [zcash_address 0.15.1, src/constants.rs](https://docs.rs/crate/zcash_address/0.15.1/source/src/constants.rs)
 

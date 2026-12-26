@@ -233,6 +233,12 @@ fn labels() {
         ("x\u{FFF9}".into(), "control character"),
         ("x\u{E0001}".into(), "control character"),
         ("x\u{E007F}".into(), "control character"),
+        ("x\u{2065}".into(), "control character"),
+        ("x\u{E0080}".into(), "control character"),
+        ("Ana\u{FE0F}".into(), "control character"),
+        ("\u{3164}".into(), "control character"),
+        (" ".into(), "blank"),
+        ("\u{2800}\u{200D}".into(), "blank"),
     ];
     for (l, why) in &refusals {
         assert_eq!(
@@ -248,40 +254,73 @@ fn labels() {
         ("Ana%0A", "control character"),
         ("%E2%80%AEevil", "control character"),
         ("%C2%85", "control character"),
+        ("%20", "blank"),
+        ("Ana%EF%B8%8F", "control character"),
         (&"l".repeat(97)[..], "length"),
     ] {
         let uri = format!("zcash:?address={a}&amount=0.001&address.1={b}&amount.1=0.002&label.1={enc}");
         assert_eq!(check_request(&uri, Network::Test, max, true, true, 0).err(), Some(zeconnect::Error::Label(why)), "{enc}");
     }
-    // honest neighbours still pass: U+200F (a bidi mark, not an override) and U+2065 / U+2070 around the isolates
+    // honest neighbours still pass: U+200F (a bidi mark, not an override) and characters beside the barred ranges
     for l in [
         "x\u{200F}",
         "x\u{200E}",
         "x\u{061C}",
-        "x\u{2065}",
         "x\u{2070}",
         "\u{A0}nbsp",
         "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0645}", // Persian with ZWNJ
         "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} family",     // ZWJ emoji sequence
-        "x\u{E0080}",
+        "x\u{E1000}",
         "x\u{2027}",
     ] {
         assert!(check_label(l).is_ok(), "{l:?}");
     }
     // a ZIP 321 message is held to the same characters, at any index
-    for (enc, ok) in [("Dinner%20split", true), ("a%E2%80%A8b", false), ("%E2%80%AEx", false), ("%E2%80%8Bx", false)] {
+    let control = Some("control character");
+    for (enc, why) in [
+        ("Dinner%20split", None),
+        ("", None),
+        ("a%E2%80%A8b", control),
+        ("%E2%80%AEx", control),
+        ("%E2%80%8Bx", control),
+        ("%E3%85%A4", control),
+        ("%20", Some("blank")),
+    ] {
         for idx in ["", ".1"] {
             let uri = format!("zcash:?address={a}&amount=0.001&address.1={b}&amount.1=0.002&message{idx}={enc}");
             let r = check_request(&uri, Network::Test, max, true, true, 0);
-            assert_eq!(r.is_ok(), ok, "{enc} at {idx:?}: {:?}", r.err());
-            if !ok {
-                assert_eq!(r.err(), Some(zeconnect::Error::Label("control character")));
-            }
+            assert_eq!(r.err(), why.map(zeconnect::Error::Label), "{enc} at {idx:?}");
         }
     }
     // the QR fallback carries a label too
     let uri = single_payee_uri(&labelled(a.clone(), 1, "Ana"), Network::Test).unwrap();
     assert!(uri.contains("label=Ana"), "{uri}");
+}
+
+/// §6.2 rule 8 over shown-text.json: every character by itself against the
+/// ranges Unicode gives, and each case as a label's characters, a name and a
+/// memo.
+#[test]
+fn shown_text_vectors() {
+    let v: serde_json::Value = serde_json::from_str(include_str!("vectors/shown-text.json")).unwrap();
+    let ranges: Vec<(u64, u64)> = ["always_barred", "variation_selectors"]
+        .iter()
+        .flat_map(|k| v[k].as_array().unwrap())
+        .map(|r| (r[0].as_u64().unwrap(), r[1].as_u64().unwrap()))
+        .collect();
+    for c in '\0'..=char::MAX {
+        let barred = ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&u64::from(u32::from(c))));
+        assert_eq!(check_shown_text(&format!("a{c}b")).is_err(), barred, "{:#x}", u32::from(c));
+    }
+    let cases = v["cases"].as_array().unwrap();
+    for c in cases {
+        let t = c["text"].as_str().unwrap();
+        let memo = memo_check(t.as_bytes());
+        let got = [check_shown_text(t).is_ok(), check_shown_name(t).is_ok(), memo.is_ok()];
+        let want = ["characters", "name", "memo"].map(|k| c[k].as_bool().unwrap());
+        assert_eq!(got, want, "{}", c["why"]);
+    }
+    assert_eq!(cases.len(), 81);
 }
 
 /// §6.2 rules 1, 2 and 7 for one address, as the binding exports them.
@@ -491,7 +530,7 @@ fn memo_is_text_the_wallet_can_show() {
     // honest: text, with line feeds, of every length up to 512 bytes, with
     // the zero padding written out, and the characters rule 8 allows
     let longest = "é".repeat(256);
-    for m in ["Thanks!", "Dinner\nTaxi\n", "\n", "Zoë ✓ 東京", "x\u{200F}\u{200D}y", longest.as_str()] {
+    for m in ["Thanks!", "Dinner\nTaxi\n", "\nhi", "Zoë ✓ 東京", "x\u{200F}\u{200D}y", longest.as_str()] {
         assert_eq!(memo_check(m.as_bytes()), Ok(Some(m.to_string())), "{m:?}");
     }
     assert_eq!(memo_check(b"hi\0\0\0"), Ok(Some("hi".into())));
@@ -510,8 +549,12 @@ fn memo_is_text_the_wallet_can_show() {
         assert_eq!(memo_check(m), Err(Error::Memo("not text")), "{m:?}");
     }
     // refused, text that breaks rule 8: what a wallet could not show whole
-    for m in ["a\0b", "\0a", "a\r\nb", "a\tb", "a\u{7F}", "a\u{85}", "a\u{2028}b", "a\u{202E}b", "\u{2066}", "\u{200B}", "\u{FEFF}a", "a\u{E0041}"] {
+    for m in ["a\0b", "\0a", "a\r\nb", "a\tb", "a\u{7F}", "a\u{85}", "a\u{2028}b", "a\u{202E}b", "\u{2066}", "\u{200B}", "\u{FEFF}a", "a\u{E0041}", "\u{3164}", "a\u{FE0F}", "\u{2764}\n\u{FE0F}"] {
         assert_eq!(memo_check(m.as_bytes()), Err(Error::Memo("control character")), "{m:?}");
+    }
+    // refused, text with nothing to show
+    for m in [" ", "\n", " \n\u{3000}", "\u{200D}", "\u{2800}"] {
+        assert_eq!(memo_check(m.as_bytes()), Err(Error::Memo("blank")), "{m:?}");
     }
     // longer than a memo field, or not base64url: no ZIP 321 URI
     for q in [format!("amount=1&memo={}", b64(&[b'a'; 513])), "amount=1&memo=a+b".into(), "amount=1&memo=YQ==".into()] {

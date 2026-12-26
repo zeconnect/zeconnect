@@ -8,7 +8,12 @@
 //!   and the forms of an address that are not its encoding, with the core's
 //!   §4 verdict on each network;
 //! - `sign_in`: seed, account, request and randomness, with the derived ξ,
-//!   public key, signature and the parts sent (§5).
+//!   public key, signature and the parts sent (§5);
+//! - `sign_times`: ends of a statement about a wallet's clock, with the core's
+//!   §5.3 verdict;
+//! - `part_runs`: parts of an answer in a drawn order and of drawn sizes,
+//!   honest and not, with what the core makes of each and the bytes it keeps
+//!   (§5.1).
 //!
 //! cargo run --example gen_access_vectors -- <count> > access.json
 use serde_json::{Value, json};
@@ -227,7 +232,7 @@ fn mutated(ty: u64, m: Vec<u8>, from: &Value) -> Value {
 }
 
 /// Edits at known offsets that reach rules a random byte rarely does: a
-/// zero or repeated algorithm id; a signed part of algorithm 0 or with no
+/// zero or repeated algorithm id; a character put into the origin; a signed part of algorithm 0 or with no
 /// bytes; a zero or repeated txid.
 fn targeted(ty: u64, body: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
@@ -245,6 +250,13 @@ fn targeted(ty: u64, body: &[u8]) -> Vec<Vec<u8>> {
                 let mut twice = body.to_vec();
                 twice.copy_within(at + 2..at + 4, n - 2);
                 out.push(twice);
+            }
+            // a character in the origin that §5.3 bars, and two it allows
+            for ch in ["\u{202E}", "\u{FE0F}", "\u{3164}", "\u{200D}", "é"] {
+                let mut o = body.to_vec();
+                o.splice(26..26, ch.bytes());
+                o[16..18].copy_from_slice(&((origin + ch.len()) as u16).to_be_bytes());
+                out.push(o);
             }
         }
         0x45 if body[16] == 0 => {
@@ -351,6 +363,116 @@ fn sign_in_case(i: u32) -> Value {
            "signature": h(signature), "parts": parts})
 }
 
+/// Statements ending from just before the wallet's clock to past the end
+/// §5.3 allows, and years ahead.
+fn sign_times(i: u32) -> Vec<Value> {
+    let mut d = Draw::new("sign-in clocks", i);
+    let req = sign_in_request(&mut d);
+    let limit = SIGN_IN_MAX_VALIDITY + zeconnect::offer::MAX_SKEW_SECS;
+    let ahead = [0, 1, limit - 1, limit, limit + 1, limit + d.below(1 << 30), d.below(2 * limit)];
+    let clocks = ahead.map(|s| req.expires - s).into_iter().chain([req.expires + 1, req.expires + d.below(1 << 30) + 1, 0, u64::MAX]);
+    clocks.map(|now| json!({"expires": req.expires, "now": now, "verdict": verdict(req.check_time(now))})).collect()
+}
+
+/// A signed answer cut into parts at drawn places and added in a drawn
+/// order, with one thing changed; what `SignInAssembly::add` makes of each.
+fn part_run(i: u32) -> Value {
+    let mut d = Draw::new("sign-in parts", i);
+    let mut req = sign_in_request(&mut d);
+    let want = 1 + (i / PART_CHANGES.len() as u32 % 3) as u16;
+    // the algorithm that signs, one the core does not implement, and not every other one
+    req.algs = vec![0x7777, want];
+    let outcome = sign_in(&d.bytes::<32>(), 0, &req, req.issued_at, d.bytes()).unwrap();
+    let SignInOutcome::Signed { public_key, signature, .. } = &outcome else { unreachable!() };
+    let answer = [public_key.as_slice(), signature].concat();
+    let cut = |d: &mut Draw, data: &[u8]| -> Vec<SignInPart> {
+        let mut chunks = Vec::new();
+        let mut rest = data;
+        while !rest.is_empty() {
+            let n = rest.len().min(400 + d.below(2500) as usize); // at least two parts for every algorithm
+            chunks.push(rest[..n].to_vec());
+            rest = &rest[n..];
+        }
+        let parts = chunks.len() as u8;
+        let part = |(k, bytes)| SignInPart { query_id: req.query_id, status: 0, alg: want, part: k as u8, parts, bytes };
+        chunks.into_iter().enumerate().map(part).collect()
+    };
+    let what = PART_CHANGES[i as usize % PART_CHANGES.len()];
+    let mut data = answer.clone();
+    match what {
+        "a byte short" => data.truncate(answer.len() - 1),
+        "a byte over" => data.push(0),
+        "a bit off" => {
+            let at = d.below(data.len() as u64) as usize;
+            data[at] ^= 1;
+        }
+        _ => {}
+    }
+    let mut list = cut(&mut d, &data);
+    for k in (1..list.len()).rev() {
+        list.swap(k, d.below(k as u64 + 1) as usize);
+    }
+    let first = list[0].clone();
+    let at = 1 + d.below(list.len() as u64 - 1) as usize;
+    let filler = |alg: u16, part: u8, parts: u8| SignInPart { alg, part, parts, bytes: vec![7; SIGN_IN_PART_MAX], ..first.clone() };
+    let end = |status| SignInPart { status, alg: 0, part: 0, parts: 1, bytes: vec![], ..first.clone() };
+    match what {
+        "a part again" => list.insert(at, first.clone()),
+        "another count" => list.insert(at, SignInPart { parts: first.parts + 1, part: first.parts, ..first.clone() }),
+        "another algorithm between" => list.insert(at, SignInPart { alg: want % 3 + 1, ..list[at].clone() }),
+        "declined between" => list.insert(at, end(1)),
+        "declined" => list = vec![end(1)],
+        "no accepted algorithm" => list = vec![end(2)],
+        "an algorithm not accepted" => list = (0..3).map(|k| filler(want % 3 + 1, k, 255)).collect(),
+        "an algorithm not implemented" => list = (0..3).map(|k| filler(0x7777, k, 255)).collect(),
+        "parts without end" => list = (0..5).map(|k| filler(want, 254 - k, 255)).collect(),
+        _ => {}
+    }
+    let mut asm = SignInAssembly::default();
+    let mut kept = 0;
+    let mut steps = Vec::new();
+    for p in list {
+        let (part, len) = (h(&p.encode().unwrap()), p.bytes.len());
+        let r = asm.add(&req, p);
+        if r == Ok(None) {
+            kept += len;
+        }
+        let said = match &r {
+            Ok(None) => "pending".into(),
+            Ok(Some(SignInOutcome::Signed { .. })) => "signed".into(),
+            Ok(Some(SignInOutcome::Declined)) => "declined".into(),
+            Ok(Some(SignInOutcome::NoAcceptedAlgorithm)) => "none accepted".into(),
+            Err(e) => format!("refused: {e:?}"),
+        };
+        steps.push(json!({"part": part, "verdict": said, "kept": kept}));
+        if matches!(r, Ok(Some(_))) {
+            break;
+        }
+    }
+    let last = steps.last().unwrap()["verdict"].as_str().unwrap();
+    let whole = matches!(what, "nothing" | "a part again" | "another count" | "another algorithm between" | "declined between");
+    assert_eq!(last == "signed", whole, "{what}: {last}");
+    json!({"what": what, "origin": req.origin, "nonce": h(&req.nonce), "issued_at": req.issued_at, "expires": req.expires,
+           "algs": req.algs, "steps": steps})
+}
+
+/// What a [`part_run`] changes in an honest answer.
+const PART_CHANGES: [&str; 13] = [
+    "nothing",
+    "a part again",
+    "another count",
+    "another algorithm between",
+    "declined between",
+    "a byte short",
+    "a byte over",
+    "a bit off",
+    "declined",
+    "no accepted algorithm",
+    "an algorithm not accepted",
+    "an algorithm not implemented",
+    "parts without end",
+];
+
 fn main() {
     let n: u32 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(16);
     let mut all_bodies = Vec::new();
@@ -362,6 +484,8 @@ fn main() {
     }
     let addrs: Vec<Value> = (0..n).flat_map(addresses).collect();
     let signs: Vec<Value> = (0..n.clamp(3, 12)).map(sign_in_case).collect();
+    let times: Vec<Value> = (0..n).flat_map(sign_times).collect();
+    let runs: Vec<Value> = (0..3 * PART_CHANGES.len() as u32).map(part_run).collect();
     let out = json!({
         "sign_in_context": String::from_utf8(SIGN_IN_CONTEXT.to_vec()).unwrap(),
         "key_context": String::from_utf8(SIGN_IN_KEY_CONTEXT.to_vec()).unwrap(),
@@ -370,6 +494,8 @@ fn main() {
         "mutations": all_mutations,
         "addresses": addrs,
         "sign_in": signs,
+        "sign_times": times,
+        "part_runs": runs,
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }

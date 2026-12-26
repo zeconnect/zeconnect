@@ -43,6 +43,8 @@ def test_sign_in_request_variants_refused():
     refused(lambda: a.parse_sign_in_request(request(origin="https://shop.example/path")), "RelayNotOrigin")
     refused(lambda: a.parse_sign_in_request(request(origin="http://shop.example")), "RelayNotHttps")
     refused(lambda: a.parse_sign_in_request(request() + b"\x00"), "Trailing")
+    for bad in ("\u202e", "\u2066", "\u200b", "\u3164", "\ufe0f", "\u034f"):
+        refused(lambda: a.parse_sign_in_request(request(origin="https://shop%s.example" % bad)), "OriginText")
 
 
 def test_honest_sign_in_request_accepted():

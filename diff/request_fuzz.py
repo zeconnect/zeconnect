@@ -28,11 +28,17 @@ _spec.loader.exec_module(ref)
 UA_VECTORS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core", "tests", "vectors", "ua-revisions.json")
 CAPS = ref.CAP_MULTI_RECIPIENT | ref.CAP_NU63 | ref.CAP_SWAPS | ref.CAP_QUERIES
 EXPIRES = [0, 1, 2, 2**31, 2**32 - 1, 2**32, 2**63 - 1, 2**63, 2**64 - 1]
-# every character rule 8 bars, and the ones on each side of a barred range
-BARRED = sorted(set(range(0x20)) | set(range(0x7F, 0xA0)) | ref.HIDDEN)
+# every character rule 8 bars between two letters, and the ones on each side
+# of a barred range
+BARRED = [c for c in range(0x110000) if not 0xD800 <= c < 0xE000 and ref.BARRED.search("a%sb" % chr(c))]
 BESIDE = [c for c in sorted({d + k for d in BARRED for k in (-1, 1)} - set(BARRED)) if c > 0] + [
     0x061C, 0x200C, 0x200D, 0x200E, 0x200F]
+EDGES = [c for c in BARRED if c < 0x100 or not {c - 1, c + 1} <= set(BARRED)]
 TEXTS = ["hi", "Rent for May\nand June", "Zo\u00eb \u2713 \u6771\u4eac", "\U0001f469\u200d\U0001f4bb", "\u0645\u200f 5", " ", "\n", "a+b&c=%41"]
+# what rule 8 decides by the character before: each base with each selector,
+# and the characters that are blank
+PLACED = ["#", "7", "\u00a9", "\u2764", "\u845b", "\U00020bb7", "\u1820", "\u1810", "a", "\u00e9", "\u3000", "\u2800", "\u200d", "\u061c",
+          "\u00a0", "\u180b", "\u180f", "\ufe00", "\ufe0f", "\U000e0100", "\U000e01ef"]
 ONE_LINE = [t for t in TEXTS if "\n" not in t]     # a label or a message
 # memo bytes of each ZIP 302 form: text, "no memo", reserved, arbitrary data
 FORMS = [b"", b"\x00", bytes(512), b"\xf6", b"\xf6" + bytes(511), b"\xf6\x00", b"\xf6\x01", b"\xf6" + bytes(510) + b"\x01",
@@ -98,6 +104,8 @@ def random_expires(rng):
 
 
 def random_text(rng, texts=ONE_LINE):
+    if rng.randrange(3) == 0:
+        return "".join(rng.choice(PLACED) for _ in range(1 + rng.randrange(4)))
     return "".join(rng.choice(texts) if rng.randrange(8) else chr(rng.choice(BARRED + BESIDE))
                    for _ in range(1 + rng.randrange(3)))
 
@@ -169,7 +177,7 @@ def make(out_path, n):
             put(0x10, request_body(rng, uri_of(a) + extra, end), on)    # empty, and unused memo bits set
         for m in FORMS + [bytes([c]) for c in range(256)]:
             put(0x10, request_body(rng, uri_of(a, memo=m), end), on)
-        for c in BARRED + BESIDE:                     # each text field, each edge of rule 8
+        for c in EDGES + BESIDE:                      # each text field, each edge of rule 8
             t = "a%sb" % chr(c)
             put(0x10, request_body(rng, uri_of(a, memo=t.encode()), end), on)
             put(0x10, request_body(rng, uri_of(a, message=t), end), on)
@@ -237,7 +245,7 @@ def read(c):
 REACHED = ("Swap(owed)", "Swap(quoted)", "Swap(owed", "Swap(quoted", "WaitingWithoutLifecycle",
            "DetailsWithoutDeposit", "SwapDetailsWithoutDeposit", "UnknownRequestState", "confirmed", "answer", "short",
            "ExpiresField", "ExpiresZero", "LifecycleUnsupported", "withdraw", "MemoForm", "MemoUtf8", "MemoControl",
-           "LabelControl", "ZIP321", "request", "swap")
+           "MemoBlank", "LabelControl", "LabelBlank", "ZIP321", "request", "swap")
 
 
 def verdict(c):

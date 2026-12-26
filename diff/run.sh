@@ -144,6 +144,11 @@ for bad in ["A\u202eB", "A\u2028B", "A\nB"]:
     refused(lambda: r.offer_bytes(bytes(32), bytes(32), 1, "https://r", "https://o/", bytes(32), bad), "LabelControl")
     refused(lambda: r.payment_result(bytes(16), 2, bytes(32), bad), "LabelControl")
 r.wallet_hello("Zo\u00eb \U0001f469\u200d\U0001f4bb", 0, 0, 0); r.payment_result(bytes(16), 2, bytes(32), "\u0645\u200f")
+for bad in ["\u2800", " ", "\u200d"]:            # nothing to show: a name is refused, a reason is kept
+    refused(lambda: r.wallet_hello(bad, 0, 0, 0), "LabelBlank")
+    refused(lambda: r.app_hello(bad, 1), "LabelBlank")
+    refused(lambda: r.offer_bytes(bytes(32), bytes(32), 1, "https://r", "https://o/", bytes(32), bad), "LabelBlank")
+    r.payment_result(bytes(16), 2, bytes(32), bad)
 print("control: shown peer strings with control, separator or override refused; honest text passes")
 for bad in ["https://r.example/", "https://r.example/v1", "https://r.example?q=1", "https://r.example#f"]:
     refused(lambda: r.offer_bytes(bytes(32), bytes(32), 1, bad, "https://o/", bytes(32), "A"), "RelayNotOrigin")
@@ -486,6 +491,9 @@ access_control "a refused mutation recorded as accepted" 'm = next(m for m in d[
 access_control "an accepted mutation recorded as refused" 'm = next(m for m in d["mutations"] if m["verdict"] == "ok"); m["verdict"] = "Malformed"' "disagreements"
 access_control "a transparent address recorded as ok" 'a = next(a for a in d["addresses"] if a["verdict"] == "NotShielded"); a["verdict"] = "ok"' "in the core"
 access_control "a wrong-network address recorded as not shielded" 'a = next(a for a in d["addresses"] if a["verdict"] == "WrongNetwork"); a["verdict"] = "NotShielded"' "in the core"
+access_control "a statement ending 86701 s ahead recorded as signed" 't = next(t for t in d["sign_times"] if t["expires"] - t["now"] == 86701); t["verdict"] = "ok"' "in the core"
+access_control "a part past the answer's length recorded as kept" 's = next(s for r in d["part_runs"] if r["what"] == "parts without end" for s in r["steps"] if "length" in s["verdict"]); s["verdict"] = "pending"' "AnswerLength here, pending in the core"
+access_control "a part of an algorithm not offered recorded as kept" 's = next(s for r in d["part_runs"] if r["what"] == "an algorithm not accepted" for s in r["steps"]); s["verdict"] = "pending"' "AlgNotAccepted here, pending in the core"
 access_control "a ZIP 32 vector one bit off" 'd["vectors"][1]["sk"] = flip(d["vectors"][1]["sk"])' "ZIP 32 registered vector differs" "$z32"
 # Session state machine (§5): random runs of both sides, with frames out of
 # order, repeated, altered, misdirected and lost, against diff/session_ref.py

@@ -31,6 +31,9 @@ TOKENS = [
     "&memo=aGk", "&memo=aGkAAA", "&memo=YQpi", "&memo=YQ1i", "&memo=YQBi", "&memo=YeKAi2I", "&memo=w6nwn5iA",
     "&memo=9g", "&memo=9gA", "&memo=9gE", "&memo=9QA", "&memo=9wA", "&memo=_w", "&memo=w6k", "&memo=ww", "&memo=9JCAgA",
     "&memo=7aCA", "&memo=" + "YWFh" * 170 + "YWE", "&memo=" + "YWFh" * 171, "&memo.1=_w", "&memo.1=YQ1i",
+    # rule 8: blank text, invisible characters, and variation selectors in and out of place
+    "&label=%20", "&label=%E3%85%A4", "&label=%E2%9D%A4%EF%B8%8F", "&label=Ana%EF%B8%8F", "&message=%E2%80%8D",
+    "&message=%E8%91%9B%F3%A0%84%80", "&message=a%CD%8F", "&memo=Cg", "&memo=IA",
     "&memo=aGl", "&memo=AB",                          # unused bits of the last character set
 ]
 FIELDS = ("uri", "network", "caps", "max_payments", "max_zat")
@@ -117,8 +120,8 @@ ERRORS = {
     "MultiRecipientUnsupported": "MultiRecipientUnsupported",
     "AmountMissing": 'Amount("missing amount")', "AmountZero": 'Amount("zero amount")',
     "AmountOverMax": 'Amount("total above limit")',
-    "LabelLength": 'Label("length")', "LabelControl": 'Label("control character")',
-    "MemoForm": "Memo", "MemoUtf8": "Memo", "MemoControl": "Memo",
+    "LabelLength": 'Label("length")', "LabelControl": 'Label("control character")', "LabelBlank": 'Label("blank")',
+    "MemoForm": "Memo", "MemoUtf8": "Memo", "MemoControl": "Memo", "MemoBlank": "Memo",
 }
 
 

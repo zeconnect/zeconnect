@@ -6,6 +6,7 @@ diff/run.sh: python -I test_connect_ref.py."""
 
 import base64
 import importlib.util
+import json
 import os
 import struct
 
@@ -60,7 +61,7 @@ def memo_of(m):
 # ---------------------------------------------------------------- memos (§6.2 rule 6)
 
 def test_memo_text_is_exposed_with_the_message():
-    for text in ("hi", "Rent\nMay", "\n", " ", "Zo\u00eb \u2713", "\U0001f469\u200d\U0001f4bb", "\u0645\u200f", "\U0010fffd"):
+    for text in ("hi", "Rent\nMay", "\nhi\n", " hi", "Zo\u00eb \u2713", "\U0001f469\u200d\U0001f4bb", "\u0645\u200f", "\U0010fffd"):
         assert memo_of(text.encode()) == text
         assert memo_of(text.encode() + b"\x00") == text
         assert memo_of(text.encode().ljust(512, b"\x00")) == text
@@ -87,15 +88,38 @@ def test_memo_of_another_form_refused():
 
 def test_memo_characters():
     for c in [0x00, 0x09, 0x0B, 0x0D, 0x1F, 0x7F, 0x85, 0x9F, 0xAD, 0x180E, 0x200B, 0x2028, 0x2029, 0x202A, 0x202E, 0x2060,
-              0x2064, 0x2066, 0x2069, 0xFEFF, 0xFFF9, 0xFFFB, 0xE0000, 0xE007F]:
+              0x2065, 0x206A, 0x206F, 0x3164, 0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0, 0xFFFB, 0xE0000, 0xE0080, 0xE0100, 0xE0FFF]:
         refused(lambda: pays(uri(("a%sb" % chr(c)).encode())), "MemoControl")
     refused(lambda: pays(uri(b"\x00hi")), "MemoControl")
-    for c in [0x0A, 0x20, 0x7E, 0xA0, 0x061C, 0x200C, 0x200D, 0x200E, 0x200F, 0x2027, 0x202F, 0x205F, 0x2065, 0x206A,
-              0xFFF8, 0xFFFC, 0xE0080]:
+    for c in [0x0A, 0x20, 0x7E, 0xA0, 0x061C, 0x200C, 0x200D, 0x200E, 0x200F, 0x2027, 0x202F, 0x205F, 0x2070,
+              0x2800, 0xFFEF, 0xFFFC, 0xDFFFF, 0xE1000]:
         assert memo_of(("a%sb" % chr(c)).encode()) == "a%sb" % chr(c)
+    for blank in ("\n", " ", "\u3000\n", "\u200d", "\u2800"):
+        refused(lambda: pays(uri(blank.encode())), "MemoBlank")
+    refused(lambda: pays(uri(message="%20")), "LabelBlank")
     # the line feed is the memo's alone
     refused(lambda: pays(uri(message="a%0Ab")), "LabelControl")
     refused(lambda: pays(uri(extra="&label=a%0Ab")), "LabelControl")
+
+
+def test_shown_text_vectors():
+    v = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core", "tests", "vectors", "shown-text.json")))
+    # every character by itself between two letters: barred as the ranges say
+    barred = {c for lo, hi in v["always_barred"] + v["variation_selectors"] for c in range(lo, hi + 1)}
+    for c in range(0x110000):
+        if not 0xD800 <= c <= 0xDFFF:
+            assert bool(r.BARRED.search("a%sb" % chr(c))) == (c in barred), hex(c)
+
+    def passes(f, *args):
+        try:
+            f(*args)
+            return True
+        except AssertionError:
+            return False
+    for c in v["cases"]:
+        t = c["text"]
+        got = (passes(r.shown_text_rules, t), passes(r.shown_name_rules, t), passes(r.memo_text, t.encode()))
+        assert got == (c["characters"], c["name"], c["memo"]), (c["why"], got)
 
 
 def test_memo_size():

@@ -15,7 +15,15 @@
    stored, opens W's link (wake to W). A wake carries the constant `wake`
    and nothing else, and any app can open either link, so both wakes travel
    on the public channel c. W refuses an AppHello whose return link differs
-   from message 0's. *)
+   from message 0's.
+   This is the iOS form: W shows the return link's host, which is what A
+   wrote, and any app can read or send ret. On Android W shows the package
+   the operating system names as the one that started it and returns only to
+   it, so an attacker there has less than here.
+   A reads one ret. §2.2 has A pass over a ret that is not its own and keep
+   waiting: that sends nothing and changes no state, so it gives an attacker
+   what holding the wrong ret back gives, and A still confirms once, on the
+   ret of its own session. *)
 
 free c: channel.
 free toW: channel [private].

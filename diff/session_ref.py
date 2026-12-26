@@ -36,7 +36,8 @@ MAX_SKIP = 64                       # §5.2
 SEEN = {"skipped ahead": 0, "opened from store": 0, "store full": 0, "beyond window": 0,
         "withdrawn while pending": 0, "withdrawn once answered": 0, "withdrawn before received": 0,
         "refused after its withdrawal": 0, "pairing confirmed": 0,
-        "revoked in the previous epoch": 0, "revoked past an unread id": 0, "result read before the end": 0}
+        "revoked in the previous epoch": 0, "revoked past an unread id": 0, "result read before the end": 0,
+        "offer again after a revoke": 0}
 WITHDRAWN = {"withdrawn": "withdrawn while pending", "answered": "withdrawn once answered",
              "unseen": "withdrawn before received"}
 
@@ -264,6 +265,7 @@ class Side:
             SEEN["pairing confirmed"] += not again
             return ("ignored" if again else "confirmed"), None
         if ty == 0x30 and self.ending is not None:
+            SEEN["offer again after a revoke"] += in_prev and self.sent_accept is not None
             return "ignored", None                # §5.4: it has no answer
         if in_prev and ty == 0x30:
             if self.sent_accept is not None and H(body) == self.sent_accept[0]:
