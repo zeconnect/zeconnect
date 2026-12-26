@@ -182,6 +182,7 @@ final class RecordStore {
 /// store or send fails. They name no exception: its text is the wallet's.
 const recordsUnreadableReason = 'The wallet could not read its records.';
 const notRecordedReason = 'The request could not be recorded.';
+const quoteExpiredReason = 'The quote expired before the deposit was signed.';
 const sendStoppedReason = 'The wallet stopped while sending.';
 
 /// A swap was approved while the wallet's request records could not be
@@ -440,6 +441,8 @@ class ZeconnectSession extends ChangeNotifier {
     }
     for (final r in c.swapRequests) {
       final rec = all[r.requestId];
+      // Not decided; or signing began and the record that names its deposit is
+      // gone, and then it stays until the pairing ends (SWAP §2, Result).
       if (rec == null) continue;
       final a = answerFromRecord(rec);
       final built = a is Broadcast || a is BuiltUnsent;
@@ -564,19 +567,33 @@ class ZeconnectSession extends ChangeNotifier {
 
   /// Records [answer] for [requestId], then sends it. The record is written
   /// first so that a status query, or a restart, reads what was answered. A
-  /// request recorded before is answered from that record; one being paid
-  /// is refused ([SigningRefused]).
+  /// request recorded before is answered from that record. Refused
+  /// ([SigningRefused], [SigningBar.begun]) for one being paid, and, with
+  /// [Declined] or [NotBuilt], for one whose signing began and whose record is
+  /// gone: a transaction for it may exist.
   Future<Outcome<void>> answer(Uint8List requestId, Answer answer) async {
-    if (_paying.containsKey(hexOf(requestId))) return const Refused(SigningRefused(SigningBar.begun));
-    final rec = await records.putIfAbsent(requestId, recordFor(answer));
+    final rec = await _decide(requestId, recordFor(answer));
+    if (rec == null) return const Refused(SigningRefused(SigningBar.begun));
     return _connector!.answer(requestId, answerFromRecord(rec));
   }
 
+  /// The record [requestId] is answered from: the one that stands, else
+  /// [fresh], now recorded. Null when [answer] refuses it.
+  Future<RequestRecord?> _decide(Uint8List requestId, RequestRecord fresh) async {
+    final key = hexOf(requestId);
+    if (_paying.containsKey(key)) return null;
+    if (_unrecorded[key] case final held?) return held;
+    final unbuilt = fresh.state == RecordState.declined || fresh.state == RecordState.notBuilt;
+    if (unbuilt && _connector!.signingBar(requestId) == SigningBar.begun) return (await records.load())[requestId];
+    return records.putIfAbsent(requestId, fresh);
+  }
+
   /// Records [answer] for swap request [requestId], then sends it with
-  /// [deposit] (required with a built answer, refused otherwise).
+  /// [deposit] (required with a built answer, refused otherwise). Refused as
+  /// [answer].
   Future<Outcome<void>> answerSwap(Uint8List requestId, Answer answer, {SwapDeposit? deposit}) async {
-    if (_paying.containsKey(hexOf(requestId))) return const Refused(SigningRefused(SigningBar.begun));
-    final rec = await records.putIfAbsent(requestId, recordFor(answer, deposit: deposit));
+    final rec = await _decide(requestId, recordFor(answer, deposit: deposit));
+    if (rec == null) return const Refused(SigningRefused(SigningBar.begun));
     return _connector!.answerSwap(requestId, answerFromRecord(rec), deposit: rec.deposit);
   }
 
@@ -602,7 +619,10 @@ class ZeconnectSession extends ChangeNotifier {
       _payAndAnswer(requestId, send, release: release);
 
   /// [payAndAnswer] for a swap request, whose answer carries [deposit]: the
-  /// deposit the wallet's quote named, recorded before signing. When the
+  /// deposit the wallet's quote named, recorded before signing. [expiresAt] is
+  /// the deadline that quote carries, null for none. It is read last, right
+  /// before [send]: at or past it nothing is signed, [release] runs and the
+  /// answer is notBuilt (SWAP §2 rule 6). When the
   /// store cannot be read nothing is signed, [release] runs, the app is
   /// sent nothing, and this throws [RecordsUnreadable]: an answer in doubt
   /// needs the deposit of a signing that may have happened, which only the
@@ -611,20 +631,22 @@ class ZeconnectSession extends ChangeNotifier {
     Uint8List requestId,
     SwapDeposit deposit,
     Future<SendResult> Function() send, {
+    required DateTime? expiresAt,
     Future<void> Function()? release,
   }) =>
-      _payAndAnswer(requestId, send, release: release, deposit: deposit);
+      _payAndAnswer(requestId, send, release: release, deposit: deposit, expiresAt: expiresAt);
 
   Future<Answer> _payAndAnswer(
     Uint8List requestId,
     Future<SendResult> Function() send, {
     Future<void> Function()? release,
     SwapDeposit? deposit,
+    DateTime? expiresAt,
   }) {
     final key = hexOf(requestId);
     final running = _paying[key];
     if (running != null) return running.whenComplete(() => release?.call());
-    final paying = _payOnce(requestId, send, release: release, deposit: deposit);
+    final paying = _payOnce(requestId, send, release: release, deposit: deposit, expiresAt: expiresAt);
     _paying[key] = paying;
     return paying.whenComplete(() {
       _paying.remove(key);
@@ -641,6 +663,7 @@ class ZeconnectSession extends ChangeNotifier {
     Future<SendResult> Function() send, {
     Future<void> Function()? release,
     SwapDeposit? deposit,
+    DateTime? expiresAt,
   }) async {
     final c = _connector!;
     Future<Outcome<void>> send_(Answer a, SwapDeposit? d) =>
@@ -733,6 +756,12 @@ class ZeconnectSession extends ChangeNotifier {
         _ => notRecordedReason,
       });
     }
+    // The gate waits its turn behind the mailbox, so the quote's deadline is
+    // read after it. Nothing is signed yet, and the record says so.
+    if (expiresAt != null && !_now().isBefore(expiresAt)) {
+      await release?.call();
+      return unsigned(quoteExpiredReason);
+    }
     Answer a;
     try {
       final r = await send();
@@ -752,6 +781,11 @@ class ZeconnectSession extends ChangeNotifier {
     await send_(a, d);
     return a;
   }
+
+  DateTime _now() => switch (_clock) {
+        null => DateTime.now(),
+        final clock => DateTime.fromMillisecondsSinceEpoch(clock() * 1000),
+      };
 
   /// The answer when signing began and the record of it cannot be read.
   static const _lostRecord = BuiltUnsent(reason: recordsUnreadableReason);

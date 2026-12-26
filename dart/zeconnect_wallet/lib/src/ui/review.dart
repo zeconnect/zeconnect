@@ -126,6 +126,13 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
     } on Object {
       code = null;
     }
+    // Signing began, in an earlier run or on another screen: there is nothing
+    // left to decide, and a transaction for it may exist.
+    if (session.connector?.signingBar(requestId) == SigningBar.begun) {
+      preparing = false;
+      answered = BuiltUnsent(reason: s.sendOutcomeUnknown);
+      return;
+    }
     _prepare();
   }
 
@@ -198,8 +205,9 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
       sending = true;
       failed = null;
     });
+    final Outcome<void> sent;
     try {
-      await answer(a);
+      sent = await answer(a);
     } on Object {
       if (mounted) {
         setState(() {
@@ -210,7 +218,9 @@ abstract class _ReviewState<W extends StatefulWidget, P> extends State<W> {
       return;
     }
     _release();
-    if (mounted) setState(() => answered = a);
+    final begun = sent is Refused<void> &&
+        switch (sent.cause) { SigningRefused(:final bar) => bar == SigningBar.begun, _ => false };
+    if (mounted) setState(() => answered = begun ? BuiltUnsent(reason: s.sendOutcomeUnknown) : a);
   }
 
   Future<void> decline() => _answerUnsigned(const Declined());
@@ -441,7 +451,7 @@ class _SwapReviewState extends _ReviewState<ZeconnectSwapReview, PreparedSwap> {
       !_expired(p) ? null : (preparing ? s.quoteExpiredBeforeShown : s.quoteExpiredBeforeApproval);
   @override
   Future<Answer> pay(PreparedSwap p) =>
-      session.paySwapAndAnswer(requestId, p.deposit, p.send, release: p.release);
+      session.paySwapAndAnswer(requestId, p.deposit, p.send, expiresAt: p.expiresAt, release: p.release);
   @override
   Future<Outcome<void>> answer(Answer a) => session.answerSwap(requestId, a);
 

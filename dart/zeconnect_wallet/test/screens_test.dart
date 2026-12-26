@@ -41,6 +41,20 @@ class LockedSecrets extends Secrets {
   }
 }
 
+/// A store whose writes wait while [gate] is set, as a slow one's do.
+class SlowSecrets extends Secrets {
+  Completer<void>? gate;
+  int waiting = 0;
+  @override
+  Future<void> write(String key, String value) async {
+    if (gate case final g?) {
+      waiting++;
+      await g.future;
+    }
+    return super.write(key, value);
+  }
+}
+
 int wallClock() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
 /// The wallet's side: a proposal with a fixed fee and a send that records
@@ -1319,6 +1333,70 @@ void main() {
           (ResultStatus.notBuilt, 'The quote expired before approval; ask again.', ''));
       expect(ui.sends, isEmpty);
       expect(ui.released, 1);
+      await end(t, z, app);
+    });
+
+    testWidgets('a quote that runs out between the approval and the signing is not paid', (t) async {
+      final s = SlowSecrets();
+      final z = newSession(t, s);
+      final ui = Wallet()..quoteLife = const Duration(seconds: 6);
+      final (app, _) = await swapReview(t, z, ui);
+      await drive(t, () => inflight == null);
+      await t.ensureVisible(find.byKey(ZeconnectKeys.swapApprove));
+      await consent(t, ZeconnectKeys.swapApprove);
+      final by = ui.quotedUntil!;
+      expect(DateTime.now().isBefore(by), isTrue, reason: 'the quote is live at the tap');
+      s.gate = Completer<void>();
+      await drive(t, () => s.waiting > 0);
+      // The session's clock here counts whole seconds.
+      await t.runAsync(() => Future<void>.delayed(by.difference(DateTime.now()) + const Duration(milliseconds: 1100)));
+      s.gate!.complete();
+      s.gate = null;
+      final ev = await appEvent(t, app) as EventSwapPaymentResult;
+      expect((ev.result.status, ev.result.reason, ev.result.depositAddress),
+          (ResultStatus.notBuilt, quoteExpiredReason, ''));
+      expect((ui.sends.length, ui.released), (0, 1));
+      await drive(t, () => find.byKey(ZeconnectKeys.swapAnswer).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.swapAnswer), contains(quoteExpiredReason));
+      await end(t, z, app);
+    });
+
+    testWidgets('a swap whose signing began and whose record is gone offers no decision', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final app = await paired(t, z, ui);
+      z.reviewOpened('held back'); // no review opens by itself
+      final id = (await t.runAsync(() => app.requestSwap(usdc)))!;
+      final row = find.byKey(ZeconnectKeys.swapRequest(hexOf(id)));
+      await drive(t, () => row.evaluate().isNotEmpty, poll: z);
+      await drive(t, () => inflight == null);
+      Outcome<void>? marked;
+      unawaited(z.connector!.markSigning(id).then((o) => marked = o));
+      await drive(t, () => marked != null);
+      expect(marked, isA<Done<void>>());
+      await t.tap(row);
+      await drive(t, () => find.byKey(ZeconnectKeys.swapAnswer).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.statusTitle), 'Not confirmed sent');
+      expect(find.byKey(ZeconnectKeys.swapDecline), findsNothing);
+      expect(find.byKey(ZeconnectKeys.swapApprove), findsNothing);
+      expect(ui.prepared, 0);
+      expect(await appEvent(t, app, tries: 20), isNull);
+      z.reviewClosed();
+      await end(t, z, app);
+    });
+
+    testWidgets('declining as the signing begins elsewhere never reads as declined', (t) async {
+      final z = newSession(t);
+      final ui = Wallet();
+      final (app, id) = await swapReview(t, z, ui);
+      Outcome<void>? marked;
+      unawaited(z.connector!.markSigning(id).then((o) => marked = o));
+      await drive(t, () => marked != null);
+      await t.ensureVisible(find.byKey(ZeconnectKeys.swapDecline));
+      await t.tap(find.byKey(ZeconnectKeys.swapDecline));
+      await drive(t, () => find.byKey(ZeconnectKeys.swapAnswer).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.statusTitle), 'Not confirmed sent');
+      expect(await appEvent(t, app, tries: 20), isNull);
       await end(t, z, app);
     });
   });

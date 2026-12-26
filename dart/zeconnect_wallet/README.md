@@ -216,7 +216,13 @@ What the screens decide, so the wallet does not:
   (`payAndAnswer`, `paySwapAndAnswer`); Back is refused until the answer is
   sent. Leaving a review before answering releases the proposal and
   answers nothing: the request stays listed on Connect an app.
+- Once signing began, only the record says what came of it. A payment whose
+  record is gone after a restart is answered in doubt; a swap, whose answer
+  needs the deposit only that record names, stays listed until the pairing
+  ends. Neither can be declined: its review says it may have been sent.
 - A swap quote at or past its expiry is never paid: the app hears notBuilt.
+  The deadline (`PreparedSwap.expiresAt`, `paySwapAndAnswer`'s `expiresAt`) is
+  read again after the last wait, right before `send` runs.
   A deposit whose fields a result cannot carry (SWAP §2) is refused before
   anything is signed. A swap approved while the request records cannot be
   read signs nothing and answers nothing (`paySwapAndAnswer` throws
@@ -833,8 +839,10 @@ screen again, since the transaction may already be on the network.
 // on start, after open(): answer what was decided before a restart
 for (final r in connector.requests) {
   final rec = await myRecords.read(r.requestId);
-  if (rec == null) continue; // never decided: show it
-  await connector.answer(r.requestId, rec.signing ? BuiltUnsent(txid: rec.txid, reason: 'interrupted') : rec.answer);
+  if (rec == null && !r.signing) continue; // never decided: show it
+  // signing began, and its outcome or the whole record is missing: in doubt
+  final doubt = rec == null || rec.signing;
+  await connector.answer(r.requestId, doubt ? BuiltUnsent(txid: rec?.txid, reason: 'interrupted') : rec.answer);
 }
 
 for (final r in connector.requests) {

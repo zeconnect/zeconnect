@@ -94,7 +94,9 @@ final class PreparedSwap {
   /// Where the provider refunds a failed swap, when the wallet shows it.
   final String? refundAddress;
 
-  /// Signs and broadcasts the deposit, as [PreparedPayment.send].
+  /// Signs and broadcasts the deposit, as [PreparedPayment.send]. [expiresAt]
+  /// is checked right before this runs; one that works for long before it
+  /// signs checks it again itself.
   final Future<SendResult> Function() send;
 
   /// Drops the quote unsigned, as [PreparedPayment.release].

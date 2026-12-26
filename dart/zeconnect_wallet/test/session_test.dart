@@ -227,7 +227,7 @@ void main() {
             clockSkew = 3601;
           }
           final a = swap
-              ? await z.paySwapAndAnswer(id, quoted, send, release: release)
+              ? await z.paySwapAndAnswer(id, quoted, send, expiresAt: null, release: release)
               : await z.payAndAnswer(id, send, release: release);
           await poll;
           clockSkew = 0;
@@ -440,7 +440,7 @@ void main() {
     final app = await paired(z);
     final id = await app.requestSwap(usdc);
     await until(z, () => z.connector!.swapRequests.length == 1);
-    await z.paySwapAndAnswer(id, quoted, () async => (end: SendEnd.broadcast, txid: explorer, reason: ''));
+    await z.paySwapAndAnswer(id, quoted, expiresAt: null, () async => (end: SendEnd.broadcast, txid: explorer, reason: ''));
     final r = (await app.nextEvent(tries: 200) as EventSwapPaymentResult).result;
     await app.queryRequest(id);
     await z.connector!.poll();
@@ -744,7 +744,7 @@ void main() {
 
     // The deposit is on the record from the moment signing starts.
     RequestRecord? whileSigning;
-    final a1 = await z.paySwapAndAnswer(r1, deposit, () async {
+    final a1 = await z.paySwapAndAnswer(r1, deposit, expiresAt: null, () async {
       whileSigning = (await z.records.load())[r1];
       return (end: SendEnd.broadcast, txid: explorer, reason: '');
     });
@@ -754,7 +754,7 @@ void main() {
     expect((ev1.result.status, ev1.result.depositAddress), (ResultStatus.broadcast, deposit.depositAddress));
 
     s.failWrite = (k) => k == const SessionKeys().records;
-    final a2 = await z.paySwapAndAnswer(r2, deposit, () async => throw StateError('must not send'));
+    final a2 = await z.paySwapAndAnswer(r2, deposit, expiresAt: null, () async => throw StateError('must not send'));
     s.failWrite = null;
     expect(a2, isA<NotBuilt>());
     final ev2 = await app.nextEvent(tries: 200) as EventSwapPaymentResult;
@@ -799,7 +799,7 @@ void main() {
     await until(z, () => z.connector!.swapRequests.length == bad.length + 1);
     for (final (i, d) in bad.indexed) {
       var sent = false, released = false;
-      final a = await z.paySwapAndAnswer(ids[i], d, () async {
+      final a = await z.paySwapAndAnswer(ids[i], d, expiresAt: null, () async {
         sent = true;
         return (end: SendEnd.broadcast, txid: explorer, reason: '');
       }, release: () async => released = true);
@@ -810,7 +810,7 @@ void main() {
     }
     // The longest fields the result carries still pass.
     final edge = SwapDeposit(provider: 'p' * 64, depositAddress: 'a' * 128, depositMemo: 'm' * 128, reference: 'r' * 128);
-    final ok = await z.paySwapAndAnswer(good, edge, () async => (end: SendEnd.broadcast, txid: explorer, reason: ''));
+    final ok = await z.paySwapAndAnswer(good, edge, expiresAt: null, () async => (end: SendEnd.broadcast, txid: explorer, reason: ''));
     expect(ok, isA<Broadcast>());
     final ev = await app.nextEvent(tries: 200) as EventSwapPaymentResult;
     expect((ev.result.status, ev.result.depositAddress), (ResultStatus.broadcast, 'a' * 128));
@@ -909,7 +909,7 @@ void main() {
     final r3 = await app.requestSwap(usdc);
     await until(z, () => z.connector!.swapRequests.length == 1);
     var swapSends = 0;
-    await z.paySwapAndAnswer(r3, deposit, () async {
+    await z.paySwapAndAnswer(r3, deposit, expiresAt: null, () async {
       swapSends++;
       s.failWrite = (k) => k == const SessionKeys().records;
       return (end: SendEnd.broadcast, txid: explorer, reason: '');
@@ -917,7 +917,7 @@ void main() {
     s.failWrite = null;
     final ev = await app.nextEvent(tries: 200) as EventSwapPaymentResult;
     expect((ev.result.status, ev.result.depositAddress), (ResultStatus.broadcast, deposit.depositAddress));
-    final again = await z.paySwapAndAnswer(r3, deposit, () async {
+    final again = await z.paySwapAndAnswer(r3, deposit, expiresAt: null, () async {
       swapSends++;
       return (end: SendEnd.broadcast, txid: explorer, reason: '');
     });
@@ -999,6 +999,111 @@ void main() {
     }, timeout: const Timeout(Duration(minutes: 2)));
   }
 
+  for (final swap in [false, true]) {
+    test('signing began and its record is gone after a restart: never declined or not built (swap: $swap)', () async {
+      final s = Secrets();
+      final z = session(s);
+      final app = await paired(z);
+      final id = swap ? await app.requestSwap(usdc) : await request(app, 1000);
+      final open = swap ? await app.requestSwap(usdc) : await request(app, 1001);
+      await until(z, () => z.connector!.requests.length + z.connector!.swapRequests.length == 2);
+      z.pause();
+      var signed = 0;
+      Future<SendResult> send() {
+        signed++;
+        return Completer<SendResult>().future; // the process dies in here
+      }
+
+      unawaited(swap ? z.paySwapAndAnswer(id, quoted, send, expiresAt: null) : z.payAndAnswer(id, send));
+      for (var i = 0; i < 200 && signed == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(signed, 1);
+      z.dispose();
+      expect(s.m.remove(const SessionKeys().records), isNotNull);
+
+      final z2 = session(s);
+      await z2.ensureOpen();
+      z2.pause();
+      final c = z2.connector!;
+      Future<Outcome<void>> say(Uint8List r, Answer a) => swap ? z2.answerSwap(r, a) : z2.answer(r, a);
+      if (swap) {
+        expect(c.swapRequests.map((r) => r.requestIdHex), [hexOf(id), hexOf(open)]);
+        expect(z2.nextUnsurfaced, isA<IncomingSwapRequest>().having((r) => r.requestIdHex, 'id', hexOf(open)));
+        for (final a in const [Declined(), NotBuilt('no')]) {
+          final o = await say(id, a);
+          expect(o, isA<Refused<void>>().having((o) => (o.cause as SigningRefused).bar, 'bar', SigningBar.begun));
+        }
+        expect((await z2.records.load())[id], isNull);
+        expect(await app.nextEvent(tries: 5), isNull);
+      } else {
+        expect((await result(app)).status, ResultStatus.builtUnsent);
+      }
+      // A request nobody signed is still the person's to decline.
+      expect(await say(open, const Declined()), isA<Done<void>>());
+      final ev = await app.nextEvent(tries: 200);
+      expect(swap ? (ev! as EventSwapPaymentResult).result.status : (ev! as EventPaymentResult).result.status,
+          ResultStatus.declined);
+      // Ending the pairing tells the app of the doubt.
+      expect(await z2.disconnect(), isA<Done<void>>());
+      if (swap) {
+        final last = (await app.nextEvent(tries: 200))! as EventSwapPaymentResult;
+        expect((last.result.status, last.result.depositAddress), (ResultStatus.builtUnsent, 'unknown'));
+      }
+      z2.dispose();
+      app.close();
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('signing began and a record says what came of it: that is sent, whatever is answered (swap: $swap)', () async {
+      final s = Secrets();
+      final z = session(s);
+      final app = await paired(z);
+      final id = swap ? await app.requestSwap(usdc) : await request(app, 1000);
+      await until(z, () => z.connector!.requests.length + z.connector!.swapRequests.length == 1);
+      z.pause();
+      expect(await z.connector!.markSigning(id), isA<Done<void>>());
+      await z.records.put(id, const RequestRecord(RecordState.notBuilt, reason: 'nothing signed'));
+      expect(swap ? await z.answerSwap(id, const Declined()) : await z.answer(id, const Declined()), isA<Done<void>>());
+      final ev = await app.nextEvent(tries: 200);
+      expect(swap ? (ev! as EventSwapPaymentResult).result.status : (ev! as EventPaymentResult).result.status,
+          ResultStatus.notBuilt);
+      z.dispose();
+      app.close();
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  }
+
+  for (final left in [-1, 0, 1]) {
+    test('a swap quote with $left s left once the gate has passed is ${left > 0 ? 'paid' : 'not signed'}', () async {
+      final s = Secrets();
+      final z = session(s);
+      final app = await paired(z);
+      final id = await app.requestSwap(usdc);
+      await until(z, () => z.connector!.swapRequests.length == 1);
+      z.pause();
+      final end = wallClock() + 600;
+      // The clock moves on while the approval waits for the store.
+      s.lag = const Duration(milliseconds: 20);
+      var (sends, released) = (0, 0);
+      final paying = z.paySwapAndAnswer(id, quoted, () async {
+        sends++;
+        return (end: SendEnd.broadcast, txid: explorer, reason: '');
+      }, expiresAt: DateTime.fromMillisecondsSinceEpoch(end * 1000), release: () async => released++);
+      clockSkew = end - left - wallClock();
+      final a = await paying;
+      clockSkew = 0;
+      s.lag = Duration.zero;
+      final ok = left > 0;
+      expect((sends, released), ok ? (1, 0) : (0, 1));
+      expect(a, ok ? isA<Broadcast>() : isA<NotBuilt>().having((a) => a.reason, 'reason', quoteExpiredReason));
+      expect((await z.records.load())[id]!.state, ok ? RecordState.broadcast : RecordState.notBuilt);
+      final ev = (await app.nextEvent(tries: 200))! as EventSwapPaymentResult;
+      expect((ev.result.status, ev.result.depositAddress),
+          ok ? (ResultStatus.broadcast, quoted.depositAddress) : (ResultStatus.notBuilt, ''));
+      z.dispose();
+      app.close();
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  }
+
   test('an unreadable store: nothing is signed and the app hears in doubt', () async {
     final s = Secrets();
     final z = session(s);
@@ -1039,12 +1144,12 @@ void main() {
     s.failRead = (k) => k == const SessionKeys().records;
     var released = 0;
     Future<void> release() async => released++;
-    await expectLater(z.paySwapAndAnswer(r, deposit, pay, release: release), throwsA(isA<RecordsUnreadable>()));
+    await expectLater(z.paySwapAndAnswer(r, deposit, pay, expiresAt: null, release: release), throwsA(isA<RecordsUnreadable>()));
     // two approvals at once: both refused, both proposals released
     await expectLater(
         Future.wait([
-          z.paySwapAndAnswer(r, deposit, pay, release: release),
-          z.paySwapAndAnswer(r, deposit, pay, release: release),
+          z.paySwapAndAnswer(r, deposit, pay, expiresAt: null, release: release),
+          z.paySwapAndAnswer(r, deposit, pay, expiresAt: null, release: release),
         ]),
         throwsA(isA<RecordsUnreadable>()));
     await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -1053,7 +1158,7 @@ void main() {
     expect(z.connector!.swapRequests, hasLength(1));
     expect(await app.nextEvent(tries: 20), isNull);
     // the store reads again: the next approval pays
-    expect(await z.paySwapAndAnswer(r, deposit, pay), isA<Broadcast>());
+    expect(await z.paySwapAndAnswer(r, deposit, pay, expiresAt: null), isA<Broadcast>());
     expect(sends, 1);
     final ev = await app.nextEvent(tries: 200) as EventSwapPaymentResult;
     expect((ev.result.status, ev.result.depositAddress), (ResultStatus.broadcast, deposit.depositAddress));
@@ -1072,7 +1177,7 @@ void main() {
     await until(z, () => z.connector!.swapRequests.length == 1);
     await z.records.put(r, RequestRecord(RecordState.broadcast, txid: explorer));
     var sent = false;
-    final a = await z.paySwapAndAnswer(r, fresh, () async {
+    final a = await z.paySwapAndAnswer(r, fresh, expiresAt: null, () async {
       sent = true;
       return (end: SendEnd.broadcast, txid: explorer, reason: '');
     });
