@@ -72,17 +72,32 @@ Oblivious HTTP relay, and the 32-byte hash its gateway prints at start.
 Pair, ask for one payment, and ask later what became of it. `page.show`
 displays the offer, `page.confirm` the confirmation code the wallet also
 shows, `page.sent` is given the id of each request once it is sent, and
-`page.save` stores the session; a frame is sent only after the
-change that sealed it is stored (CONNECT §3). A mailbox call that got no
-answer is made again (`retry`): on a phone the browser pauses the page
-while the wallet is open, and every mailbox operation is safe to repeat
-(§3). A redirect, or an error page in place of the gateway's key
-configuration, is no answer either. `web/e2e` runs this block
-as it stands in a browser against a local mailbox and relay, with the
-wallet side played by the core.
+`page.save` stores the session and `page.load` returns what was stored; a
+frame is sent only after the change that sealed it is stored (CONNECT §3).
+A mailbox call that got no answer is made again (`retry`): on a phone the
+browser pauses the page while the wallet is open, and every mailbox
+operation is safe to repeat (§3). A redirect, or an error page in place of
+the gateway's key configuration, is no answer either.
+
+One origin runs at most one live session at a time. Two tabs that run the
+same stored session seal different frames under one key and nonce and PUT
+them at one mailbox id (CONNECT §3), which breaks the encryption of both.
+`pair` and `restore` therefore first take a lock of the origin
+([Web Locks](https://www.w3.org/TR/web-locks/)), which the browser keeps for
+the tab until it closes or leaves the page, and `restore` reads the stored
+session (`page.load`) only then. In a second tab both throw
+`already open in another tab`, with nothing read, sealed or sent: the page
+shows that, and the person goes on in the first tab, or closes it and
+reloads the second. Every page and worker of the origin that uses a session
+takes the same lock. Within the tab the page keeps one `Session` object: it
+calls `restore` once, when it loads, and `pair` only when there is no
+session or to replace the one it has.
+
+`web/e2e` runs this block as it stands in a browser against a local mailbox
+and relay, with the wallet side played by the core, and in a second tab.
 
 ```js
-import init, { AppPairing } from "@zeconnect/web";
+import init, { AppPairing, Session } from "@zeconnect/web";
 
 await init();
 const now = () => BigInt(Math.floor(Date.now() / 1000));
@@ -101,7 +116,34 @@ async function retry(call) {
   }
 }
 
+// This tab alone runs the origin's session: it holds the lock until it
+// closes or leaves the page. Throws while another tab holds it.
+let held = null;
+function onlyTab() {
+  held ??= new Promise((resolve, reject) => {
+    const hold = (lock) => {
+      if (!lock) throw new Error("already open in another tab");
+      resolve();
+      return new Promise(() => {});
+    };
+    navigator.locks.request("zeconnect", { ifAvailable: true }, hold).catch(reject);
+  });
+  return held.catch((e) => {
+    held = null;
+    throw e;
+  });
+}
+
+// The stored session, or null. It is read under the lock: what another tab
+// saved before it closed is then the newest state.
+export async function restore(page) {
+  await onlyTab();
+  const bytes = await page.load();
+  return bytes ? Session.fromBytes(bytes) : null;
+}
+
 export async function pair(mailbox, appName, maxZat, page) {
+  await onlyTab();
   const route = mailbox.route;
   const pairing = new AppPairing(route.relay, route.ohttpRelay, route.keysHash, appName, maxZat, now(), 300n);
   const m0 = pairing.msg0();
@@ -217,7 +259,8 @@ import { Payee } from "@zeconnect/web";
 import { Mailbox } from "@zeconnect/web/mailbox";
 
 const mailbox = new Mailbox(route); // one per route: it fetches the gateway's keys once
-const session = await pair(mailbox, "Example Shop", 50_000_000n, page);
+let session = await restore(page); // null when none is stored
+if (!session || session.isRevoked()) session = await pair(mailbox, "Example Shop", 50_000_000n, page);
 const result = await pay(session, mailbox, [new Payee(address, 10_000n, "Order 17")], page);
 // result.status === "broadcast": result.txid is the transaction
 ```
@@ -317,8 +360,8 @@ offer. A paired session survives it when the page saved `Session.toBytes()`,
 as `pair` above does through `page.save`.
 
 While the wallet is in front, the browser may pause the page: a mailbox
-call then gets no answer and is made again (Usage). A session restored
-with `Session.fromBytes` carries on after the page is reloaded. A pairing
+call then gets no answer and is made again (Usage). A stored session
+(`restore`) carries on after the page is reloaded. A pairing
 still in progress is not stored: reloaded before `takeSession`, the page
 pairs again with a new offer.
 
@@ -331,4 +374,5 @@ pairs again with a new offer.
   the packed package, and `tests/types/refused.ts` does not.
 - `tools/e2e.sh`: the Usage block above, then the access modules block,
   in headless Chrome, loaded from the packed package, through a
-  local mailbox and relay on other origins.
+  local mailbox and relay on other origins; a second tab is refused the
+  session while the first runs it, and gets it once the first is closed.

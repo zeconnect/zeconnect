@@ -173,6 +173,10 @@ pub struct Loaded {
     /// Slots that did not open under the key, or a second record of an id
     /// held in a later one: dropped.
     pub unopened: usize,
+    /// The file's length when it was shorter than a header, 0 for a missing
+    /// or empty file: the store starts empty, and frames the file held
+    /// before it was cut are lost.
+    pub short: Option<usize>,
 }
 
 /// Status code and body of an answer.
@@ -249,7 +253,8 @@ impl Store {
     ///
     /// A missing or empty file is created (mode 0600) and the store starts
     /// empty; so does a file holding only the first bytes of this key's
-    /// header, as a start stopped while writing it leaves. A file whose
+    /// header, as a start stopped while writing it leaves. A store cut to
+    /// that length looks the same, so [`Loaded::short`] reports it. A file whose
     /// header is not this key's is refused (`InvalidData`) and left as it
     /// is: it is another key's store, or not a store. Inside a store with
     /// the right header, a slot that does not open, or holds an expired
@@ -289,6 +294,7 @@ impl Store {
             }
             f.write_all_at(&want, 0)?;
             f.sync_all()?;
+            loaded.short = Some(b.len());
         } else {
             let mut b = [0u8; HEADER_LEN];
             f.read_exact_at(&mut b, 0)?;

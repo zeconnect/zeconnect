@@ -59,9 +59,15 @@ pub fn serve_with(max_frames: usize, limits: zeconnect_mailbox::http::Limits) ->
 /// the port it bound: the one named by the `… on 127.0.0.1:<port>` line it
 /// prints on stderr once it holds the port. Its other stderr is read and
 /// dropped, so a full pipe never stalls it.
+pub fn bound(cmd: &mut std::process::Command) -> (std::process::Child, u16) {
+    let (c, port, _) = bound_after(cmd);
+    (c, port)
+}
+
+/// [`bound`], with what the process printed on stderr before that line.
 // The caller owns the child and waits on it (each test's `Kill`).
 #[allow(clippy::zombie_processes)]
-pub fn bound(cmd: &mut std::process::Command) -> (std::process::Child, u16) {
+pub fn bound_after(cmd: &mut std::process::Command) -> (std::process::Child, u16, String) {
     use std::io::BufRead;
     let mut c = cmd.stderr(std::process::Stdio::piped()).spawn().unwrap();
     let mut err = std::io::BufReader::new(c.stderr.take().unwrap());
@@ -77,7 +83,7 @@ pub fn bound(cmd: &mut std::process::Command) -> (std::process::Child, u16) {
             line.split_once(" on 127.0.0.1:").and_then(|(_, r)| r.split(|ch: char| !ch.is_ascii_digit()).next()?.parse().ok());
         if let Some(port) = port {
             std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::sink()));
-            return (c, port);
+            return (c, port, seen);
         }
         seen.push_str(&line);
     }

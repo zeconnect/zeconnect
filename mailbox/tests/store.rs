@@ -266,7 +266,7 @@ fn a_kept_key_holds_frames_across_a_restart() {
     let t = Instant::now();
     {
         let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W, t).unwrap();
-        assert_eq!(l, Loaded::default());
+        assert_eq!(l, Loaded { short: Some(0), ..Loaded::default() });
         for i in 1..=3u8 {
             assert_eq!(s.handle("PUT", &id_n(i), &vec![i; FRAME_LEN], t).status, 201);
         }
@@ -274,7 +274,7 @@ fn a_kept_key_holds_frames_across_a_restart() {
     }
     let t2 = Instant::now();
     let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W + 10, t2).unwrap();
-    assert_eq!(l, Loaded { held: 2, expired: 0, unopened: 0 });
+    assert_eq!(l, Loaded { held: 2, expired: 0, unopened: 0, short: None });
     assert_eq!((s.len(), s.aged()), (2, 2));
     assert_eq!(s.handle("GET", &id_n(1), &[], t2).body, vec![1; FRAME_LEN]);
     assert_eq!(s.handle("GET", &id_n(3), &[], t2).body, vec![3; FRAME_LEN]);
@@ -290,7 +290,7 @@ fn a_kept_key_holds_frames_across_a_restart() {
     // id 4 (PUT at W + 10) has 50 s
     let t3 = Instant::now();
     let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W + 20, t3).unwrap();
-    assert_eq!(l, Loaded { held: 3, expired: 0, unopened: 0 });
+    assert_eq!(l, Loaded { held: 3, expired: 0, unopened: 0, short: None });
     assert_eq!(s.handle("GET", &id_n(3), &[], t3).body, vec![3; FRAME_LEN], "sealed by the first run");
     assert_eq!(s.handle("GET", &id_n(4), &[], t3).body, vec![4; FRAME_LEN], "sealed by the second run");
     assert_eq!(s.handle("GET", &id_n(1), &[], t3 + Duration::from_secs(39)).status, 200);
@@ -315,7 +315,7 @@ fn frames_expired_while_stopped_are_dropped_at_start() {
     };
     fill();
     let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W + 60, Instant::now()).unwrap();
-    assert_eq!(l, Loaded { held: 0, expired: 1, unopened: 0 });
+    assert_eq!(l, Loaded { held: 0, expired: 1, unopened: 0, short: None });
     assert_eq!(s.handle("GET", &id_n(1), &[], Instant::now()).status, 404);
     assert_eq!(slot_bytes(&path, 0), vec![0; SLOT_LEN]);
     drop(s);
@@ -327,7 +327,7 @@ fn frames_expired_while_stopped_are_dropped_at_start() {
     fill();
     let t2 = Instant::now();
     let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W + 59, t2).unwrap();
-    assert_eq!(l, Loaded { held: 1, expired: 0, unopened: 0 });
+    assert_eq!(l, Loaded { held: 1, expired: 0, unopened: 0, short: None });
     assert_eq!(s.handle("GET", &id_n(1), &[], t2).status, 200);
     assert_eq!(s.handle("GET", &id_n(1), &[], t2 + Duration::from_secs(1)).status, 404);
     drop(s);
@@ -335,7 +335,7 @@ fn frames_expired_while_stopped_are_dropped_at_start() {
     std::fs::remove_file(&path).unwrap();
     fill();
     let (_, l) = Store::open_file_at(&path, &KEY, 10, r, W - 1, Instant::now()).unwrap();
-    assert_eq!(l, Loaded { held: 0, expired: 1, unopened: 0 }, "a PUT after the present");
+    assert_eq!(l, Loaded { held: 0, expired: 1, unopened: 0, short: None }, "a PUT after the present");
 }
 
 /// A store file under another key is refused and left as it is.
@@ -381,9 +381,9 @@ fn put_times_are_wall_clock_seconds() {
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let (_, l) = Store::open_file_at(&path, &KEY, 10, r, now + 1, Instant::now()).unwrap();
-    assert_eq!(l, Loaded { held: 1, expired: 0, unopened: 0 });
+    assert_eq!(l, Loaded { held: 1, expired: 0, unopened: 0, short: None });
     let (_, l) = Store::open_file_at(&path, &KEY, 10, r, now + 61, Instant::now()).unwrap();
-    assert_eq!(l, Loaded { held: 0, expired: 1, unopened: 0 });
+    assert_eq!(l, Loaded { held: 0, expired: 1, unopened: 0, short: None });
 }
 
 /// A changed header is refused; a changed slot is dropped alone; a file
@@ -414,7 +414,7 @@ fn a_tampered_file_is_refused_or_loses_only_the_changed_slot() {
         b[HEADER_LEN + at] ^= 0x80;
         std::fs::write(&path, &b).unwrap();
         let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W, t).unwrap();
-        assert_eq!(l, Loaded { held: 1, expired: 0, unopened: 1 }, "slot byte {at}");
+        assert_eq!(l, Loaded { held: 1, expired: 0, unopened: 1, short: None }, "slot byte {at}");
         assert_eq!(s.handle("GET", &id_n(1), &[], t).status, 404, "slot byte {at}");
         assert_eq!(s.handle("GET", &id_n(2), &[], t).body, vec![2; FRAME_LEN], "slot byte {at}");
         assert_eq!(slot_bytes(&path, 0), vec![0; SLOT_LEN], "slot byte {at}: zeroed");
@@ -423,13 +423,13 @@ fn a_tampered_file_is_refused_or_loses_only_the_changed_slot() {
     let h = HEADER_LEN;
     std::fs::write(&path, [&good[..h], &good[h + SLOT_LEN..], &good[h..h + SLOT_LEN]].concat()).unwrap();
     let (_, l) = Store::open_file_at(&path, &KEY, 10, r, W, t).unwrap();
-    assert_eq!(l, Loaded { held: 0, expired: 0, unopened: 2 });
+    assert_eq!(l, Loaded { held: 0, expired: 0, unopened: 2, short: None });
     // a torn last slot is cut; the whole ones before it still load
     let mut b = good.clone();
     b.extend_from_slice(&[7u8; 100]);
     std::fs::write(&path, &b).unwrap();
     let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W, t).unwrap();
-    assert_eq!(l, Loaded { held: 2, expired: 0, unopened: 0 });
+    assert_eq!(l, Loaded { held: 2, expired: 0, unopened: 0, short: None });
     assert_eq!(std::fs::metadata(&path).unwrap().len(), good.len() as u64);
     assert_eq!(s.handle("PUT", &id_n(3), &vec![3; FRAME_LEN], t).status, 201);
     assert_eq!(std::fs::metadata(&path).unwrap().len(), (good.len() + SLOT_LEN) as u64, "a slot past the cut");
@@ -439,7 +439,7 @@ fn a_tampered_file_is_refused_or_loses_only_the_changed_slot() {
     b.extend_from_slice(&vec![7u8; SLOT_LEN - 1]);
     std::fs::write(&path, &b).unwrap();
     let (_, l) = Store::open_file_at(&path, &KEY, 10, r, W, t).unwrap();
-    assert_eq!(l, Loaded { held: 2, expired: 0, unopened: 0 });
+    assert_eq!(l, Loaded { held: 2, expired: 0, unopened: 0, short: None });
     assert_eq!(std::fs::metadata(&path).unwrap().len(), good.len() as u64);
     // files that are not a store
     for junk in [&b"abcde"[..], &[0u8; 5][..], &[b'x'; HEADER_LEN + SLOT_LEN][..], &b"zeconnect-store2................"[..]] {
@@ -451,7 +451,8 @@ fn a_tampered_file_is_refused_or_loses_only_the_changed_slot() {
 }
 
 /// A missing file, an empty one, or the first bytes of this key's header
-/// (a start stopped while writing it) begin an empty store.
+/// (a start stopped while writing it) begin an empty store, which reports
+/// how short the file was; a whole header does not.
 #[test]
 fn an_honest_empty_start() {
     use std::os::unix::fs::PermissionsExt;
@@ -459,7 +460,7 @@ fn an_honest_empty_start() {
     let t = Instant::now();
     let r = Duration::from_secs(60);
     let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W, t).unwrap();
-    assert_eq!((l, s.len()), (Loaded::default(), 0));
+    assert_eq!((l, s.len()), (Loaded { short: Some(0), ..Loaded::default() }, 0), "a missing file");
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     let header = std::fs::read(&path).unwrap();
     assert_eq!(header.len(), HEADER_LEN);
@@ -468,7 +469,7 @@ fn an_honest_empty_start() {
     for n in [0, 1, 16, HEADER_LEN - 1, HEADER_LEN] {
         std::fs::write(&path, &header[..n]).unwrap();
         let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W, t).unwrap();
-        assert_eq!(l, Loaded::default(), "{n} bytes");
+        assert_eq!(l, Loaded { short: (n < HEADER_LEN).then_some(n), ..Loaded::default() }, "{n} bytes");
         assert_eq!(std::fs::read(&path).unwrap(), header, "{n} bytes: the header is whole");
         assert_eq!(s.handle("PUT", ID, &vec![1; FRAME_LEN], t).status, 201, "{n} bytes");
     }
@@ -513,7 +514,7 @@ fn an_older_record_of_a_held_id_is_not_served() {
     let h = HEADER_LEN;
     std::fs::write(&path, [&now[..h], &old[h..h + SLOT_LEN], &now[h + SLOT_LEN..]].concat()).unwrap();
     let (s, l) = Store::open_file_at(&path, &KEY, 10, r, W + 6, Instant::now()).unwrap();
-    assert_eq!(l, Loaded { held: 1, expired: 0, unopened: 1 });
+    assert_eq!(l, Loaded { held: 1, expired: 0, unopened: 1, short: None });
     assert_eq!((s.len(), s.aged()), (1, 1));
     assert_eq!(s.handle("GET", &x, &[], Instant::now()).body, vec![5; FRAME_LEN]);
     assert_eq!(slot_bytes(&path, 0), vec![0; SLOT_LEN]);

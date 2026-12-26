@@ -3,7 +3,8 @@
 //! Runs the first `js` block under README's `## Usage` in headless Chrome
 //! (`$CHROME`, default `google-chrome`) as it stands, then that block
 //! followed by the first `js` block under `## Access modules`, and plays
-//! the wallet with the core. MAILBOX_BIN_DIR holds `zeconnect-mailbox` and
+//! the wallet with the core. The two blocks are two modules, so the page
+//! leaves itself for a second load that runs the access block. MAILBOX_BIN_DIR holds `zeconnect-mailbox` and
 //! `zeconnect-ohttp-relay`; PKG_DIR is the unpacked npm package of
 //! `web/tools/build.sh` built with `--features dev-relay`, served at `/pkg/`,
 //! and IMPORT_MAP the import map naming its entry points. The page, the mailbox and the relay each
@@ -21,8 +22,9 @@
 //! history and logged the wallet's answers, both kinds of lost call
 //! happened, a page with a relay of its own used only that one, a redirect
 //! and an error page in place of the key configuration were lost answers,
-//! and no request of the page reached the directory; otherwise 1, naming the
-//! step.
+//! no request of the page reached the directory, a second tab got neither
+//! the stored session nor a new pairing while the first held the session,
+//! and either got it once the other was gone; otherwise 1, naming the step.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -59,6 +61,12 @@ const HARNESS: &str = r#"<!DOCTYPE html>
 const report = (kind, value = "") => fetch("/report", { method: "POST", body: kind + "\n" + value });
 const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 const bytes = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
+// What `restore` and `pair` give in another tab of this origin, and that tab.
+const tab = () => new Promise((resolve, reject) => {
+  const w = window.open("/second" + location.search);
+  if (!w) return reject(new Error("no second tab"));
+  addEventListener("message", (e) => resolve([e.data, w]), { once: true });
+});
 try {
   const q = new URLSearchParams(location.search);
   // Calls through the relay that get no answer: each call is never sent
@@ -78,21 +86,43 @@ try {
     if (d === 1) { await r.arrayBuffer(); faults.lost++; throw new TypeError("answer lost (injected)"); }
     return r;
   };
-  const { pair, pay, status, withdraw } = await import("./pkg/usage.js");
-  const { Payee, Session } = await import("@zeconnect/web");
+  const { Payee } = await import("@zeconnect/web");
   const { Mailbox } = await import("@zeconnect/web/mailbox");
   const mailbox = new Mailbox({ relay: q.get("relay"), ohttpRelay: q.get("ohttp"), keysHash: bytes(q.get("keysHash")) });
   let saved = null;
-  const page = { show: (t) => report("offer", t), confirm: (c) => report("code", c), save: async (b) => { saved = b; }, sent: () => {} };
+  const page = { show: (t) => report("offer", t), confirm: (c) => report("code", c), save: async (b) => { saved = b; }, load: async () => saved, sent: () => {} };
+  if (q.has("access")) {
+    // The access block runs at import, with this page's `mailbox` and
+    // `page`; what it logs is reported, bytes as hex.
+    const logs = [];
+    console.log = (...a) => logs.push(a.map((x) => (x instanceof Uint8Array ? hex(x) : String(x))).join(" "));
+    Object.assign(globalThis, { mailbox, page });
+    await import("./pkg/access.js");
+    await report("access", logs.join("\n"));
+    const [unsent, lost] = q.get("access").split(" ").map(Number);
+    await report("done", `${unsent + faults.unsent} ${lost + faults.lost}`);
+    throw null; // the page is done
+  }
+  const { pair, restore, pay, status, withdraw } = await import("./pkg/usage.js");
+  // Another tab comes first and this one is refused until it is closed.
+  const [first, early] = await tab();
+  const refused = await pair(mailbox, "Example App", 50000000n, page).then(() => "paired", (e) => e.message);
+  early.close();
+  while ((await navigator.locks.query()).held.length) await new Promise((r) => setTimeout(r, 50));
+  await report("first tab", `${first}; ${refused}`);
   const session = await pair(mailbox, "Example App", 50000000n, page);
   const r = await pay(session, mailbox, [new Payee(q.get("address"), BigInt(q.get("zat")), "Example")], page);
   await report("result", `${r.status} ${hex(r.txid)} ${hex(r.requestId)}`);
-  const s = await status(Session.fromBytes(saved), mailbox, r.requestId, page);
+  // Another tab is refused while this one runs the session.
+  const [second, late] = await tab();
+  late.close();
+  await report("second tab", second);
+  const live = await restore(page);
+  const s = await status(live, mailbox, r.requestId, page);
   await report("status", `${s.status} ${s.height} ${hex(s.txid)}`);
   // A request taken back once it is sent; then one whose result the wallet
   // sends in epoch 1 before it revokes on epoch 0's chain, and what the page
   // reads after it.
-  const live = Session.fromBytes(saved);
   const one = () => [new Payee(q.get("address"), BigInt(q.get("zat")))];
   const back = await pay(live, mailbox, one(), { ...page, sent: (id) => withdraw(live, mailbox, id, page) });
   await report("withdrawn", `${back.status} ${back.reason}`);
@@ -148,16 +178,33 @@ try {
   }
   await report("own", own.join("; "));
   for (const path of q.get("cases").split(" ")) await report("case", `${path}: ${await twice(q.get("faulty") + path)}`);
-  // The access block runs at import, with this page's `mailbox` and `page`;
-  // what it logs is reported, bytes as hex.
-  const logs = [];
-  console.log = (...a) => logs.push(a.map((x) => (x instanceof Uint8Array ? hex(x) : String(x))).join(" "));
-  Object.assign(globalThis, { mailbox, page });
-  await import("./pkg/access.js");
-  await report("access", logs.join("\n"));
-  await report("done", `${faults.unsent} ${faults.lost}`);
+  // The next load of this page gets the lock this one lets go.
+  q.set("access", `${faults.unsent} ${faults.lost}`);
+  location.search = q;
 } catch (e) {
-  await report("error", String((e && e.stack) || e));
+  if (e) await report("error", String(e.stack || e));
+}
+</script>
+"#;
+
+/// Another tab: what `restore` gives, what `pair` gives with a mailbox that
+/// stops it at its first PUT, and how often either read the stored session.
+const SECOND: &str = r#"<!DOCTYPE html>
+<meta charset="utf-8">
+<script type="importmap">__IMPORT_MAP__</script>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const tried = (f) => f().then(String, (e) => e.message);
+let read = 0;
+try {
+  const { pair, restore } = await import("./pkg/usage.js");
+  const page = { load: async () => { read++; return null; }, show: () => {}, confirm: () => {}, save: async () => {} };
+  const route = { relay: q.get("relay"), ohttpRelay: q.get("ohttp"), keysHash: new Uint8Array(32) };
+  const mailbox = { route, put: async () => { throw new Error("sent"); } };
+  const got = [await tried(() => restore(page)), await tried(() => pair(mailbox, "Example App", 1n, page))];
+  opener.postMessage(`${got.join(", ")}, read ${read}`);
+} catch (e) {
+  opener.postMessage(`failed: ${e}`);
 }
 </script>
 "#;
@@ -215,11 +262,17 @@ struct Blocks {
     access: String,
 }
 
-/// Serves the harness at `/`, the README blocks at `/pkg/usage.js` and
+/// The harness and [`SECOND`], each with the import map.
+struct Pages {
+    harness: String,
+    second: String,
+}
+
+/// Serves the harness at `/`, [`SECOND`] at `/second`, the README blocks at `/pkg/usage.js` and
 /// `/pkg/access.js`, the files of `pkg`, and takes the page's reports at
 /// `POST /report`.
-fn serve_page(listener: TcpListener, pkg: PathBuf, page: String, blocks: Blocks, reports: Sender<(String, String)>) {
-    let blocks = std::sync::Arc::new(blocks);
+fn serve_page(listener: TcpListener, pkg: PathBuf, page: Pages, blocks: Blocks, reports: Sender<(String, String)>) {
+    let (page, blocks) = (Arc::new(page), Arc::new(blocks));
     for stream in listener.incoming().flatten() {
         let (pkg, page, blocks, reports) = (pkg.clone(), page.clone(), blocks.clone(), reports.clone());
         std::thread::spawn(move || {
@@ -354,11 +407,12 @@ fn front_answer(
     s.write_all(&out)
 }
 
-fn answer(mut s: TcpStream, pkg: &Path, page: &str, blocks: &Blocks, reports: &Sender<(String, String)>) -> std::io::Result<()> {
+fn answer(mut s: TcpStream, pkg: &Path, page: &Pages, blocks: &Blocks, reports: &Sender<(String, String)>) -> std::io::Result<()> {
     let Request { method, path, body, .. } = read_request(&s)?;
     let path = path.split('?').next().unwrap_or("");
     let (status, ctype, out): (&str, &str, Vec<u8>) = match (method.as_str(), path) {
-        ("GET", "/") => ("200 OK", "text/html", page.as_bytes().to_vec()),
+        ("GET", "/") => ("200 OK", "text/html", page.harness.as_bytes().to_vec()),
+        ("GET", "/second") => ("200 OK", "text/html", page.second.as_bytes().to_vec()),
         ("GET", "/pkg/usage.js") => ("200 OK", "text/javascript", blocks.usage.as_bytes().to_vec()),
         ("GET", "/pkg/access.js") => ("200 OK", "text/javascript", blocks.access.as_bytes().to_vec()),
         ("POST", "/report") => {
@@ -484,7 +538,10 @@ fn run() -> Result<()> {
     if import_map.contains('<') {
         return Err("the import map holds markup".into());
     }
-    let page = HARNESS.replace("__IMPORT_MAP__", &import_map);
+    let page = Pages {
+        harness: HARNESS.replace("__IMPORT_MAP__", &import_map),
+        second: SECOND.replace("__IMPORT_MAP__", &import_map),
+    };
     let readme = std::fs::read_to_string(readme).map_err(|e| format!("{readme}: {e}"))?;
     let usage = js_block(&readme, "## Usage")?;
     let access = usage.clone() + &js_block(&readme, "## Access modules: explorers, dapps, sign-in")?;
@@ -568,6 +625,8 @@ fn run() -> Result<()> {
     let _chrome = Kill(
         Command::new(&chrome)
             .args(["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-default-browser-check"])
+            // the page opens its second tab without a click
+            .arg("--disable-popup-blocking")
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(&url)
             .stdout(Stdio::null())
@@ -577,6 +636,12 @@ fn run() -> Result<()> {
     );
 
     let net = Net { agent, relay, hash: keys_hash(&keys), keys };
+    const ELSEWHERE: &str = "already open in another tab";
+    let got = expect(&reports, "first tab", end)?;
+    let want = format!("null, sent, read 1; {ELSEWHERE}");
+    if got != want {
+        return Err(format!("a tab, then this one while that was open, got {got:?}, want {want:?}"));
+    }
     let mut w = pair_wallet(&net, &reports, CAP_MULTI_RECIPIENT | CAP_NU63 | CAP_QUERIES | CAP_LIFECYCLE, end)?;
     // no request before the wallet says the person confirmed (§6.7)
     std::thread::sleep(Duration::from_secs(3));
@@ -608,6 +673,12 @@ fn run() -> Result<()> {
         return Err(format!("the page read the result as {got}, want {want}"));
     }
     println!("page: result {got}");
+    let got = expect(&reports, "second tab", end)?;
+    let want = format!("{ELSEWHERE}, {ELSEWHERE}, read 0");
+    if got != want {
+        return Err(format!("a second tab got {got:?}, want {want:?}"));
+    }
+    println!("second tab: refused while the first runs the session");
 
     // The status query from the restored session, and the wallet's answer.
     let Event::RequestStatusQuery(q) = net.next_event(&mut w, end, "status query")? else {

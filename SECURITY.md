@@ -42,6 +42,11 @@ site serves on every load. What follows holds in addition to CONNECT §8.
   not change this: the browser keeps that key in the same origin's
   storage (Chrome 159 writes its bytes to the origin's IndexedDB files),
   and any script in the origin can use it.
+- One origin runs at most one live session: two tabs running the same
+  stored session reuse a key and nonce, which gives away the frames sealed
+  under them (CONNECT §3). The binding cannot see another tab; the page
+  holds a Web Lock while it runs a session, as `web/README.md`'s Usage
+  block does.
 - The browser sends an `Origin` header naming the site with every
   cross-origin call: to the relay, with each mailbox operation and with the
   fetch of the gateway's key configuration. The relay sees the client

@@ -14,7 +14,10 @@
 //!   (`Store::open_file`): frames held at a restart are held again until
 //!   their retention ends. When the key file does not exist it is created
 //!   with mode 0600 and the store file emptied; a store file written under
-//!   another key stops the start (exit 2) and is left as it is.
+//!   another key stops the start (exit 2) and is left as it is. A store
+//!   file that is missing, empty or cut short inside its header while the
+//!   key file exists starts an empty store, and a `warning:` line on stderr
+//!   says so.
 //!
 //! The seed file holds the gateway's 32-byte X-Wing seed (§3.1), created
 //! with mode 0600 when it does not exist; without it a new key is made for
@@ -144,6 +147,16 @@ fn main() {
             } else {
                 let (s, l) = zeconnect_mailbox::Store::open_file(Path::new(p), &key, max_frames, retention)
                     .unwrap_or_else(|e| fail(&format!("cannot open {p}: {e}")));
+                if let Some(n) = l.short {
+                    let was = match n {
+                        0 => "missing or empty".to_owned(),
+                        n => format!("cut short inside its header ({n} of {} bytes)", zeconnect_mailbox::HEADER_LEN),
+                    };
+                    eprintln!(
+                        "warning: {p} was {was} while its key file exists: the store starts empty. \
+                         Unless the first start was stopped before it wrote the file, every frame it held is lost"
+                    );
+                }
                 kept = format!(", {} held again, {} expired, {} unopened", l.held, l.expired, l.unopened);
                 s
             }

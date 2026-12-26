@@ -387,6 +387,47 @@ fn a_store_key_file_keeps_frames_across_a_restart() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A store file cut inside its header, emptied or removed while its key
+/// file exists starts an empty store that serves, and is said on stderr. A
+/// first start, a restart over a whole file, and a start under a new key
+/// say nothing.
+#[test]
+fn a_store_file_cut_inside_its_header_is_said_aloud() {
+    let dir = std::env::temp_dir().join(format!("zc-storecut-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (store, key) = (dir.join("frames"), dir.join("store.key"));
+    let args = ["--store-file", &store.display().to_string(), "--store-key-file", &key.display().to_string()];
+    let frame = vec![7u8; zeconnect_mailbox::FRAME_LEN];
+    // What a start says before it listens, once it holds a frame it was given.
+    let start = |what: &str| {
+        let mut mailbox = Command::new(env!("CARGO_BIN_EXE_zeconnect-mailbox"));
+        let (c, port, said) = support::bound_after(mailbox.arg("127.0.0.1:0").args(args).stdout(Stdio::null()));
+        let _m = Kill(c);
+        let c = support::Client::new(&format!("http://127.0.0.1:{port}"));
+        assert!([201, 409].contains(&c.call(Op::Put, &[1; 16], &frame).0), "{what}: serves");
+        assert_eq!(c.call(Op::Get, &[1; 16], &[]), (200, frame.clone()), "{what}: serves");
+        said
+    };
+    assert_eq!(start("first start"), "");
+    assert_eq!(start("restart"), "");
+    let whole = std::fs::read(&store).unwrap();
+    for n in [zeconnect_mailbox::HEADER_LEN - 1, 16, 1, 0] {
+        std::fs::write(&store, &whole[..n]).unwrap();
+        let said = start("cut");
+        let was = if n == 0 { "was missing or empty".to_owned() } else { format!("header ({n} of 32 bytes)") };
+        assert!(said.starts_with("warning: ") && said.contains(&was) && said.contains("is lost"), "{n} bytes: {said:?}");
+        assert_eq!(start("restart after the cut"), "", "{n} bytes: said once");
+    }
+    std::fs::remove_file(&store).unwrap();
+    assert!(start("removed").contains("was missing or empty"));
+    // a new key starts a new store: nothing was kept to lose
+    std::fs::write(&store, &whole[..10]).unwrap();
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(start("new key"), "");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A gateway that answers every request with `status` and a Location to
 /// `target`, counting the requests `target` receives.
 fn redirecting_gateway(status: u16, target: &str) -> u16 {

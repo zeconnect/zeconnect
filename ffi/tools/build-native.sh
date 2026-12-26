@@ -41,7 +41,9 @@
 # Dart binding differs from the one the release library generates. It builds
 # a copy of core/ and ffi/ at /tmp/zeconnect-native-release: cargo hashes the
 # absolute path of core (outside ffi's workspace) into every symbol, so equal
-# bytes need an equal build path.
+# bytes need an equal build path. /tmp is every user's: the build makes that
+# directory for its user alone, and refuses one that is a symlink, another
+# user's, or writable by group or others (private-dir.sh).
 # `release-check` does the same without pinning, then compares: when the
 # pinned BUILD names these sources and this toolchain, every hash must match.
 # `stage` builds and stages, and packs, pins and compares nothing; it takes
@@ -288,10 +290,11 @@ verify_stage() {
 }
 
 # sync_build_copy: core/ and ffi/ of this checkout at $build_root/src, one
-# release build at a time.
+# release build at a time. $build_root is this user's alone, so the lock and
+# everything beside it are too.
 sync_build_copy() {
-  mkdir -p "$build_root"
-  if ! mkdir "$build_root/lock" 2> /dev/null; then
+  "$here/tools/private-dir.sh" "$build_root"
+  if ! mkdir -m 700 "$build_root/lock" 2> /dev/null; then
     echo "$build_root/lock exists: another release build is running, or one was stopped (remove it)" >&2
     exit 1
   fi
