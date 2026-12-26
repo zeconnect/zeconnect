@@ -86,12 +86,13 @@ void main() {
       var checked = 0;
       for (var i = 0; i < 400; i++) {
         final relay = 'https://${'h' * (1 + rnd.nextInt(192))}';
-        // CONNECT §6.2 rule 8 keeps controls (U+007F..=U+009F) and U+00AD
-        // out of a shown name; the rest of U+0041..=U+0840 is drawn.
+        // CONNECT §6.2 rule 8 keeps controls (U+007F..=U+009F), U+00AD and
+        // U+034F out of a shown name, and one of U+00A0 or U+061C alone is
+        // blank; the rest of U+0041..=U+0840 is drawn.
         int shown() {
           for (;;) {
             final c = 0x41 + rnd.nextInt(0x800);
-            if (!(c >= 0x7F && c <= 0x9F) && c != 0xAD) return c;
+            if (!(c >= 0x7F && c <= 0x9F) && ![0xA0, 0xAD, 0x34F, 0x61C].contains(c)) return c;
           }
         }
         final name = String.fromCharCodes(List.generate(1 + rnd.nextInt(100), (_) => shown()));
@@ -103,6 +104,15 @@ void main() {
         checked++;
       }
       expect(checked, greaterThan(300));
+    });
+
+    test('the core refuses an offer whose app name hides or draws nothing', () {
+      for (final name in ['A\u034Fpp', 'App\uFE0F', '\u3164', '\u2800', ' ']) {
+        expect(coreReads(builtOffer('https://relay.example', name)), isFalse, reason: name.runes.toString());
+      }
+      for (final name in ['App \u2764\uFE0F', 'A\u00A0pp']) {
+        expect(coreReads(builtOffer('https://relay.example', name)), isTrue, reason: name.runes.toString());
+      }
     });
   });
 

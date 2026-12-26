@@ -435,30 +435,75 @@ List<TxReport> txReports(
   ];
 }
 
-/// Whether CONNECT §6.2 rule 8 bars code point [c] from text a party
-/// shows: a control character (Cc), a line or paragraph separator, a
-/// bidirectional embedding, override or isolate, or an invisible character
-/// (core `check_shown_text`).
+/// Whether [c] is a character CONNECT §6.2 rule 8 bars from text a party
+/// shows wherever it stands (core `check_shown_text`): one that breaks,
+/// reorders or hides text.
 bool _barredFromShownText(int c) =>
     c <= 0x1F ||
     (c >= 0x7F && c <= 0x9F) ||
     c == 0xAD ||
+    c == 0x34F ||
+    (c >= 0x115F && c <= 0x1160) ||
+    (c >= 0x17B4 && c <= 0x17B5) ||
     c == 0x180E ||
     c == 0x200B ||
     (c >= 0x2028 && c <= 0x202E) ||
-    (c >= 0x2060 && c <= 0x2064) ||
-    (c >= 0x2066 && c <= 0x2069) ||
+    (c >= 0x2060 && c <= 0x206F) ||
+    c == 0x3164 ||
     c == 0xFEFF ||
-    (c >= 0xFFF9 && c <= 0xFFFB) ||
-    (c >= 0xE0000 && c <= 0xE007F);
+    c == 0xFFA0 ||
+    (c >= 0xFFF0 && c <= 0xFFFB) ||
+    (c >= 0x1BCA0 && c <= 0x1BCA3) ||
+    (c >= 0x1D173 && c <= 0x1D17A) ||
+    (c >= 0xE0000 && c <= 0xE00FF) ||
+    (c >= 0xE01F0 && c <= 0xE0FFF);
 
-/// [s] as a §6.3 reason: every character rule 8 bars from shown text
-/// becomes a space (the core refuses a result carrying one), then the text
-/// is cut to 200 bytes of UTF-8 on a character boundary.
-String clipReason(String s) {
-  if (s.runes.any(_barredFromShownText)) {
-    s = String.fromCharCodes(s.runes.map((c) => _barredFromShownText(c) ? 0x20 : c));
+bool _variationSelector(int c) =>
+    (c >= 0x180B && c <= 0x180D) ||
+    c == 0x180F ||
+    (c >= 0xFE00 && c <= 0xFE0F) ||
+    (c >= 0xE0100 && c <= 0xE01EF);
+
+/// Whether [base] is one of the bases rule 8 lists for the variation selector
+/// [selector].
+bool _varies(int base, int selector) {
+  if (selector <= 0x180F) return base >= 0x1820 && base <= 0x18AA;
+  if (selector <= 0xFE0F) {
+    return base == 0x23 ||
+        base == 0x2A ||
+        (base >= 0x30 && base <= 0x39) ||
+        base == 0xA9 ||
+        base == 0xAE ||
+        (base >= 0x1000 && !_blank(base) && !_variationSelector(base));
   }
+  return (base >= 0x3400 && base <= 0x4DBF) ||
+      (base >= 0x4E00 && base <= 0x9FFF) ||
+      (base >= 0xFA0E && base <= 0xFA29) ||
+      (base >= 0x20000 && base <= 0x3FFFF);
+}
+
+/// The characters of rule 8 that draw nothing, from U+1000 on.
+bool _blank(int c) =>
+    c == 0x1680 ||
+    (c >= 0x2000 && c <= 0x200A) ||
+    (c >= 0x200C && c <= 0x200F) ||
+    c == 0x202F ||
+    c == 0x205F ||
+    c == 0x2800 ||
+    c == 0x3000;
+
+/// [s] as a §6.3 reason: every character rule 8 bars from shown text, a
+/// variation selector without its base among them, becomes a space (the core
+/// refuses a result carrying one), then the text is cut to 200 bytes of UTF-8
+/// on a character boundary.
+String clipReason(String s) {
+  final shown = <int>[];
+  for (final c in s.runes) {
+    final barred =
+        _barredFromShownText(c) || (_variationSelector(c) && !(shown.isNotEmpty && _varies(shown.last, c)));
+    shown.add(barred ? 0x20 : c);
+  }
+  s = String.fromCharCodes(shown);
   final b = utf8.encode(s);
   if (b.length <= 200) return s;
   var n = 200;

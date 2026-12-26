@@ -648,12 +648,19 @@ class WalletConnector extends ChangeNotifier {
   List<IncomingAccessRequest> get accessRequests => List.unmodifiable(_accessRequests);
 
   /// SignInRequests waiting for the person, oldest first (ACCESS §5); answer
-  /// with [answerSignIn]. Never one past its `expires`, which the next [poll]
-  /// answers declined, nor one the core has forgotten: a session holds 16 open
+  /// with [answerSignIn]. Never one past its `expires`, nor one ending later
+  /// than the core signs (ACCESS §5.3), which the next [poll] answers declined, nor one the core has forgotten: a session holds 16 open
   /// queries, and another forgets the oldest (CONNECT §6.4).
   List<IncomingSignIn> get signInRequests => List.unmodifiable(_signIns.where((r) => !_lapsed(r)));
 
-  bool _lapsed(IncomingSignIn r) => _clock() > r.request.expires;
+  /// How far past the wallet's clock a sign-in the core signs may end: 24 hours
+  /// and 300 s (ACCESS §5.3).
+  static const _signInMaxAhead = 86700;
+
+  bool _lapsed(IncomingSignIn r) {
+    final now = _clock();
+    return now > r.request.expires || r.request.expires - now > _signInMaxAhead;
+  }
 
   /// Drops the sign-ins [s] holds no open query for.
   void _dropForgottenSignIns(Session s) {
@@ -662,7 +669,8 @@ class WalletConnector extends ChangeNotifier {
     _signIns.removeWhere((r) => !open.contains(r.queryIdHex));
   }
 
-  /// Queues a decline of each sign-in past its `expires` (ACCESS §5.3).
+  /// Queues a decline of each sign-in the core cannot sign for its `expires`
+  /// (ACCESS §5.3).
   Future<void> _declineLapsedSignIns() async {
     final s = _session;
     if (s == null || _revoke != null) return;

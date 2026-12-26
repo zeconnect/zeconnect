@@ -359,6 +359,33 @@ void main() {
     app.close();
   });
 
+  test('a sign-in ending later than the core signs is declined and never offered', () async {
+    final (w, app, _) = await paired();
+    await grant(w, app, AccessModule.signIn, AccessModule.signIn);
+    SignInRequest ending(int ahead) => SignInRequest(
+        queryId: Uint8List(16),
+        origin: 'https://explorer.example',
+        nonce: Uint8List.fromList(List.filled(32, 2)),
+        issuedAt: now + ahead - 86400,
+        expires: now + ahead,
+        algs: const [1]);
+    var offered = 0;
+    w.addListener(() => offered += w.signInRequests.length);
+    await put(app, app.session!.requestSignIn(ending(86701)).outgoing);
+    expect((await answerOf(w, app) as EventSignIn).outcome, isA<SignInOutcomeDeclined>());
+    expect(offered, 0);
+    // the last second the core signs: offered, and signed
+    final q = app.session!.requestSignIn(ending(86700));
+    await put(app, q.outgoing);
+    await pollUntil(w, () => w.signInRequests.isNotEmpty);
+    expect(await w.answerSignIn(q.queryId, approved: true, seed: seed), isA<Done<void>>());
+    Event? ev;
+    while ((ev = await app.nextEvent()) is EventSignInPending) {}
+    expect((ev as EventSignIn).outcome, isA<SignInOutcomeSigned>());
+    w.dispose();
+    app.close();
+  });
+
   test('sign-in: approved signs for the origin, declined answers declined, a seed only to sign', () async {
     final (w, app, _) = await paired();
     await grant(w, app, AccessModule.signIn, AccessModule.signIn);

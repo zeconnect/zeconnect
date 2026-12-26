@@ -1,8 +1,8 @@
 // The records and answers of lib/src/records.dart: pure functions, no
 // native library.
-import 'dart:typed_data';
-
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zeconnect_wallet/src/state.dart' show WalletState;
@@ -228,12 +228,36 @@ void main() {
       const barred = [
         0x00, 0x0A, 0x1F, 0x7F, 0x85, 0x9F, 0xAD, 0x180E, 0x200B, 0x2028, 0x2029, //
         0x202A, 0x202E, 0x2060, 0x2064, 0x2066, 0x2069, 0xFEFF, 0xFFF9, 0xFFFB, 0xE0000, 0xE007F,
+        0x34F, 0x2065, 0x3164, 0x180B, 0xFE0F, 0xE0100,
       ];
       for (final c in barred) {
         expect(clipReason('a${String.fromCharCode(c)}b'), 'a b', reason: c.toRadixString(16));
       }
-      const kept = 'ab\u061C\u200C\u200D\u200E\u200F\u00A0\u2065\u2070é😀';
+      const kept = 'ab\u061C\u200C\u200D\u200E\u200F\u00A0\u2070é😀 \u2764\uFE0F 1\uFE0F\u20E3 \u8FBB\u{E0101}';
       expect(clipReason(kept), kept);
+    });
+    test('a reason is what the core\'s shown-text cases allow', () {
+      final v = jsonDecode(File('../../core/tests/vectors/shown-text.json').readAsStringSync()) as Map<String, dynamic>;
+      final cases = (v['cases'] as List).cast<Map<String, dynamic>>();
+      expect(cases.map((c) => c['characters']).toSet(), {true, false});
+      for (final c in cases) {
+        final text = c['text'] as String;
+        final clipped = clipReason(text);
+        expect(clipped == text, c['characters'], reason: '${c['why']}');
+        expect(clipReason(clipped), clipped, reason: '${c['why']}');
+      }
+      for (final [int from, int to] in (v['always_barred'] as List).map((r) => (r as List).cast<int>())) {
+        for (var r = from; r <= to; r++) {
+          expect(clipReason('a${String.fromCharCode(r)}b'), 'a b', reason: r.toRadixString(16));
+        }
+        for (final r in [from - 1, to + 1]) {
+          if (r < 0) continue;
+          final s = 'a${String.fromCharCode(r)}b';
+          final listed = [...v['always_barred'] as List, ...v['variation_selectors'] as List]
+              .any((e) => r >= (e as List)[0] && r <= e[1]);
+          expect(clipReason(s) == s, !listed, reason: r.toRadixString(16));
+        }
+      }
     });
   });
 
