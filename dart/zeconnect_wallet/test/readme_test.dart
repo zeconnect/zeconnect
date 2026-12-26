@@ -1,6 +1,7 @@
-// The README's code blocks under "Quick start" and "Access modules" are
-// example/lib/wallet_session.dart and example/lib/access.dart, which the
-// analyzer and the example's builds compile: they must not drift apart.
+// The README's code blocks under "Quick start", "Answer status queries" and
+// "Access modules" are example/lib/wallet_session.dart, status.dart and
+// access.dart, which the analyzer and the tests compile: they must not drift
+// apart.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +19,10 @@ void main() {
 
   test('the README quick start is example/lib/wallet_session.dart verbatim', () {
     expect(block(readme, '## Quick start'), File('example/lib/wallet_session.dart').readAsStringSync());
+  });
+
+  test('the README status queries are example/lib/status.dart verbatim', () {
+    expect(block(readme, '## 8. Answer status queries'), File('example/lib/status.dart').readAsStringSync());
   });
 
   test('the README access block is example/lib/access.dart verbatim', () {

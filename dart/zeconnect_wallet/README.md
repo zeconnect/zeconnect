@@ -603,8 +603,8 @@ final connector = WalletConnector(
     lifecycle: true,      // you honour end times and withdrawals (section 7); needs queries
   ),
   store: SecureWalletStore('zeconnect.app1'),
-  requestStatus: myRequestStatus, // required when queries is true
-  txStatus: myTxStatus,           // required when queries is true
+  requestStatus: (id) => myRequestStatus(wallet, id), // required when queries is true
+  txStatus: (txids) => myTxStatus(wallet, txids),     // required when queries is true
   recordedAnswer: myRecordedAnswer, // required when lifecycle is true (section 7)
 );
 
@@ -954,41 +954,41 @@ queried txid or send it; matched unreversed, every transaction reads as
 `absent`.
 
 ```dart
-Future<RequestReport> myRequestStatus(Uint8List requestId) async {
-  final rec = await myWallet.recordForRequest(requestId); // what you stored when you answered
-  if (rec == null) return const RequestReport(RequestState.unknown); // the connector says waiting when it still is
-  if (!rec.signed) {
-    return RequestReport(rec.declined ? RequestState.declined : RequestState.notBuilt);
-  }
-  final tx = await myWallet.findTx(rec.txid); // throws if the history cannot be read
-  if (tx == null) return RequestReport(RequestState.builtUnsent, txid: rec.txid);
-  if (tx.minedHeight > 0) {
-    return RequestReport(RequestState.mined, txid: rec.txid, height: tx.minedHeight);
-  }
-  if (tx.expired) return RequestReport(RequestState.expired, txid: rec.txid);
-  return RequestReport(RequestState.broadcast, txid: rec.txid);
+import 'dart:typed_data';
+
+import 'package:zeconnect_wallet/zeconnect_wallet.dart';
+
+/// What the wallet already has, for the two status queries.
+abstract class MyStatusWallet {
+  /// What you recorded for this request: signing before you signed, and
+  /// `recordFor(answer)` with each answer. Null when you decided nothing.
+  Future<RequestRecord?> recordOf(Uint8List requestId);
+
+  /// The account's transactions by id, lower-case hex in explorer byte
+  /// order; throws when they cannot be read.
+  Future<Map<String, HistoryTx>> history();
+
+  /// Scanned to the chain tip, with no block left out.
+  Future<bool> fullyScanned();
 }
 
-Future<List<TxReport>> myTxStatus(List<Uint8List> txids) async {
-  if (!await myWallet.fullyScanned()) return [for (final _ in txids) TxReport.unread];
-  final out = <TxReport>[];
-  for (final id in txids) {
-    final tx = await myWallet.findTx(id);
-    if (tx == null) {
-      out.add(const TxReport(TxState.absent));
-      continue;
-    }
-    final received = tx.balanceChange > 0 ? tx.balanceChange : 0;
-    out.add(tx.minedHeight > 0
-        ? TxReport(TxState.mined, height: tx.minedHeight, receivedZat: received)
-        : TxReport(tx.expired ? TxState.expired : TxState.waiting, receivedZat: received));
-  }
-  return out;
+Future<RequestReport> myRequestStatus(MyStatusWallet wallet, Uint8List requestId) async =>
+    requestReport(await wallet.recordOf(requestId), wallet.history);
+
+Future<List<TxReport>> myTxStatus(MyStatusWallet wallet, List<Uint8List> txids) async {
+  final scanned = await wallet.fullyScanned();
+  return txReports(txids, fullyScanned: scanned, history: scanned ? await wallet.history() : const {});
 }
 ```
 
-Return a swap's `SwapDeposit` as `RequestReport(deposit: ...)`, exactly as its
-answer carried it.
+Section 5 passes both to the connector. `requestReport` and `txReports` give
+the answers of the table below. If you write your own: a
+request you recorded as signing is `builtUnsent`, and so is one whose
+broadcast did not succeed while its transaction is unmined in your history. A
+wallet's history holds a transaction it built whether or not it reached the
+network, so finding it there is not a broadcast. Return a swap's
+`SwapDeposit` as `RequestReport(deposit: ...)`, exactly as its answer
+carried it.
 
 A doubt must end (CONNECT §6.3): `settleDoubt` does it for a record that kept a
 `SigningWindow`, once you scanned past the last height the transaction could be
