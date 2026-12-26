@@ -114,6 +114,8 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
     if (!mounted) return;
     switch (e) {
       case HandoffOffer():
+        // The wallet was locked while the session opened.
+        if (!_handoff.usable) return _handoff.holdOffer(e);
         await _pair(() => _handoff.pair(e));
       case HandoffRefusal(cause: ConcurrentOffers()):
         await _handoff.refuseConcurrentOffers();
@@ -266,12 +268,17 @@ class _ConnectScreenState extends State<ZeconnectConnectScreen> {
       case WalletPhase.confirming when c.handoff:
         final left = c.approveSecondsLeft ?? 0;
         final clock = '${left ~/ 60}:${(left % 60).toString().padLeft(2, '0')}';
-        final source = _target ?? s.anAppOnThisPhone;
+        final target = _target ?? '';
+        // Android says which app handed the offer over; on iOS the host is the
+        // offer's own word (§2.2).
+        final source = _session.returnPackage == null
+            ? s.claimsToBe(target, _walletName)
+            : s.openedFrom(target.isEmpty ? s.anAppOnThisPhone : target, _walletName);
         return [
           Text(s.approveAppQuestion(c.app?.appName ?? s.theApp, _walletName),
               textAlign: TextAlign.center, style: t.textTheme.titleLarge),
           const SizedBox(height: 12),
-          Text(s.openedFrom(source.isEmpty ? s.anAppOnThisPhone : source, _walletName),
+          Text(source,
               key: ZeconnectKeys.openedFrom, textAlign: TextAlign.center, style: t.textTheme.bodyLarge),
           const SizedBox(height: 24),
           ConsentButton(

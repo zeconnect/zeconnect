@@ -47,6 +47,9 @@ abstract class MyProposal {
 
   /// Each payment output, (address, zatoshi), as the wallet read the URI.
   List<(String, BigInt)> get outputs;
+
+  /// The memo text sent with each of [outputs], in that order; null for none.
+  List<String?> get memos;
 }
 
 /// The screens' hooks into the wallet.
@@ -60,8 +63,9 @@ class MyWalletUi extends ZeconnectWalletUi {
   @override
   Future<PreparedPayment> preparePayment(IncomingRequest request, String account) async {
     final p = await wallet.propose(account, request.uri);
-    // §6.2 rule 9: the wallet's reading must be the payments the core checked.
-    final mismatch = outputsMismatch(request.payments, p.outputs);
+    // §6.2 rules 9 and 13: the wallet's reading must be the payments, and the
+    // memos, that the core checked and the review shows.
+    final mismatch = outputsMismatch(request.payments, p.outputs, memos: p.memos);
     if (mismatch != null) {
       await wallet.discard(p);
       throw CannotPay(mismatch);
@@ -139,12 +143,17 @@ why.
 
 Call `session.pause()` when the wallet locks and `session.openForRequests()`
 when it unlocks, and return false from the surfacer's `canSurface` while
-locked; an offer handed over meanwhile waits until it turns true. Open
+locked. An offer another app hands over while the session is paused or
+`canSurface` is false starts no pairing, also with Connect an app open: it
+waits, and pairs within a second of the wallet being usable again, or is
+refused as expired if its end passed meanwhile. Open
 Connect an app from your own screens with
 `ZeconnectRequestSurfacer.openConnect(context)`. A wake from the app
 (§2.2), or the wallet coming to the front, reads the mailbox: the pairing
-in progress, or the paired app's requests. `openForRequests()` also sends
-what waited while the wallet was offline, such as a disconnect.
+in progress, or the paired app's requests. Any app can send a wake: however
+many arrive, one read waits, and an approval, an answer or a disconnect goes
+before it. `openForRequests()` also sends what waited while the wallet was
+offline, such as a disconnect.
 
 The screens draw only from the app's `Theme` (Material widgets, the
 `ColorScheme` and `TextTheme`) and bring no fonts, colours or assets.
@@ -167,17 +176,34 @@ What a wallet that adopts this must do, beyond the hooks below:
   | `bool fullyScanned(String account)` | scanned to the chain tip |
   | `Future<int> scannedTo(String account)` | the height up to which no block is missing |
   | `Future<int> expiryHeight(String account)` | the expiry height of a transaction built now |
-  | `Future<List<MinedPayment>> paying(String account, List<(String, int)> outputs)` | the mined transactions, `(txid:, height:)`, that pay every one of these addresses and zatoshi |
+  | `Future<List<MinedPayment>> paying(String account, List<(String, int)> outputs)` | the mined transactions, `(txid:, height:)`, that pay every one of these addresses and zatoshi, matched by receiver |
 
   The last three settle a request whose signing was cut off (§6.3, "Doubt
   ends"). Nothing is signed when `expiryHeight` throws or is not above
   `scannedTo`. Never build a transaction without an expiry height for a
   request.
+
+  `paying` gets the addresses the request named. Do not compare them as text:
+  a transaction pays one receiver of a Unified Address, and after a rescan
+  your history may hold that receiver alone. Compare the Orchard receiver of
+  the address, or a swap's transparent deposit address, with the receiver each
+  output paid. An empty list tells the app that the request was not paid.
 - **Send.** Build nothing and sign nothing outside the `send` you return: it
   runs only after the request passed the one gate that stops an expired,
   withdrawn, answered or ended request.
 - **Memos.** Send each payee the `memo` in `request.payments`, which the review
-  shows whole, and no other.
+  shows whole, and no other. When you build from `request.uri` with your own
+  ZIP 321 reader, pass the memo texts it read to `outputsMismatch(memos: ...)`,
+  as the quick start does.
+- **Relay.** Without a relay of its own, the wallet's IP address goes to the
+  relay the app named in its offer, and so to whoever runs it: the app's
+  operator can. They learn the address and when the wallet is in use, for as
+  long as the pairing lasts. Pass `ohttpRelay: 'https://...'` to
+  `ZeconnectSession`, a relay you chose; every mailbox operation then goes to
+  it and none to the app's. Section 7 says what it must do.
+- **Overlays (Android).** Another app allowed to draw over others can cover
+  what an approval screen says and leave its button to be tapped. The package
+  does not change your window: protect it in your activity, below.
 - **Swaps.** Give `SwapDeposit.quoted`, the amount the quote delivers, when you
   know it. The review shows it beside the amount the app says is owed.
 - **Erasing.** Before the wallet or the pairing's account is erased, await
@@ -186,12 +212,42 @@ What a wallet that adopts this must do, beyond the hooks below:
   stored and still to be sent: keep the store, and call `openForRequests()`,
   until `session.connector!.outboxLength` is 0.
 
+Against overlays, in the activity that holds the approval screens, with
+`<uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />`
+in your manifest:
+
+```kotlin
+import android.os.Build
+import android.os.Bundle
+import io.flutter.embedding.android.FlutterActivity
+
+class MainActivity : FlutterActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Android 12 and later: no other app's overlay is drawn over this window.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
+        // Every version: a tap where another app's window covers this one is dropped.
+        window.decorView.filterTouchesWhenObscured = true
+    }
+}
+```
+
+What the session keeps in `SecretStrings` while a pairing lasts: the pairing,
+its account, and a record of each request it answered. The record of a request
+that may stand for a built or sent transaction stays until the pairing ends. Of
+the requests that ended with nothing signed, the latest 2048 records stay; asked
+about an older one, the wallet answers that it holds no record of it, which
+tells the app that it is never paid (CONNECT §6.4). When the pairing ends, by
+either side, the account and every record are deleted. What stays then, until
+it is done, is each frame still to be sent, such as the disconnect, and the id
+of each mailbox frame still to be deleted.
+
 What the hooks of `ZeconnectWalletUi` do:
 
 | Hook | Required | What it does |
 |---|---|---|
 | `accountId` | yes | The account a new pairing pays from; null while none is open. |
-| `preparePayment` | yes | Proposes, unsigned, one transaction paying exactly the request (§6.2 rule 9); returns its fee, its total, `send` and `release`. Throw `CannotPay(reason)` when the wallet cannot build exactly that transaction, for example when `outputsMismatch` finds that the wallet's own ZIP 321 reader reads other payments. |
+| `preparePayment` | yes | Proposes, unsigned, one transaction paying exactly the request (§6.2 rule 9); returns its fee, its total, `send` and `release`. Throw `CannotPay(reason)` when the wallet cannot build exactly that transaction, for example when `outputsMismatch` finds that the wallet's own ZIP 321 reader reads other payments or memos. |
 | `prepareSwap` | with `swaps` | Resolves the request's CAIP-19 `asset` against your provider's assets, exactly one or `CannotPay` (SWAP §2 rule 3), and takes a quote sending exactly `zat` (rule 5); returns the `SwapDeposit`, your own name for the asset (`assetName`, e.g. `USDC on Base`), the quoted receipt, fee, total, the quote's expiry, `send` and `release`. |
 | `formatZat` | no | An amount for display; exact decimal ZEC by default. |
 | `scanOffer` | no | The wallet's scanner; without it only the field to paste a code into is shown. |
@@ -254,15 +310,22 @@ What `SessionHandoff` does, so the wallet does not:
   only while nothing is paired or pairing.
 - The wake of message 1 goes to the app as soon as it is set; a wake from
   the app, or the wallet coming to the front, reads the next frame.
-- The approval screen names the app it returns to: the launching
-  package's label on Android, the return link's host on iOS. Approving
-  returns to that app.
+- The approval screen says what the wallet knows of the app. On Android the
+  system names the launching package: "Opened from Label (package)", where the
+  only brackets are the package's (`launcherName`). On iOS nothing says who
+  sent the offer, which may come from a link in a message or on a web page:
+  the return link's host is shown as the app's own claim ("This app says it is
+  app.example. My Wallet cannot check that."). Both tell the person to approve
+  only if they just tapped Connect in that app. Approving returns to the
+  package, or opens the return link.
 - A wake that reaches no app drops the pairing; a return that reaches no
   app removes the approved one. Both say so on Connect an app.
 
 A wallet with its own screens uses `SessionHandoff` directly: its
 `events` carry offers and refusals, `pair` and `confirm` pair and return,
-and `returnTarget` names the app.
+and `returnTarget` names the app, on iOS only as the app's own claim. Pass
+`usable`, false while the wallet is locked: an offer reaches `events` only
+while it is true and the session is not paused.
 
 Android: nothing to add. The package's manifest, merged into your app's,
 declares an exported activity for `zeconnect.action.PAIR` and a `<queries>`
@@ -728,9 +791,13 @@ mailbox for the pairing in progress. Until `onForeground()` the pairing
 reads nothing more.
 
 Once `phase` is `confirming`, `connector.handoff` says which screen to show.
-When it is set, show `connector.app!.appName` and the return target (iOS:
-the host of `connector.app!.returnLink`; Android: the launching package's
-label, `ZeconnectHandoff.instance.appLabel(package)`) with Approve and Reject, and no code. Show the time left on the
+When it is set, show `connector.app!.appName` and the return target with
+Approve and Reject, and no code. On Android the target is
+`launcherName(await ZeconnectHandoff.instance.appLabel(package), package)`, the
+launching package's label and the package. On iOS it is the host of
+`connector.app!.returnLink`, which the offer's sender wrote: show it as the
+app's claim, never as where the offer came from. Say on both that the person
+approves only if they just tapped Connect in that app. Show the time left on the
 Approve button: `connector.approveSecondsLeft` counts down from
 `approveTimeout` (120 s by default) after the offer was read, never past
 the offer's expiry, and past
@@ -800,9 +867,11 @@ on that route (or `WalletConnector(httpClient: ...)` one client), which each
 connection closes when it ends. The client must not follow redirects: a
 3xx, or an answer that reports another final URL than the request's, is a
 lost answer. The relay sees every request's address and
-time. The relay in the offer is the app's, so by default one relay sees both
-the app and the wallet; pass `ZeconnectSession(ohttpRelay: 'https://...')` a
-relay you chose to keep them apart. It must forward to any directory that
+time. The relay in the offer is the app's choice, so without a relay of its own
+the wallet's IP address goes to the relay the app named, which sees both the app
+and the wallet. Set your own with
+`ZeconnectSession(ohttpRelay: 'https://...')` (or
+`WalletConnector(ohttpRelay: ...)`), a relay you chose, to keep them apart. It must forward to any directory that
 opts in, at `{ohttpRelay}/{directory}`, answer a GET there with the
 directory's key configuration (payjoin-mailroom's relay offers only a tunnel
 for that, which this package does not open), and be run by neither the

@@ -75,7 +75,17 @@ final class RequestRecord {
   /// Kept while it is not known whether a transaction was signed, or which:
   /// [settleDoubt] ends that. Null in a record written without it, whose
   /// doubt stays.
+  /// A doubt settled as not built keeps it too: a transaction was perhaps
+  /// signed.
   final SigningWindow? window;
+
+  /// The request ended and no transaction was signed for it: the only records
+  /// [RequestRecords.dropOldUnsigned] drops.
+  bool get neverSigned =>
+      (state == RecordState.declined || state == RecordState.notBuilt) &&
+      txid == null &&
+      deposit == null &&
+      window == null;
 
   /// Signing began and no transaction id is known.
   bool get inDoubt =>
@@ -123,6 +133,27 @@ final class RequestRecords {
   final Map<String, RequestRecord> byId;
 
   RequestRecord? operator [](Uint8List requestId) => byId[hexOf(requestId)];
+
+  /// The [RequestRecord.neverSigned] records kept, the latest decided. A
+  /// session remembers the last 1024 request ids it received (CONNECT §6.2
+  /// rule 11) and holds at most 1024 undecided (rule 12), so of 2048 requests
+  /// decided after another at least 1024 also arrived after it: a request
+  /// whose record is dropped is one the session no longer remembers. A status
+  /// query about it is then answered unknown, which tells the app what the
+  /// record did: this wallet never pays it (§6.4).
+  static const unsignedKept = 2048;
+
+  /// Drops the oldest [RequestRecord.neverSigned] records past
+  /// [unsignedKept], but none whose request [pending] says still waits for its
+  /// result: that one is answered from its record.
+  void dropOldUnsigned({required bool Function(String idHex) pending}) {
+    final unsigned = [
+      for (final e in byId.entries)
+        if (e.value.neverSigned) e.key,
+    ];
+    if (unsigned.length <= unsignedKept) return;
+    unsigned.take(unsigned.length - unsignedKept).where((id) => !pending(id)).toList().forEach(byId.remove);
+  }
 
   String encode() => jsonEncode({
         'v': 1,
@@ -174,27 +205,46 @@ Uint8List? txidBytes(String? hex) {
 /// from the payments the core checked, or null when they are the same
 /// payments (§6.2 rule 9: each address its amount, one output per payment).
 /// Compared as multisets: order carries no meaning in a ZIP 321 request.
+///
+/// [memos] holds the memo text the wallet will send with each of [read], in
+/// that order, null for none: each payee must get the memo the review shows
+/// (§6.2 rule 13). Texts that make the same ZIP 302 memo are equal: null and
+/// an empty text, and a text with and without the zero bytes that pad it.
+/// Without [memos] they are not compared: only for a wallet that sends the
+/// memos of [requested] themselves. Throws [ArgumentError] when the lists
+/// differ in length.
 String? outputsMismatch(
   List<CheckedPayment> requested,
-  List<(String, BigInt)> read,
-) {
+  List<(String, BigInt)> read, {
+  List<String?>? memos,
+}) {
+  if (memos != null && memos.length != read.length) {
+    throw ArgumentError.value(memos.length, 'memos', 'one for each output read');
+  }
   if (requested.length != read.length) {
     return 'The wallet reads ${read.length} payments in this request, '
         'the app sent ${requested.length}.';
   }
-  final want = <String, int>{};
+  final want = <(String, String), List<String>>{};
   for (final p in requested) {
-    final k = '${p.address} ${p.amountZat}';
-    want[k] = (want[k] ?? 0) + 1;
+    (want[(p.address, '${p.amountZat}')] ??= []).add(_memoText(p.memo));
   }
-  for (final (address, zat) in read) {
-    final k = '$address $zat';
-    final n = want[k] ?? 0;
-    if (n == 0) return 'The wallet reads a payment the app did not send.';
-    want[k] = n - 1;
+  var memo = false;
+  for (final (i, (address, zat)) in read.indexed) {
+    final left = want[(address, '$zat')] ?? const [];
+    if (left.isEmpty) return 'The wallet reads a payment the app did not send.';
+    if (memos == null) {
+      left.removeLast();
+    } else if (!left.remove(_memoText(memos[i]))) {
+      left.removeLast();
+      memo = true;
+    }
   }
-  return null;
+  return memo ? 'The wallet reads another memo than the app sent.' : null;
 }
+
+/// [memo] without the zero bytes that pad a ZIP 302 memo; empty for none.
+String _memoText(String? memo) => (memo ?? '').replaceFirst(RegExp('\u0000+\$'), '');
 
 /// How a send ended, in the terms the answer depends on.
 enum SendEnd {
@@ -321,7 +371,7 @@ Future<RequestRecord> settleDoubt(
       if (t.height > w.from && txidBytes(t.txid) != null && !claimed(t.txid.toLowerCase())) t,
   ]..sort((a, b) => a.height.compareTo(b.height));
   return found.isEmpty
-      ? const RequestRecord(RecordState.notBuilt)
+      ? RequestRecord(RecordState.notBuilt, window: w)
       : RequestRecord(RecordState.broadcast, txid: found.first.txid.toLowerCase(), deposit: rec.deposit);
 }
 

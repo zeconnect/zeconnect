@@ -58,7 +58,17 @@ abstract interface class WalletLedger {
   /// (address, zatoshi), each by an output of its own. Asked only to settle a
   /// request whose signing outcome is unknown, once the account is scanned
   /// past the height it could be mined at: an empty list tells the app it was
-  /// not paid. Throw when the outputs of a sent transaction cannot be read.
+  /// not paid, and it may then ask for the payment again.
+  ///
+  /// An address is the one the request named, a Unified Address with every
+  /// receiver its owner chose, or a swap's transparent deposit address. Match
+  /// by receiver, never by comparing text: a transaction pays one receiver of a
+  /// Unified Address, and a wallet that found it by a scan or a rescan holds
+  /// that receiver alone, encoded as an address of its own. An output pays
+  /// (address, zatoshi) when its receiver is the Orchard receiver of that
+  /// address, or the same transparent address, and its value is that amount.
+  /// Throw when the outputs of a sent transaction cannot be read, or its
+  /// receivers cannot be told.
   Future<List<MinedPayment>> paying(String account, List<(String, int)> outputs);
 }
 
@@ -135,10 +145,15 @@ final class _SecretBlobStore implements WalletStore {
 /// [put] and [clear] take turns in call order: a [put] reads, changes and
 /// writes the whole blob, so one that overlapped another would write back
 /// a blob without the other's record.
+///
+/// Records of requests that ended unsigned are bounded
+/// ([RequestRecords.dropOldUnsigned]); [pending] says which requests, by id
+/// hex, still wait for their result.
 final class RecordStore {
-  RecordStore(this._s, this._key);
+  RecordStore(this._s, this._key, {bool Function(String idHex)? pending}) : _pending = pending ?? ((_) => false);
   final SecretStrings _s;
   final String _key;
+  final bool Function(String idHex) _pending;
   Future<void> _tail = Future.value();
 
   /// Throws when the store cannot be read or holds a blob this version
@@ -152,8 +167,10 @@ final class RecordStore {
   /// finished. Throws what the store throws; later calls still run.
   Future<void> put(Uint8List requestId, RequestRecord rec) => _inTurn(() async {
         final all = await load();
-        all.byId[hexOf(requestId)] = rec;
-        await _s.write(_key, all.encode());
+        final key = hexOf(requestId);
+        all.byId.remove(key); // the latest decided is the last
+        all.byId[key] = rec;
+        await _write(all);
       });
 
   /// Records [rec] unless [requestId] has a record already, and returns the
@@ -163,9 +180,14 @@ final class RecordStore {
     await _inTurn(() async {
       final all = await load();
       stands = all.byId.putIfAbsent(hexOf(requestId), () => rec);
-      if (identical(stands, rec)) await _s.write(_key, all.encode());
+      if (identical(stands, rec)) await _write(all);
     });
     return stands;
+  }
+
+  Future<void> _write(RequestRecords all) {
+    all.dropOldUnsigned(pending: _pending);
+    return _s.write(_key, all.encode());
   }
 
   /// Deletes every record once every earlier [put] and [clear] has finished.
@@ -204,7 +226,8 @@ class ZeconnectSession extends ChangeNotifier {
   /// what it returns. Without it each connection uses a direct `http.Client`.
   /// [ohttpRelay] is the URL of the wallet's own Oblivious HTTP relay, one that
   /// forwards to any directory that opts in; every mailbox operation goes to it
-  /// and none to the relay an app's offer names (CONNECT §3.1).
+  /// and none to the relay an app's offer names (CONNECT §3.1). Without it the
+  /// wallet's IP address goes to the relay each app named.
   ZeconnectSession({
     required this.hello,
     required SecretStrings secrets,
@@ -218,8 +241,9 @@ class ZeconnectSession extends ChangeNotifier {
         _ohttpRelay = ohttpRelay == null ? null : checkOwnRelay(ohttpRelay),
         _secrets = secrets,
         _libraryLoaded = libraryLoaded ?? (() => zeconnectLoaded),
-        _httpClient = httpClient,
-        records = RecordStore(secrets, keys.records);
+        _httpClient = httpClient {
+    records = RecordStore(secrets, keys.records, pending: (id) => _connector?.isPending(id) ?? true);
+  }
 
   final WalletHello? Function() hello;
   final WalletLedger? ledger;
@@ -229,7 +253,7 @@ class ZeconnectSession extends ChangeNotifier {
   final http.Client Function()? _httpClient;
   final String? _ohttpRelay;
   final int Function()? _clock;
-  final RecordStore records;
+  late final RecordStore records;
 
   WalletConnector? _connector;
   Future<void>? _opening;
@@ -276,6 +300,19 @@ class ZeconnectSession extends ChangeNotifier {
   int _reviewsOpen = 0;
   bool _disposed = false;
 
+  /// The store may hold the account and the records of a pairing: they go when
+  /// it ends ([_forgetPairing]).
+  bool _keepsPairing = false;
+
+  /// [_forgetPairing] under way, and how many have begun: a payment that began
+  /// before one records nothing after it.
+  Future<void>? _forgetting;
+  int _forgotten = 0;
+
+  /// Approvals, answers and disconnects under way. A wake waits for them.
+  int _deciding = 0;
+  bool _wakeWaits = false;
+
   /// The package a handed-over pairing returns to on approval (Android).
   String? returnPackage;
 
@@ -284,7 +321,9 @@ class ZeconnectSession extends ChangeNotifier {
   Future<void> ensureOpen() async {
     final holds = _holds;
     await _ensureOpen();
-    if (holds == _holds) _startPolling(untilIdle: false);
+    if (holds != _holds) return;
+    _resume();
+    _startPolling(untilIdle: false);
   }
 
   /// Opens the stored pairing, if any, and polls while one is stored or a
@@ -293,9 +332,22 @@ class ZeconnectSession extends ChangeNotifier {
   Future<void> openForRequests() async {
     final holds = _holds;
     await _ensureOpen();
+    if (holds != _holds) return;
+    _resume();
     final c = _connector;
-    if (holds != _holds || c == null || !_busy(c)) return;
+    if (c == null || !_busy(c)) return;
     _startPolling(untilIdle: true);
+  }
+
+  /// Whether the wallet is locked: [pause] was called, and neither
+  /// [openForRequests] nor [ensureOpen] has finished since. An offer another
+  /// app hands over meanwhile waits ([SessionHandoff]).
+  bool get paused => _paused;
+
+  void _resume() {
+    if (!_paused || _disposed) return;
+    _paused = false;
+    notifyListeners();
   }
 
   static bool _busy(WalletConnector c) => c.phase != WalletPhase.idle || c.outboxLength > 0;
@@ -335,7 +387,6 @@ class ZeconnectSession extends ChangeNotifier {
     }
     _polling = true;
     _untilIdle = untilIdle;
-    _paused = false;
     c.start();
   }
 
@@ -345,7 +396,36 @@ class ZeconnectSession extends ChangeNotifier {
       _polling = false;
       c.stop();
     }
+    // The pairing ended; a store that refuses is asked again at the next poll.
+    if (c != null && _keepsPairing && !c.sessionHeld) _forgetPairing().ignore();
     notifyListeners();
+  }
+
+  /// Deletes what the store holds of a pairing that ended: its account and its
+  /// records. Throws what the store throws.
+  Future<void> _forgetPairing() => _forgetting ??= _forget().whenComplete(() => _forgetting = null);
+
+  Future<void> _forget() async {
+    _forgotten++;
+    account = null;
+    _unrecorded.clear();
+    await _secrets.delete(keys.account);
+    await records.clear();
+    _keepsPairing = false;
+  }
+
+  /// Runs [f], an action of the person's, ahead of any wake that comes
+  /// meanwhile, which is then read after it.
+  Future<T> _decision<T>(Future<T> Function() f) async {
+    _deciding++;
+    try {
+      return await f();
+    } finally {
+      if (--_deciding == 0 && _wakeWaits) {
+        _wakeWaits = false;
+        unawaited(pollOnWake());
+      }
+    }
   }
 
   Future<void> _ensureOpen() {
@@ -365,8 +445,15 @@ class ZeconnectSession extends ChangeNotifier {
   Future<void> _open() async {
     final closes = _closes;
     if (_connector == null) await _openConnector();
-    if (closes != _closes || _connector == null) return;
-    await recoverAnswered();
+    final c = _connector;
+    if (closes != _closes || c == null) return;
+    if (c.sessionHeld) {
+      await recoverAnswered();
+    } else if (account != null || await _secrets.read(keys.records) != null) {
+      // The pairing ended before this process could delete them.
+      _keepsPairing = true;
+      await _forgetPairing().catchError((Object _) {}); // asked again by [_onConnector] and [confirm]
+    }
     if (closes == _closes) _recovered = true;
   }
 
@@ -420,6 +507,7 @@ class ZeconnectSession extends ChangeNotifier {
       account = acct;
       unavailable = null;
       _connector = c;
+      _keepsPairing = c.sessionHeld;
       kept = true;
       c.addListener(_onConnector);
     } finally {
@@ -495,10 +583,16 @@ class ZeconnectSession extends ChangeNotifier {
   /// the mailbox now, so a request the app just stored opens as the wallet
   /// comes up. False, reading nothing, unless paired (a wake during a
   /// handshake belongs to the pairing screen) or while paused (unlocking
-  /// starts polling, which reads it then).
+  /// starts polling, which reads it then). Any app can send wakes: however
+  /// many arrive, one read waits, and while the person's approval, answer or
+  /// disconnect is under way it waits for that.
   Future<bool> pollOnWake() async {
     final c = _connector;
-    if (_paused || c == null || c.phase != WalletPhase.paired) return false;
+    if (_disposed || _paused || c == null || c.phase != WalletPhase.paired) return false;
+    if (_deciding > 0) {
+      _wakeWaits = true;
+      return true;
+    }
     await c.onForeground();
     return true;
   }
@@ -506,7 +600,9 @@ class ZeconnectSession extends ChangeNotifier {
   /// Starts pairing from [offerText]. A handed-over offer can be returned
   /// from (§2.2), and then no code is compared: on iOS always (the app is
   /// reached by its own return link as a Universal Link); on Android only
-  /// with [returnPackage], the package that handed it over.
+  /// with [returnPackage], the package that handed it over. This opens the
+  /// session as [ensureOpen] does: a handed-over offer is not passed while the
+  /// wallet is locked ([SessionHandoff.events] holds it until then).
   Future<Outcome<String>> pair(String offerText, {bool handedOver = false, String? returnPackage}) async {
     await ensureOpen();
     final c = _connector;
@@ -534,6 +630,8 @@ class ZeconnectSession extends ChangeNotifier {
     final c = _connector!;
     // Refused by the connector: the account of a pairing it holds stays.
     if (c.phase != WalletPhase.confirming) return c.confirm();
+    // Of the pairing before this one.
+    if (_keepsPairing || _forgetting != null) await _forgetPairing();
     await _secrets.write(keys.account, account);
     // Set first: the connector is paired while it still sends its first frame.
     this.account = account;
@@ -542,6 +640,7 @@ class ZeconnectSession extends ChangeNotifier {
       this.account = null;
       await _secrets.delete(keys.account);
     }
+    _keepsPairing = c.sessionHeld;
     notifyListeners();
     return o;
   }
@@ -552,18 +651,14 @@ class ZeconnectSession extends ChangeNotifier {
   /// request it has no result for, then that the pairing is over. Call it
   /// also before the wallet or [account] is erased. The records stay when the
   /// end could not be saved, since the stored pairing may open again.
-  Future<Outcome<void>> disconnect() async {
-    final c = _connector!;
-    final paired = c.phase == WalletPhase.paired;
-    final o = await c.revoke();
-    if (o is Refused && paired) return o;
-    await _secrets.delete(keys.account);
-    await records.clear();
-    _unrecorded.clear();
-    account = null;
-    notifyListeners();
-    return o;
-  }
+  Future<Outcome<void>> disconnect() => _decision(() async {
+        final c = _connector!;
+        final o = await c.revoke();
+        if (c.sessionHeld) return o;
+        await _forgetPairing();
+        notifyListeners();
+        return o;
+      });
 
   /// Records [answer] for [requestId], then sends it. The record is written
   /// first so that a status query, or a restart, reads what was answered. A
@@ -571,31 +666,34 @@ class ZeconnectSession extends ChangeNotifier {
   /// ([SigningRefused], [SigningBar.begun]) for one being paid, and, with
   /// [Declined] or [NotBuilt], for one whose signing began and whose record is
   /// gone: a transaction for it may exist.
-  Future<Outcome<void>> answer(Uint8List requestId, Answer answer) async {
-    final rec = await _decide(requestId, recordFor(answer));
-    if (rec == null) return const Refused(SigningRefused(SigningBar.begun));
-    return _connector!.answer(requestId, answerFromRecord(rec));
-  }
+  Future<Outcome<void>> answer(Uint8List requestId, Answer answer) => _decision(() async {
+        final rec = await _decide(requestId, recordFor(answer));
+        if (rec == null) return const Refused(SigningRefused(SigningBar.begun));
+        return _connector!.answer(requestId, answerFromRecord(rec));
+      });
 
   /// The record [requestId] is answered from: the one that stands, else
-  /// [fresh], now recorded. Null when [answer] refuses it.
+  /// [fresh], now recorded. Null when [answer] refuses it. A request the
+  /// connector no longer holds is not recorded: it refuses the answer.
   Future<RequestRecord?> _decide(Uint8List requestId, RequestRecord fresh) async {
     final key = hexOf(requestId);
     if (_paying.containsKey(key)) return null;
     if (_unrecorded[key] case final held?) return held;
     final unbuilt = fresh.state == RecordState.declined || fresh.state == RecordState.notBuilt;
     if (unbuilt && _connector!.signingBar(requestId) == SigningBar.begun) return (await records.load())[requestId];
+    if (!_connector!.isPending(key)) return fresh;
     return records.putIfAbsent(requestId, fresh);
   }
 
   /// Records [answer] for swap request [requestId], then sends it with
   /// [deposit] (required with a built answer, refused otherwise). Refused as
   /// [answer].
-  Future<Outcome<void>> answerSwap(Uint8List requestId, Answer answer, {SwapDeposit? deposit}) async {
-    final rec = await _decide(requestId, recordFor(answer, deposit: deposit));
-    if (rec == null) return const Refused(SigningRefused(SigningBar.begun));
-    return _connector!.answerSwap(requestId, answerFromRecord(rec), deposit: rec.deposit);
-  }
+  Future<Outcome<void>> answerSwap(Uint8List requestId, Answer answer, {SwapDeposit? deposit}) =>
+      _decision(() async {
+        final rec = await _decide(requestId, recordFor(answer, deposit: deposit));
+        if (rec == null) return const Refused(SigningRefused(SigningBar.begun));
+        return _connector!.answerSwap(requestId, answerFromRecord(rec), deposit: rec.deposit);
+      });
 
   /// Pays approved request [requestId] with [send] and answers the app.
   /// The request is recorded as being signed before [send] runs, with the
@@ -646,7 +744,8 @@ class ZeconnectSession extends ChangeNotifier {
     final key = hexOf(requestId);
     final running = _paying[key];
     if (running != null) return running.whenComplete(() => release?.call());
-    final paying = _payOnce(requestId, send, release: release, deposit: deposit, expiresAt: expiresAt);
+    final paying =
+        _decision(() => _payOnce(requestId, send, release: release, deposit: deposit, expiresAt: expiresAt));
     _paying[key] = paying;
     return paying.whenComplete(() {
       _paying.remove(key);
@@ -670,11 +769,14 @@ class ZeconnectSession extends ChangeNotifier {
         deposit == null ? c.answer(requestId, a) : c.answerSwap(requestId, a, deposit: d);
 
     final key = hexOf(requestId);
+    // Once the pairing is forgotten nothing more is recorded for it.
+    final forgotten = _forgotten;
     // Nothing was signed: the answer is notBuilt, held in memory when the
     // store refuses its record. A status query in this process reads it, and
     // one after a restart is answered in doubt.
     Future<Answer> unsigned(String reason) async {
       final a = NotBuilt(reason);
+      if (forgotten != _forgotten) return a;
       try {
         await records.put(requestId, recordFor(a));
       } on Object {
@@ -701,6 +803,10 @@ class ZeconnectSession extends ChangeNotifier {
       await send_(_lostRecord, null);
       return _lostRecord;
     }
+    if (held == null && c.signingBar(requestId) == SigningBar.ended) {
+      await release?.call();
+      return const NotBuilt(disconnectedReason);
+    }
     // A deposit the result cannot carry would leave a signed deposit with no
     // answer the core accepts: refused before anything is recorded or sent.
     final unreportable = held != null || deposit == null ? null : swapDepositProblem(deposit);
@@ -713,13 +819,14 @@ class ZeconnectSession extends ChangeNotifier {
       _ungated.add(key);
       try {
         window = await _signingWindow(requestId, deposit);
+        if (forgotten != _forgotten) throw StateError('the pairing ended');
         final rec = RequestRecord(RecordState.signing, deposit: deposit, window: window);
         final stands = await records.putIfAbsent(requestId, rec);
         if (!identical(stands, rec)) held = stands;
       } on Object {
         _ungated.remove(key);
         await release?.call();
-        return unsigned(notRecordedReason);
+        return unsigned(forgotten == _forgotten ? notRecordedReason : disconnectedReason);
       }
     }
     if (held != null) {
@@ -769,6 +876,7 @@ class ZeconnectSession extends ChangeNotifier {
     } on Object {
       a = answerForSend(SendEnd.storedNotSent, reason: sendStoppedReason);
     }
+    if (forgotten != _forgotten) return a;
     final d = deposit != null && (a is Broadcast || a is BuiltUnsent) ? deposit : null;
     try {
       await records.put(requestId, recordFor(a, deposit: d, window: window));

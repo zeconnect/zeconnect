@@ -502,6 +502,9 @@ class WalletConnector extends ChangeNotifier {
   final List<IncomingRequest> _refused = [];
   final List<IncomingSwapRequest> _swapRequests = [];
 
+  /// The store holds a confirmed session, as of the last save or [open].
+  bool _sessionStored = false;
+
   /// Ids of swap requests whose record was read since [open] and shows a
   /// built deposit without saying where it went: left for the host to answer.
   final Set<String> _swapsForHost = {};
@@ -565,6 +568,18 @@ class WalletConnector extends ChangeNotifier {
     }
     return null;
   }
+
+  /// Whether request [idHex] was received and still has no result, also when it
+  /// expired, was withdrawn or is refused by the rules now.
+  bool isPending(String idHex) => _pending(idHex) != null || _refused.any((r) => r.requestIdHex == idHex);
+
+  /// Whether a confirmed session is held, here or in the store: an end the
+  /// store refused leaves one that the next [open] brings back.
+  bool get sessionHeld => _session != null || _sessionStored;
+
+  /// Whether a pairing whose offer another app handed over (§2.1) is under way.
+  bool get handedOverPairing =>
+      _handedOver && (phase == WalletPhase.handshaking || phase == WalletPhase.confirming);
 
   /// Why nothing may be signed for [requestId] now; null when [markSigning]
   /// would pass it. An open approval screen reads it to say how the request
@@ -718,11 +733,18 @@ class WalletConnector extends ChangeNotifier {
   int _waiting = 0;
 
   /// Runs [f] after every earlier action has finished, and maps what it
-  /// throws to an [Outcome].
-  Future<Outcome<T>> _act<T>(Future<Outcome<T>> Function() f, {bool opening = false, bool polling = false}) {
+  /// throws to an [Outcome]. With [onTurn], called as its turn comes, it lets
+  /// every action but a poll that waits by then go first.
+  Future<Outcome<T>> _act<T>(Future<Outcome<T>> Function() f,
+      {bool opening = false, bool polling = false, void Function()? onTurn}) {
     final c = Completer<Outcome<T>>();
     if (!polling) _waiting++;
-    _tail = _tail.then((_) async {
+    Future<void> turn() async {
+      if (onTurn != null && _waiting > 0) {
+        _tail = _tail.then((_) => turn()); // behind the last of them
+        return;
+      }
+      onTurn?.call();
       if (!polling) _waiting--;
       Outcome<T> o;
       try {
@@ -740,7 +762,9 @@ class WalletConnector extends ChangeNotifier {
       _arm();
       _notify();
       c.complete(o);
-    });
+    }
+
+    _tail = _tail.then((_) => turn());
     return c.future;
   }
 
@@ -779,6 +803,7 @@ class WalletConnector extends ChangeNotifier {
         await store.delete();
         _saved = null;
       }
+      _sessionStored = false;
       return;
     }
     final b = st.encode();
@@ -786,6 +811,7 @@ class WalletConnector extends ChangeNotifier {
       await store.write(b);
       _saved = b;
     }
+    _sessionStored = st.session != null;
     _durable.addAll(_outbox);
   }
 
@@ -827,6 +853,7 @@ class WalletConnector extends ChangeNotifier {
         _deletes.addAll(st.deletes.where((d) => routes.containsKey(d.relay)));
         if (s != null) {
           _session = s;
+          _sessionStored = true;
           _relay = st.relay;
           _inbox.addAll(st.inbox);
           final info = s.info();
@@ -1203,11 +1230,13 @@ class WalletConnector extends ChangeNotifier {
   /// [isWakeLink]) or because the person switched to it. A pairing of §2.2
   /// waiting for message 2 reads it now; anything else polls as [poll]
   /// does, and the timer's polls are [pollEvery] apart for [activeFor]
-  /// seconds. A wake carries nothing, so this is all it does.
+  /// seconds. A wake carries nothing, so this is all it does. Any app can send
+  /// one, so calls share one waiting poll, and it lets every other action go
+  /// first ([_pollSoon]).
   Future<Outcome<void>> onForeground() {
     _parked = false;
     _active();
-    return poll();
+    return _pollSoon();
   }
 
   /// The person saw the same code on both screens, or approved the app
@@ -1553,40 +1582,51 @@ class WalletConnector extends ChangeNotifier {
   /// outbox, delete what was fetched, continue a
   /// handshake or fetch session frames, and start a rekey when one is due
   /// (§5.3).
-  Future<Outcome<void>> poll() => _act(polling: true, () async {
-        MailboxException? failed;
-        await _settle();
-        await _answerEmptyAccess();
-        await _declineLapsedSignIns();
-        try {
-          await _flush();
-        } on MailboxException catch (e) {
-          failed = e;
+  Future<Outcome<void>> poll() => _act(polling: true, _round);
+
+  /// The poll [_pollSoon] asked for that has not started.
+  Future<Outcome<void>>? _soon;
+
+  /// The poll of a timer tick or a wake. While one waits it is the one every
+  /// further call gets; its turn comes after every action of the wallet that
+  /// waits by then. One asked for while a poll runs starts after it, and so
+  /// reads what was stored since.
+  Future<Outcome<void>> _pollSoon() => _soon ??= _act(polling: true, onTurn: () => _soon = null, _round);
+
+  Future<Outcome<void>> _round() async {
+    MailboxException? failed;
+    await _settle();
+    await _answerEmptyAccess();
+    await _declineLapsedSignIns();
+    try {
+      await _flush();
+    } on MailboxException catch (e) {
+      failed = e;
+    }
+    // While the app has its turn (§2.2) DELETEs wait too.
+    final deletes = !_parked;
+    if (deletes) await _flushDeletes();
+    final reaches = phase == WalletPhase.handshaking || phase == WalletPhase.paired;
+    switch (phase) {
+      case WalletPhase.handshaking:
+        await _stepHandshake();
+      case WalletPhase.paired:
+        await _pollSession();
+      case WalletPhase.confirming:
+        if (handoff && _clock() > _approveBy) {
+          await _dropUnapproved();
+          throw const ConnectErrorExceptionExpired();
         }
-        // While the app has its turn (§2.2) DELETEs wait too.
-        final deletes = !_parked;
-        if (deletes) await _flushDeletes();
-        final reaches = phase == WalletPhase.handshaking || phase == WalletPhase.paired;
-        switch (phase) {
-          case WalletPhase.handshaking:
-            await _stepHandshake();
-          case WalletPhase.paired:
-            await _pollSession();
-          case WalletPhase.confirming:
-            if (handoff && _clock() > _approveBy) {
-              await _dropUnapproved();
-              throw const ConnectErrorExceptionExpired();
-            }
-          case WalletPhase.idle:
-            break;
-        }
-        if (deletes && _deletes.isNotEmpty) failed ??= _deleteFailure;
-        if (failed != null) throw failed;
-        // The mailbox answered a round that fetched from it: an earlier
-        // failure to reach it is over.
-        if (reaches && lastError is MailboxException) lastError = null;
-        return const Done(null);
-      });
+      case WalletPhase.idle:
+        break;
+    }
+    if (deletes && _deletes.isNotEmpty) failed ??= _deleteFailure;
+    if (failed != null) throw failed;
+    // The mailbox answered a round that fetched from it: an earlier
+    // failure to reach it is over.
+    if (reaches && lastError is MailboxException) lastError = null;
+    return const Done(null);
+  }
 
   /// Reads the session's frames; with [last], as [revoke] does, over
   /// [shortPollWindow] ids so the person does not wait for a wide poll, for
@@ -2015,8 +2055,8 @@ class WalletConnector extends ChangeNotifier {
   /// frame was sent, or received and opened, a pairing was confirmed, this call or
   /// [onForeground]; otherwise every [idlePollEvery]. Actions of the wallet
   /// do not wait for the timer. A tick while the previous tick's poll is
-  /// queued or running is skipped, so at most one timer poll waits ahead of
-  /// any other action.
+  /// queued or running is skipped, and a tick's poll lets every other action
+  /// that waits go first.
   void start() {
     stop();
     _running = true;
@@ -2031,7 +2071,7 @@ class WalletConnector extends ChangeNotifier {
     _arm();
     if (_ticking) return;
     _ticking = true;
-    poll().whenComplete(() => _ticking = false);
+    _pollSoon().whenComplete(() => _ticking = false);
   }
 
   /// Marks activity: the next [activeFor] seconds poll every [pollEvery].

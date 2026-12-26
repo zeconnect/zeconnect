@@ -11,9 +11,11 @@ import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 import '../example/lib/wallet_session.dart';
 
 class Proposal implements MyProposal {
-  Proposal(this.outputs);
+  Proposal(this.outputs, List<String?>? memos) : memos = memos ?? [for (final _ in outputs) null];
   @override
   final List<(String, BigInt)> outputs;
+  @override
+  final List<String?> memos;
   @override
   int get feeZat => 10000;
   @override
@@ -21,8 +23,9 @@ class Proposal implements MyProposal {
 }
 
 class Wallet implements MyWallet {
-  Wallet(this.reads);
+  Wallet(this.reads, {this.memos});
   final List<(String, BigInt)> reads;
+  final List<String?>? memos;
   final discarded = <MyProposal>[];
 
   @override
@@ -30,7 +33,7 @@ class Wallet implements MyWallet {
   @override
   String? get accountId => 'acct-1';
   @override
-  Future<MyProposal> propose(String account, String zip321Uri) async => Proposal(reads);
+  Future<MyProposal> propose(String account, String zip321Uri) async => Proposal(reads, memos);
   @override
   Future<SendResult> send(MyProposal p) async => (end: SendEnd.beforeSigning, txid: null, reason: '');
   @override
@@ -78,5 +81,11 @@ void main() {
       await expectLater(MyWalletUi(w).preparePayment(request, 'acct-1'), throwsA(isA<CannotPay>()), reason: '$reads');
       expect(w.discarded, hasLength(1), reason: '$reads');
     }
+  });
+
+  test('a proposal with another memo than the review shows is refused and discarded', () async {
+    final w = Wallet([('a', BigInt.from(1000)), ('b', BigInt.from(2000))], memos: ['hello', null]);
+    await expectLater(MyWalletUi(w).preparePayment(request, 'acct-1'), throwsA(isA<CannotPay>()));
+    expect(w.discarded, hasLength(1));
   });
 }

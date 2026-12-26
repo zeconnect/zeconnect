@@ -23,6 +23,9 @@ const explorer = '64f0bd7fe30ce23753358fe3a2dc835b8fba9c0274c4e2c54a6f73114cb556
 
 /// Seconds the wallets' clocks here run ahead of the app's.
 int clockSkew = 0;
+
+/// The time every session reads while set, whatever the machine takes.
+int? clockAt;
 int wallClock() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
 const usdc = SwapPaymentSpec(
@@ -61,8 +64,14 @@ class Secrets implements SecretStrings {
     m[key] = value;
   }
 
+  /// Every delete whose key this accepts throws, as a locked store does.
+  bool Function(String key)? refuseDelete;
+
   @override
-  Future<void> delete(String key) async => m.remove(key);
+  Future<void> delete(String key) async {
+    if (refuseDelete?.call(key) ?? false) throw StateError('store locked');
+    m.remove(key);
+  }
 }
 
 class Ledger implements WalletLedger {
@@ -127,7 +136,7 @@ void main() {
         },
         secrets: s,
         ledger: ledger ?? Ledger(),
-        clock: () => wallClock() + clockSkew,
+        clock: () => clockAt ?? wallClock() + clockSkew,
       );
 
   Future<void> until(ZeconnectSession z, bool Function() done) async {
@@ -158,6 +167,13 @@ void main() {
 
   Future<Uint8List> request(TestApp app, int zat) =>
       app.request([PaymentSpec(address: orchardUa2, amountZat: zat, label: null)]);
+
+  /// A new request of [app]'s, read by [z].
+  Future<Uint8List> requested(ZeconnectSession z, TestApp app) async {
+    final id = await request(app, 1000);
+    await until(z, () => z.connector!.requests.any((r) => r.requestIdHex == hexOf(id)));
+    return id;
+  }
 
   Future<PaymentResult> result(TestApp app) async {
     final ev = await app.nextEvent(tries: 200);
@@ -674,6 +690,52 @@ void main() {
     app.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  for (final swap in [false, true]) {
+    test('wakes from any app do not hold off signing, and one read follows it (swap: $swap)', () async {
+      final clients = <_RouteClient>[];
+      final z = ZeconnectSession(
+          hello: hello,
+          secrets: Secrets(),
+          ledger: Ledger(),
+          httpClient: () {
+            clients.add(_RouteClient());
+            return clients.last;
+          });
+      final app = await paired(z);
+      final c = z.connector!;
+      final id = swap ? await app.requestSwap(usdc) : await request(app, 1000);
+      await until(z, () => c.requests.length + c.swapRequests.length == 1);
+      c.stop();
+      final wakes = [for (var i = 0; i < 200; i++) z.pollOnWake()];
+      final before = clients.last.sent;
+      late int atSend, afterWakes;
+      late Uint8List next;
+      Future<SendResult> send() async {
+        atSend = clients.last.sent;
+        next = await request(app, 1001);
+        wakes.addAll([for (var i = 0; i < 200; i++) z.pollOnWake()]);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        afterWakes = clients.last.sent;
+        return (end: SendEnd.broadcast, txid: explorer, reason: '');
+      }
+
+      final paying = swap ? z.paySwapAndAnswer(id, quoted, send, expiresAt: null) : z.payAndAnswer(id, send);
+      wakes.addAll([for (var i = 0; i < 200; i++) z.pollOnWake()]);
+      expect(await paying, isA<Broadcast>());
+      // At most the first wake's read, begun before the approval.
+      expect(atSend - before, lessThanOrEqualTo(2));
+      expect(afterWakes, atSend, reason: 'nothing is read while the wallet signs');
+      expect(await Future.wait(wakes), everyElement(isTrue));
+      // The wake is not lost: with polling stopped, only it reads the request.
+      for (var i = 0; i < 200 && c.requests.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(c.requests.single.requestIdHex, hexOf(next));
+      z.dispose();
+      app.close();
+    });
+  }
+
   test('one review at a time, each request shown once', () async {
     final z = session(Secrets());
     final app = await paired(z);
@@ -1088,9 +1150,10 @@ void main() {
         sends++;
         return (end: SendEnd.broadcast, txid: explorer, reason: '');
       }, expiresAt: DateTime.fromMillisecondsSinceEpoch(end * 1000), release: () async => released++);
-      clockSkew = end - left - wallClock();
+      clockAt = end - left;
+      addTearDown(() => clockAt = null);
       final a = await paying;
-      clockSkew = 0;
+      clockAt = null;
       s.lag = Duration.zero;
       final ok = left > 0;
       expect((sends, released), ok ? (1, 0) : (0, 1));
@@ -1467,6 +1530,140 @@ void main() {
     expect(((await app.nextEvent(tries: 200))! as EventRequestStatus).answer.state, RequestState.waiting);
     expect((await result(app)).status, ResultStatus.notBuilt);
     expect(await app.nextEvent(tries: 200), isA<EventRevoked>());
+    z.dispose();
+    app.close();
+  });
+
+  group('nothing of a pairing outlives it', () {
+    bool kept(Secrets s, ZeconnectSession z) => s.m.containsKey(z.keys.records) || s.m.containsKey(z.keys.account);
+
+    test('when the app ends it, before and after a restart', () async {
+      for (final killed in [false, true]) {
+        final s = Secrets();
+        var z = session(s);
+        final app = await paired(z);
+        await z.answer(await requested(z, app), const Declined());
+        expect(kept(s, z), isTrue);
+        await app.revoke();
+        final held = Map.of(s.m);
+        await until(z, () => z.connector!.phase == WalletPhase.idle);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect((kept(s, z), z.account), (false, null));
+        z.dispose();
+        if (killed) {
+          // The process died between the end and the deletes.
+          s.m.addAll({for (final k in [z.keys.records, z.keys.account]) k: held[k]!});
+          z = session(s);
+          await z.ensureOpen();
+          expect((kept(s, z), z.account), (false, null));
+          z.dispose();
+        }
+        app.close();
+      }
+    });
+
+    test('when the store refuses the end, they stay with the pairing it still holds, and go with it', () async {
+      final s = Secrets();
+      final z = session(s);
+      final app = await paired(z);
+      final id = await requested(z, app);
+      await z.answer(id, const Declined());
+      s.failWrite = s.refuseDelete = (k) => k == z.keys.connector;
+      for (var i = 0; i < 2; i++) {
+        expect(await z.disconnect(), isA<Refused<void>>());
+        expect(z.connector!.phase, WalletPhase.idle, reason: 'over in this process only');
+      }
+      expect((await z.records.load())[id]!.state, RecordState.declined);
+      expect(s.m, contains(z.keys.account));
+      s.failWrite = s.refuseDelete = null;
+      await z.connector!.poll();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(kept(s, z), isFalse);
+      z.dispose();
+      app.close();
+    });
+
+    for (final next in [false, true]) {
+      test('a payment that ends after it records nothing${next ? ', nor in the pairing after it' : ''}', () async {
+        final s = Secrets();
+        final z = session(s);
+        final app = await paired(z);
+        final id = await requested(z, app);
+        final sent = Completer<SendResult>();
+        final sending = Completer<void>();
+        final paying = z.payAndAnswer(id, () {
+          sending.complete();
+          return sent.future;
+        });
+        await sending.future;
+        await app.revoke();
+        await until(z, () => z.connector!.phase == WalletPhase.idle);
+        final app2 = next ? await paired(z) : null;
+        sent.complete((end: SendEnd.broadcast, txid: explorer, reason: ''));
+        expect(await paying, isA<Broadcast>(), reason: 'the person sees what came of it');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect((await z.records.load()).byId, isEmpty);
+        expect((z.account, s.m[z.keys.account]), next ? ('acct-1', 'acct-1') : (null, null));
+        if (app2 != null) {
+          final id2 = await requested(z, app2);
+          await z.answer(id2, const Declined());
+          expect((await z.records.load())[id2]!.state, RecordState.declined);
+        }
+        z.dispose();
+        app.close();
+        app2?.close();
+      });
+    }
+
+    test('a review approved or declined after it signs, answers and records nothing', () async {
+      final s = Secrets();
+      final z = session(s);
+      final app = await paired(z);
+      final id = await requested(z, app);
+      await app.revoke();
+      await until(z, () => z.connector!.phase == WalletPhase.idle);
+      var (sends, released) = (0, 0);
+      final a = await z.payAndAnswer(id, () async {
+        sends++;
+        return (end: SendEnd.broadcast, txid: explorer, reason: '');
+      }, release: () async => released++);
+      expect(((a as NotBuilt).reason, sends, released), (disconnectedReason, 0, 1));
+      expect(await z.answer(id, const Declined()), isA<Refused<void>>());
+      expect(kept(s, z), isFalse);
+      z.dispose();
+      app.close();
+    });
+  });
+
+  test('records past the bound: a recent request reads as answered, a signed one always', () async {
+    final s = Secrets();
+    final z = session(s, ledger: Ledger()..txs = {explorer: const HistoryTx(minedHeight: 5, expired: false, balanceDelta: -9)});
+    final app = await paired(z);
+    final paid = await requested(z, app);
+    await z.payAndAnswer(paid, () async => (end: SendEnd.broadcast, txid: explorer, reason: ''));
+    await result(app);
+    // 2048 requests ended unsigned since.
+    final all = await z.records.load();
+    for (var i = 0; i < RequestRecords.unsignedKept; i++) {
+      all.byId[i.toRadixString(16).padLeft(32, '0')] = const RequestRecord(RecordState.notBuilt, reason: 'x');
+    }
+    s.m[z.keys.records] = all.encode();
+    for (var i = 0; i < 3; i++) {
+      await app.request([PaymentSpec(address: orchardUa2, amountZat: 1 + i, label: null)], expires: 1);
+    }
+    final last = await requested(z, app);
+    await until(z, () => z.connector!.requests.length == 1);
+    await z.answer(last, const Declined());
+    final now = await z.records.load();
+    expect(now.byId, hasLength(RequestRecords.unsignedKept + 1));
+    for (var i = 0; i < 4; i++) {
+      await result(app);
+    }
+    for (final (id, state) in [(last, RequestState.declined), (paid, RequestState.mined)]) {
+      await app.queryRequest(id);
+      await z.connector!.poll();
+      expect((await app.nextEvent(tries: 200) as EventRequestStatus).answer.state, state);
+    }
     z.dispose();
     app.close();
   });

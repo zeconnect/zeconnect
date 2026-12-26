@@ -135,6 +135,53 @@ void main() {
 
   Uint8List bytes(int n, int v) => Uint8List.fromList(List.filled(n, v));
 
+  test('any number of wakes: one read waits, and never ahead of an answer or a disconnect', () async {
+    for (final end in [false, true]) {
+      final sw = SwitchableClient();
+      final (w, app, _) = await paired(client: sw);
+      await app.request([const PaymentSpec(address: orchardUa2, amountZat: 1000, label: null)]);
+      final r = await nextRequest(w);
+      await w.poll();
+      // A read is under way as the wakes arrive, some before the person's
+      // action and some after it.
+      final gate = sw.getGate = Completer<void>();
+      final started = (sw.getStarted = Completer<void>()).future;
+      final running = w.onForeground();
+      await started;
+      final wakes = [for (var i = 0; i < 200; i++) w.onForeground()];
+      final before = sw.gets;
+      var getsAtEnd = 0;
+      final act = (end ? w.revoke() : w.answer(r.requestId, const Declined())).whenComplete(() => getsAtEnd = sw.gets);
+      wakes.addAll([for (var i = 0; i < 200; i++) w.onForeground()]);
+      final next = end
+          ? null
+          : await app.request([const PaymentSpec(address: orchardUa2, amountZat: 1001, label: null)]);
+      sw.getGate = null;
+      gate.complete();
+      expect(await act, isA<Done<void>>());
+      // Declining reads nothing first; a disconnect makes its own last read.
+      if (!end) expect(getsAtEnd - before, 0);
+      await running;
+      await Future.wait(wakes);
+      if (end) {
+        expect(sw.gets, getsAtEnd, reason: 'over: the read that waited finds no session');
+      } else {
+        expect(sw.gets - before, lessThanOrEqualTo(3), reason: '400 wakes, one read of the frame and the id after it');
+        expect(w.requests.single.requestIdHex, hexOf(next!), reason: 'the wake read what was just stored');
+      }
+      w.dispose();
+      app.close();
+    }
+  });
+
+  test('a wake before the connector is open does not end wakes', () async {
+    final w = connector(MemoryWalletStore());
+    expect(await w.onForeground(), isA<Refused<void>>());
+    expect(await w.open(), isA<Done<void>>());
+    expect(await w.onForeground(), isA<Done<void>>());
+    w.dispose();
+  });
+
   test('the timer polls one round at a time: an answer waits for at most the round under way', () async {
     final sw = SwitchableClient();
     final (w, app, _) = await paired(client: sw, pollEvery: const Duration(milliseconds: 100));

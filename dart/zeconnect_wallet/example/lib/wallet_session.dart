@@ -19,6 +19,9 @@ abstract class MyProposal {
 
   /// Each payment output, (address, zatoshi), as the wallet read the URI.
   List<(String, BigInt)> get outputs;
+
+  /// The memo text sent with each of [outputs], in that order; null for none.
+  List<String?> get memos;
 }
 
 /// The screens' hooks into the wallet.
@@ -32,8 +35,9 @@ class MyWalletUi extends ZeconnectWalletUi {
   @override
   Future<PreparedPayment> preparePayment(IncomingRequest request, String account) async {
     final p = await wallet.propose(account, request.uri);
-    // §6.2 rule 9: the wallet's reading must be the payments the core checked.
-    final mismatch = outputsMismatch(request.payments, p.outputs);
+    // §6.2 rules 9 and 13: the wallet's reading must be the payments, and the
+    // memos, that the core checked and the review shows.
+    final mismatch = outputsMismatch(request.payments, p.outputs, memos: p.memos);
     if (mismatch != null) {
       await wallet.discard(p);
       throw CannotPay(mismatch);

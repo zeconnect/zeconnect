@@ -271,5 +271,24 @@ void main() {
     expect(launcherName('Example\nApp', appPackage), 'Example App (org.example.app)');
     expect(launcherName('Vizor\u202E', 'com.evil.app'), 'Vizor (com.evil.app)');
     expect(launcherName('\u200B\u2066', appPackage), appPackage);
+    // the only brackets are the package's, whatever brackets the label holds
+    for (final label in [
+      'Splitz (fyi.splitz.app)',
+      'Splitz \uFF08fyi.splitz.app\uFF09',
+      'Splitz [fyi.splitz.app]',
+      'Splitz \u2768fyi.splitz.app\u2769',
+      'Splitz (fyi.splitz.app)\u2800\u3164\u00A0\u2003',
+    ]) {
+      expect(launcherName(label, 'com.evil'), 'Splitz fyi.splitz.app (com.evil)', reason: label);
+    }
+    // nothing drawn, or only marks with no letter, is no label
+    for (final blank in ['\u2800', '\u3164\u3164', '\u115F\u1160', '\uFFA0', '\u034F', '\uFE0F', '\u0301', '\uE000', '()', '\u{E0041}']) {
+      expect(launcherName(blank, 'com.evil'), 'com.evil', reason: blank.runes.map((r) => r.toRadixString(16)).join(' '));
+    }
+    expect(launcherName('Vizor${'\u3164' * 200}x', 'com.evil'), 'Vizor x (com.evil)');
+    // honest labels of any script stay whole
+    for (final label in ['Zcash Wallet 2.0', '\u0917\u094D\u0930\u093E\u0939\u0915', '\uD55C\uAD6D \uC9C0\uAC11', '\u0645\u062D\u0641\u0638\u0629', 'Caf\u0065\u0301', '\u{1F4B8} Pay', 'A&B: pay!']) {
+      expect(launcherName(label, 'org.example'), '$label (org.example)');
+    }
   });
 }

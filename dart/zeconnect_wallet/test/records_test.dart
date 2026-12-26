@@ -62,6 +62,13 @@ Uint8List id(int n) => Uint8List(32)..[0] = n;
 
 void main() {
   group('settleDoubt (§6.3)', () {
+    test('settled as not built keeps what shows a transaction was perhaps signed', () async {
+      final w = SigningWindow(from: 1, until: 2, outputs: const [('a', 5)]);
+      final now = await settleDoubt(RequestRecord(RecordState.signing, window: w),
+          scannedTo: () async => 3, paying: (_) async => const [], claimed: (_) => false);
+      expect((now.state, now.neverSigned, now.inDoubt), (RecordState.notBuilt, false, false));
+    });
+
     const window = SigningWindow(from: 100, until: 240, outputs: [('a', 5)]);
     const signing = RequestRecord(RecordState.signing, window: window);
     final (one, two) = ('1' * 64, '2' * 64);
@@ -161,6 +168,37 @@ void main() {
       expect(outputsMismatch(twice, [('a', BigInt.from(5)), ('a', BigInt.from(5))]), isNull);
       expect(outputsMismatch(twice, [('a', BigInt.from(5)), ('a', BigInt.from(6))]), isNotNull);
       expect(outputsMismatch([pay('a', 5), pay('b', 5)], [('a', BigInt.from(5)), ('a', BigInt.from(5))]), isNotNull);
+    });
+
+    CheckedPayment memo(String a, String? m) =>
+        CheckedPayment(address: a, amountZat: 5, label: null, memo: m, message: null);
+    final five = BigInt.from(5);
+    test('another memo is refused: changed, dropped, added, or given to another payee', () {
+      final asked = [memo('a', 'for lunch'), memo('b', null)];
+      for (final memos in [
+        ['for dinner', null],
+        ['for lunch ', null],
+        [null, null],
+        ['for lunch', 'x'],
+        [null, 'for lunch'],
+      ]) {
+        expect(outputsMismatch(asked, [('a', five), ('b', five)], memos: memos), contains('memo'), reason: '$memos');
+      }
+      expect(outputsMismatch(asked, [('b', five), ('a', five)], memos: [null, 'for lunch']), isNull);
+    });
+    test('payments alike but for the memo are matched whatever their order', () {
+      final asked = [memo('a', 'x'), memo('a', 'y'), memo('a', null)];
+      final read = [('a', five), ('a', five), ('a', five)];
+      expect(outputsMismatch(asked, read, memos: ['y', null, 'x']), isNull);
+      expect(outputsMismatch(asked, read, memos: ['y', 'y', null]), contains('memo'));
+    });
+    test('the same ZIP 302 memo in another form passes; without memos none is compared', () {
+      final asked = [memo('a', 'line one\nline two'), memo('b', null)];
+      final read = [('a', five), ('b', five)];
+      expect(outputsMismatch(asked, read, memos: ['line one\nline two${'\u0000' * 40}', '']), isNull);
+      expect(outputsMismatch(asked, read, memos: ['line one\nline two', '\u0000' * 512]), isNull);
+      expect(outputsMismatch(asked, read), isNull);
+      expect(() => outputsMismatch(asked, read, memos: ['line one\nline two']), throwsArgumentError);
     });
   });
 
@@ -393,6 +431,66 @@ void main() {
       final all = await store.load();
       expect(all[id(1)], isNull);
       expect(all[id(2)]?.state, RecordState.declined);
+    });
+
+    group('records of requests never signed are bounded', () {
+      const kept = RequestRecords.unsignedKept;
+      Uint8List wide(int n) => Uint8List(16)..buffer.asByteData().setUint32(0, n);
+      final window = SigningWindow(from: 1, until: 2, outputs: const [('a', 5)]);
+      final signed = <String, RequestRecord>{
+        's1': const RequestRecord(RecordState.signing),
+        's2': const RequestRecord(RecordState.builtUnsent, reason: 'x'),
+        's3': const RequestRecord(RecordState.broadcast, txid: explorer),
+        // settled as not built once nothing signed could be mined any more
+        's4': RequestRecord(RecordState.notBuilt, window: window),
+      };
+
+      /// A store holding the signed records first, then [n] declined ones.
+      Future<(RecordStore, LaggingStrings)> full(int n, {Set<int> pending = const {}}) async {
+        final s = LaggingStrings(Duration.zero);
+        final ids = {for (final p in pending) hexOf(wide(p))};
+        await s.write('k', RequestRecords({...signed, for (var i = 0; i < n; i++) hexOf(wide(i)): declined}).encode());
+        return (RecordStore(s, 'k', pending: ids.contains), s);
+      }
+
+      test('the oldest go; none that may stand for a transaction does, however old', () async {
+        final (store, _) = await full(kept);
+        expect((await store.load()).byId, hasLength(kept + 4));
+        await store.put(wide(kept), declined);
+        await store.putIfAbsent(wide(kept + 1), const RequestRecord(RecordState.notBuilt, reason: 'expired'));
+        final all = await store.load();
+        expect(all.byId, hasLength(kept + 4));
+        expect([for (final i in [0, 1]) all[wide(i)]], [null, null]);
+        expect([for (final i in [2, kept, kept + 1]) all[wide(i)]?.state],
+            [RecordState.declined, RecordState.declined, RecordState.notBuilt]);
+        expect(all.byId.keys, containsAll(signed.keys));
+      });
+
+      test('a request that still waits for its result keeps its record', () async {
+        final (store, _) = await full(kept, pending: {0});
+        await store.put(wide(kept), declined);
+        await store.put(wide(kept + 1), declined);
+        final all = await store.load();
+        expect((all[wide(0)]?.state, all[wide(1)]), (RecordState.declined, null));
+      });
+
+      test('a signing that ended unsigned counts from when it ended', () async {
+        final (store, _) = await full(0);
+        await store.put(wide(0), RequestRecord(RecordState.signing, window: window));
+        for (final n in [1, 2]) {
+          await store.put(wide(n), declined);
+        }
+        await store.put(wide(0), const RequestRecord(RecordState.notBuilt));
+        expect((await store.load()).byId.keys.last, hexOf(wide(0)));
+      });
+
+      test('a store of an earlier version past the bound shrinks at the next decision', () async {
+        final (store, s) = await full(kept + 500);
+        final before = (await s.read('k'))!.length;
+        await store.put(wide(9999), declined);
+        expect((await store.load()).byId, hasLength(kept + 4));
+        expect((await s.read('k'))!.length, lessThan(before));
+      });
     });
 
     test('one put alone persists', () async {

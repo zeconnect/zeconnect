@@ -47,7 +47,8 @@ class ZeconnectRequestSurfacer extends StatefulWidget {
   /// Whether a screen may open by itself now: false while the wallet is
   /// locked or one of its own flows must finish first. Asked again on every
   /// change of the session, which notifies at each poll, so what was held
-  /// back opens within a poll of this turning true.
+  /// back opens within a poll of this turning true. An offer handed over
+  /// waits for it too when Connect an app is already open.
   final bool Function()? canSurface;
 
   /// The platform side of handoff; [ZeconnectHandoff.instance] when null.
@@ -85,7 +86,7 @@ class _SurfacerState extends State<ZeconnectRequestSurfacer> {
 
   void _attach() {
     widget.session.addListener(_surface);
-    _handoff = SessionHandoff(widget.session, handoff: widget.handoff);
+    _handoff = SessionHandoff(widget.session, handoff: widget.handoff, usable: () => _may);
     _events = _handoff.events.listen(_onEvent);
     _surface();
   }

@@ -660,12 +660,17 @@ void main() {
       await end(t, z, app);
     });
 
-    testWidgets('iOS: the return link host is named as the app, and approving opens the return link', (t) async {
+    testWidgets('iOS: the return link host is shown as the app\'s claim, and approving opens the return link', (t) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       final z = newSession(t);
       final ui = Wallet();
       final app = await toApproval(t, z, ui, ios: true);
-      await drive(t, () => textOf(t, ZeconnectKeys.openedFrom).startsWith('Opened from app.example.'));
+      await drive(t, () => textOf(t, ZeconnectKeys.openedFrom).contains('app.example'));
+      expect(find.textContaining('Opened from'), findsNothing);
+      expect(
+          textOf(t, ZeconnectKeys.openedFrom),
+          'This app says it is app.example. Kit Wallet cannot check that. Approve only if you just tapped Connect '
+          'in that app. It can then ask Kit Wallet for payments; you approve each one.');
       await consent(t, ZeconnectKeys.approve);
       await drive(t, () => z.connector!.phase == WalletPhase.paired && platform.sent.length == 2);
       final (method, args) = platform.sent.last;
@@ -819,6 +824,100 @@ void main() {
       await drive(t, () => z.connector?.phase == WalletPhase.handshaking && platform.sent.isNotEmpty);
       expect(find.byKey(ZeconnectKeys.error), findsNothing);
       await end(t, z, app);
+    });
+
+    for (final how in ['paused', 'canSurface false']) {
+      testWidgets('locked ($how) with Connect an app open: an offer starts nothing until the wallet is usable', (t) async {
+        final z = newSession(t);
+        var may = true;
+        final app = returningApp();
+        final offer = (await t.runAsync(() => app.offer()))!;
+        await t.pumpWidget(host(z, Wallet(), canSurface: () => may));
+        await drive(t, () => find.byKey(ZeconnectKeys.offerField).evaluate().isNotEmpty);
+        if (how == 'paused') {
+          z.pause();
+        } else {
+          may = false;
+        }
+        await t.runAsync(() => intent(offer, 'org.example.app'));
+        for (var i = 0; i < 20; i++) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await t.pump(const Duration(milliseconds: 200));
+        }
+        expect((z.connector!.phase, z.paused, platform.sent.length), (WalletPhase.idle, how == 'paused', 0));
+        // Unlocked, with nothing paired.
+        may = true;
+        if (how == 'paused') await z.openForRequests();
+        await t.pump(const Duration(seconds: 1));
+        await drive(t, () => platform.sent.isNotEmpty);
+        expect(z.connector!.phase, WalletPhase.handshaking);
+        expect(find.byType(ZeconnectConnectScreen), findsOneWidget);
+        expect(z.returnPackage, 'org.example.app');
+        await end(t, z, app);
+      });
+    }
+
+    testWidgets('a second offer just after the unlock, before the waiting one is passed on, is refused with it', (t) async {
+      final z = newSession(t);
+      final (one, two) = (returningApp(), returningApp());
+      final o1 = (await t.runAsync(() => one.offer()))!;
+      final o2 = (await t.runAsync(() => two.offer()))!;
+      var may = false;
+      await t.pumpWidget(host(z, Wallet(), canSurface: () => may));
+      await drive(t, () => find.byKey(ZeconnectKeys.offerField).evaluate().isNotEmpty);
+      await t.runAsync(() => intent(o1, 'org.example.one'));
+      may = true;
+      await t.runAsync(() => intent(o2, 'org.example.two'));
+      await t.pump(const Duration(seconds: 1));
+      await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.error),
+          'Two apps tried to connect at once, so neither was connected. Try again from the app.');
+      expect((z.connector!.phase, platform.sent.length), (WalletPhase.idle, 0));
+      two.close();
+      await end(t, z, one);
+    });
+
+    testWidgets('an offer that expired while the wallet was locked pairs nothing and says so', (t) async {
+      final z = newSession(t);
+      final app = returningApp();
+      final offer = (await t.runAsync(() => app.offer(ttl: 60)))!;
+      await t.pumpWidget(host(z, Wallet()));
+      await drive(t, () => find.byKey(ZeconnectKeys.offerField).evaluate().isNotEmpty);
+      z.pause();
+      await t.runAsync(() => intent(offer, 'org.example.app'));
+      clockSkew = 61;
+      addTearDown(() => clockSkew = 0);
+      await z.openForRequests();
+      await t.pump(const Duration(seconds: 1));
+      await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.error), 'That code has expired. Ask the app for a new one.');
+      expect((z.connector!.phase, platform.sent.length), (WalletPhase.idle, 0));
+      await end(t, z, app);
+    });
+
+    testWidgets('an offer that waits out a handed-over pairing under way is refused with it (§2.2)', (t) async {
+      final z = newSession(t);
+      final (one, two) = (returningApp(), returningApp());
+      final o1 = (await t.runAsync(() => one.offer(ttl: 60)))!;
+      final o2 = (await t.runAsync(() => two.offer()))!;
+      await t.pumpWidget(host(z, Wallet()));
+      await drive(t, () => find.byKey(ZeconnectKeys.offerField).evaluate().isNotEmpty);
+      await t.runAsync(() => intent(o1, 'org.example.one'));
+      await drive(t, () => platform.sent.isNotEmpty);
+      z.pause();
+      await t.runAsync(() => intent(o2, 'org.example.two'));
+      // The first ends by its expiry before the wallet is unlocked.
+      clockSkew = 61;
+      addTearDown(() => clockSkew = 0);
+      await z.openForRequests();
+      await t.pump(const Duration(seconds: 1));
+      await drive(t, () => find.byKey(ZeconnectKeys.error).evaluate().isNotEmpty);
+      expect(textOf(t, ZeconnectKeys.error),
+          'Two apps tried to connect at once, so neither was connected. Try again from the app.');
+      await drive(t, () => z.connector!.phase == WalletPhase.idle);
+      expect(platform.sent.where((s) => s.$2['package'] == 'org.example.two'), isEmpty);
+      two.close();
+      await end(t, z, one);
     });
 
     testWidgets('a wake no app takes ends the pairing', (t) async {

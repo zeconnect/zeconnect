@@ -49,8 +49,15 @@ class ZeconnectStrings {
   /// §2.2: no code; the person approves the app opened from this phone.
   String approveAppQuestion(String app, String wallet) => 'Connect $app to $wallet?';
   String get anAppOnThisPhone => 'an app on this phone';
+
+  /// Android: the system said that [source] handed the offer over.
   String openedFrom(String source, String wallet) => 'Opened from $source. Approve only if you just '
       'tapped Connect there. It can then ask $wallet for payments; you approve each one.';
+
+  /// iOS: [host] is the app's own claim, empty when it is not known.
+  String claimsToBe(String host, String wallet) =>
+      '${host.isEmpty ? '$wallet cannot check which app this is.' : 'This app says it is $host. $wallet cannot check that.'} '
+      'Approve only if you just tapped Connect in that app. It can then ask $wallet for payments; you approve each one.';
 
   /// [clock] is the time left to approve, `m:ss`.
   String approveWithin(String clock) => 'Approve · $clock';

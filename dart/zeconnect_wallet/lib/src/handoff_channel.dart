@@ -303,37 +303,69 @@ class ZeconnectHandoff {
 
 /// The Android approval's name for launching package [pkg] (CONNECT §2.2,
 /// "the label and package"): "Label (package)", or the package alone when
-/// [label] is absent, blank or the package itself. Line breaks and other
-/// white space in the label read as one space, and invisible formatting
-/// characters (direction marks and overrides, zero-width characters) are
-/// dropped, so the label cannot move or hide the package.
+/// [label] is absent, blank or the package itself. Any app writes its own
+/// label, so the only brackets are the package's: each bracket in the label
+/// reads as a space. So do characters drawn as nothing or as white space, a
+/// run of them as one space; formatting characters (direction marks and
+/// overrides, zero-width characters) are dropped. The label can then neither
+/// show another package in the place of [pkg] nor move or hide it.
 String launcherName(String? label, String pkg) {
   final l = (label ?? '')
-      .replaceAll(RegExp(r'[\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]'), '')
+      .replaceAll(_blank, ' ')
+      .replaceAll(_formatting, '')
+      .replaceAll(_brackets, ' ')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
-  return l.isEmpty || l == pkg ? pkg : '$l ($pkg)';
+  return !_drawn.hasMatch(l) || l == pkg ? pkg : '$l ($pkg)';
 }
+
+/// Control and private-use characters, the Hangul fillers, the empty Braille
+/// cell and the null notehead.
+final _blank =
+    RegExp(r'[\p{Cc}\p{Co}\u{115F}\u{1160}\u{3164}\u{FFA0}\u{2800}\u{1D159}]', unicode: true);
+final _formatting = RegExp(r'[\p{Cf}\p{Default_Ignorable_Code_Point}]', unicode: true);
+final _brackets = RegExp(r'[\p{Ps}\p{Pe}]', unicode: true);
+
+/// A letter, digit, mark of punctuation or symbol: combining marks alone are
+/// no name.
+final _drawn = RegExp(r'[\p{L}\p{N}\p{P}\p{S}]', unicode: true);
 
 /// Same-device handoff for one [ZeconnectSession]: a wake, or the wallet
 /// coming to the front, reads the mailbox; the wake of message 1 goes to
 /// the app at once; and [confirm] returns to the app. Offers and refusals
-/// arrive on [events] for the wallet's connect screen.
+/// arrive on [events] for the wallet's connect screen, an offer only while
+/// the wallet is usable.
 class SessionHandoff {
-  SessionHandoff(this.session, {ZeconnectHandoff? handoff})
-      : handoff = handoff ?? ZeconnectHandoff.instance {
+  /// [usable] says whether a pairing may start now: false while the wallet is
+  /// locked. A [ZeconnectSession.pause]d session is never usable.
+  SessionHandoff(this.session, {ZeconnectHandoff? handoff, bool Function()? usable})
+      : handoff = handoff ?? ZeconnectHandoff.instance,
+        _mayPair = usable {
     session.addListener(_sendWake);
+    session.addListener(_release);
     _sub = this.handoff.events.listen(_onEvent);
     _life = AppLifecycleListener(onResume: () => unawaited(_front()));
   }
 
   final ZeconnectSession session;
   final ZeconnectHandoff handoff;
+  final bool Function()? _mayPair;
   final _out = _Latest();
   late final StreamSubscription<HandoffEvent> _sub;
   late final AppLifecycleListener _life;
   bool _waking = false;
   int _screens = 0;
+
+  /// The offer that waits until the wallet is [usable], or the refusal of two
+  /// ([heldHandoff]). Memory only: an offer is a pairing secret.
+  HandoffEvent? _held;
+
+  /// Asks [usable] again each second while [_held] waits: with nothing paired
+  /// the session does not notify.
+  Timer? _waiting;
+
+  /// Whether a pairing may start now.
+  bool get usable => !session.paused && (_mayPair?.call() ?? true);
 
   /// Whether a connect screen is reading [events] now.
   bool get screenOpen => _screens > 0;
@@ -351,15 +383,19 @@ class SessionHandoff {
   /// progress is no pairing attempt and is dropped;
   /// [concurrentOffersRefusal] always passes. While nobody listens one is
   /// held ([heldHandoff]).
+  ///
+  /// While the wallet is not [usable] an offer waits, and arrives here within
+  /// a second of it being usable again. One whose expiry passed meanwhile is
+  /// refused by the core when it is paired, with no request sent.
   Stream<HandoffEvent> get events => _out.stream;
 
   Future<void> _onEvent(HandoffEvent e) async {
-    if (e is HandoffOffer) {
-      _out.add(e);
-      return;
-    }
-    if (_concurrent(e)) {
-      _out.add(e);
+    if (e is HandoffOffer || _concurrent(e)) {
+      if (usable && _held == null) {
+        _out.add(e);
+      } else {
+        holdOffer(e);
+      }
       return;
     }
     if (e is HandoffRefusal) {
@@ -368,6 +404,26 @@ class SessionHandoff {
       return;
     }
     if (await _front()) _out.add(e);
+  }
+
+  /// Keeps [e], an offer or [concurrentOffersRefusal], until the wallet is
+  /// [usable], and then passes it to [events]. An offer that arrives while a
+  /// handed-over pairing is under way is refused with it (§2.2), also when
+  /// that pairing ends before the wallet is usable.
+  void holdOffer(HandoffEvent e) {
+    final next = session.connector?.handedOverPairing ?? false ? concurrentOffersRefusal : e;
+    final h = _held;
+    _held = h == null ? next : heldHandoff(h, next, now: DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    _waiting ??= Timer.periodic(const Duration(seconds: 1), (_) => _release());
+  }
+
+  void _release() {
+    final h = _held;
+    if (h == null || !usable) return;
+    _held = null;
+    _waiting?.cancel();
+    _waiting = null;
+    _out.add(h);
   }
 
   /// The wallet is in front, by a wake or by the person: a pairing of §2.2
@@ -395,11 +451,13 @@ class SessionHandoff {
   Future<Outcome<String>> pair(HandoffOffer offer) =>
       session.pair(offer.text, handedOver: true, returnPackage: offer.launchedFrom);
 
-  /// What the approval screen names as the app returned to (§2.2): the
-  /// host of the app's return link on iOS; on Android the launching
-  /// package's label and the package, "Label (package)", since any app may
-  /// choose its label and only the package is unique. Null outside a
-  /// pairing of §2.2.
+  /// What the approval screen names as the app returned to (§2.2). On
+  /// Android the launching package's label and the package, "Label (package)",
+  /// since any app may choose its label and only the package is unique; the
+  /// system said that this app handed the offer over. On iOS the host of the
+  /// app's return link, which the offer's sender wrote: nothing says who that
+  /// was, or that it is the app at that host, so it is shown as a claim
+  /// ([ZeconnectStrings.claimsToBe]). Null outside a pairing of §2.2.
   Future<String?> returnTarget() async {
     final c = session.connector;
     if (c == null || !c.handoff) return null;
@@ -445,7 +503,10 @@ class SessionHandoff {
 
   Future<void> dispose() async {
     _life.dispose();
+    _waiting?.cancel();
+    _held = null;
     session.removeListener(_sendWake);
+    session.removeListener(_release);
     await _sub.cancel();
     await _out.close();
   }
