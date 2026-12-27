@@ -119,7 +119,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # ProVerif 2.05; the checksum is the one opam-repository records for it.
+      # ProVerif 2.05, from opam's cache or else its own site; the checksum is
+      # the one opam-repository records for it.
       # Only the Ubuntu archive is needed: the image's third-party apt
       # sources are dropped so their outages cannot fail the update.
       - timeout-minutes: 20
@@ -128,8 +129,12 @@ jobs:
           apt=(-o Acquire::Retries=5 -o Acquire::http::Timeout=300 -o Acquire::https::Timeout=300)
           sudo apt-get "${apt[@]}" update -qq
           sudo apt-get "${apt[@]}" install -y -qq ocaml-nox ocamlbuild ocaml-findlib
-          curl -sSfL --connect-timeout 30 --speed-limit 1 --speed-time 300 --retry 5 --retry-all-errors --retry-delay 30 -o /tmp/pv.tgz https://proverif.inria.fr/proverif2.05.tar.gz
-          echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  /tmp/pv.tgz" | sha256sum -c
+          pv=4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4
+          for url in "https://opam.ocaml.org/cache/sha256/48/$pv" https://proverif.inria.fr/proverif2.05.tar.gz; do
+            curl -sSfL --connect-timeout 30 --speed-limit 1 --speed-time 120 --retry 3 --retry-all-errors --retry-delay 30 -o /tmp/pv.tgz "$url" &&
+              echo "$pv  /tmp/pv.tgz" | sha256sum -c && break
+          done
+          echo "$pv  /tmp/pv.tgz" | sha256sum -c
           tar -xzf /tmp/pv.tgz -C /tmp
           (cd /tmp/proverif2.05 && ./build -nointeract)
       - run: ./ci.sh
