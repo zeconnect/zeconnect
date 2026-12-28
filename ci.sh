@@ -6,7 +6,8 @@
 #                      blocks in headless Chrome),
 #                      differential, model, constant time (Valgrind in
 #                      Docker, ct/tool/run.sh), supply chain (deny, audit,
-#                      vet against each crate's supply-chain/), a short fuzz pass
+#                      vet against each crate's supply-chain/), the cargo-mutants
+#                      exclusions, a short fuzz pass
 #   ./ci.sh --deploy   also mailbox/deploy/build.sh and test.sh (Docker, ~10 min)
 #   ./ci.sh --mutants  also cargo-mutants on core (1600 mutants, ~6.4 s each at
 #                      -j 2: ~2.8 h, run as MUTANTS_CORE_SHARDS lanes of ~43 min),
@@ -172,6 +173,10 @@ for c in core ffi mailbox tls-front ct web; do
   lane "deny-$c" bash -c "cd $c && cargo deny --config ../deny.toml check"
   lane "audit-$c" bash -c "cd $c && cargo audit -q"
   lane "vet-$c" bash -c "cd $c && cargo vet --locked"
+done
+# A line that moves leaves its cargo-mutants exclusion matching nothing.
+for c in core mailbox tls-front ffi; do
+  lane "skips-$c" python3 tools/mutants_skips.py "$c"
 done
 
 # plane NAME CMD...: lane, in the background, with at most FUZZ_JOBS running;
