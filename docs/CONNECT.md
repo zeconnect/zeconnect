@@ -1790,6 +1790,12 @@ The limits of what §1–§7 protect:
   Sapling pool from outside it (ZIP 219 [^zip-0219]), so a payer holding
   Orchard or Ironwood funds cannot pay a Sapling-only payee, and one such
   payee would make a whole multi-payee request unpayable (rules 1, 4).
+- **No transparent recipients.** A transparent output publishes its recipient
+  and amount, and in a multi-payee transaction it does so beside the shielded
+  payments. A payee who has only a transparent address can be paid from the
+  wallet itself, outside the session. An extension under its own WalletHello
+  capability can add a transparent payment, as swaps do
+  [^draft-keerthi-chandan-zeconnect-swaps].
 - **Status and amount in one answer.** A TxStatusAnswer carries a
   transaction's state, height and amount received together, read in one pass
   of the wallet's history, so the parts a payee app decides on cannot
