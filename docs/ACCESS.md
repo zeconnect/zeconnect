@@ -181,7 +181,8 @@ AddressAnswer (0x43): query_id [16]
 
 `address` is a Unified Address with an Orchard receiver and no transparent
 receiver, encoded for the session's network (CONNECT §6.1); receivers of
-other types may be present. A Unified Address whose only shielded receiver
+other types may be present, except that a wallet SHOULD NOT add a Sapling
+receiver to a new address after NU8 (ZIP 219). A Unified Address whose only shielded receiver
 is Sapling is refused, as it is as a payee (CONNECT §6.2 rule 1). Both
 sides refuse any other address. A receiver of typecode `0x04` is transparent
 (CONNECT §6.1). The string is exactly the address's encoding: lowercase, with

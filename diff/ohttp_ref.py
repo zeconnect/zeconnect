@@ -11,6 +11,8 @@ draft-connolly-cfrg-xwing-kem-06. X-Wing comes from connect_ref.py.
   python -I ohttp_ref.py make <out.json> [N]
       Requests encapsulated here with recorded X-Wing randomness, for
       core/src/ohttp.rs `python_vectors` to open.
+  python -I ohttp_ref.py hpke <hpke-pq-a5.json>
+      The suite's published vector: draft-ietf-hpke-pq-05 Appendix A.5.
 """
 
 import hashlib
@@ -271,6 +273,23 @@ def check(path):
     print("ohttp cases: %d ok" % len(cases))
 
 
+def hpke_pq(path):                                           # draft-ietf-hpke-pq-05 Appendix A.5
+    v = json.load(open(path))
+    f = lambda x, k: bytes.fromhex(x[k])
+    assert ref.xwing_public(f(v, "skRm")) == f(v, "pkRm"), "public key"
+    ss = ref.xwing_decaps(f(v, "enc"), f(v, "skRm"))
+    assert ss == f(v, "shared_secret"), "shared secret"
+    key, base_nonce, exp = key_schedule(ss, f(v, "info"))
+    assert (key, base_nonce, exp) == (f(v, "key"), f(v, "base_nonce"), f(v, "exporter_secret")), "key schedule"
+    for i, e in enumerate(v["encryptions"]):
+        nonce = (int.from_bytes(base_nonce, "big") ^ i).to_bytes(NN, "big")
+        assert nonce == f(e, "nonce"), "nonce"
+        assert ChaCha20Poly1305(key).encrypt(nonce, f(e, "pt"), f(e, "aad")) == f(e, "ct"), "ciphertext"
+    for e in v["exports"]:
+        assert export(exp, f(e, "context"), 32) == f(e, "value"), "export"
+    print("hpke-pq Appendix A.5: %d encryptions, %d exports ok" % (len(v["encryptions"]), len(v["exports"])))
+
+
 def make(path, n):
     out = []
     for i in range(n):
@@ -299,5 +318,7 @@ if __name__ == "__main__":
         check(sys.argv[2])
     elif len(sys.argv) > 2 and sys.argv[1] == "make":
         make(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 6)
+    elif len(sys.argv) > 2 and sys.argv[1] == "hpke":
+        hpke_pq(sys.argv[2])
     else:
         raise SystemExit(__doc__)

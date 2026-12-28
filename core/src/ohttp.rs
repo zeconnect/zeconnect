@@ -543,6 +543,28 @@ mod tests {
         assert_eq!(open_request(X25519_AES128, 1, &sk, &bad).err(), Some(Error::Crypto));
     }
 
+    /// draft-ietf-hpke-pq-05 Appendix A.5, the mailbox's suite: the seed's
+    /// public key, the receiver's openings in sequence and its exports.
+    #[test]
+    fn hpke_pq_appendix_a5() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/hpke-pq-a5.json")).unwrap();
+        let f = |x: &serde_json::Value, k: &str| h(x[k].as_str().unwrap());
+        let seed: [u8; 32] = f(&v, "skRm").try_into().unwrap();
+        let g = Gateway::from_seed(7, &seed).unwrap();
+        assert_eq!(parse_keys(g.keys()).unwrap().pk, f(&v, "pkRm"));
+        let hpke = Suite::MAILBOX.hpke().unwrap();
+        let mut ctx = hpke.setup_receiver(&f(&v, "enc"), &g.sk, &f(&v, "info"), None, None, None).unwrap();
+        for e in v["encryptions"].as_array().unwrap() {
+            assert_eq!(ctx.open(&f(e, "aad"), &f(e, "ct")).unwrap(), f(e, "pt"));
+        }
+        for e in v["exports"].as_array().unwrap() {
+            assert_eq!(ctx.export(&f(e, "context"), 32).unwrap(), f(e, "value"));
+        }
+        let mut other = hpke.setup_receiver(&f(&v, "enc"), &g.sk, b"other info", None, None, None).unwrap();
+        let first = &v["encryptions"][0];
+        assert!(other.open(&f(first, "aad"), &f(first, "ct")).is_err());
+    }
+
     fn gateway() -> Gateway {
         Gateway::from_seed(7, &[9u8; 32]).unwrap()
     }

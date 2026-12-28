@@ -152,7 +152,9 @@ a payment but cannot make one without the person's approval on the wallet.
 - **Quantum adversary.** Session keys, rekeys and the Oblivious HTTP suite all
   use X-Wing, so traffic recorded today stays confidential while ML-KEM-768
   holds. X-Wing is an Independent Submission draft, not an IETF standard; its
-  security proof is published [^xwing-proof].
+  security proof is published [^xwing-proof]. This covers what the app and the
+  wallet say to each other. The payment on chain has the protection of
+  Zcash's own cryptography, no more.
 
 
 # Requirements
@@ -597,7 +599,7 @@ draft-connolly-cfrg-xwing-kem-11 [^xwing]; Npk 1216, Nenc 1120), KDF HKDF-SHA256
 (0x0001) and AEAD ChaCha20-Poly1305 (0x0003). The gateway's private key is
 a 32-byte X-Wing seed. draft-ietf-hpke-pq-05 [^hpke-pq] requests 0x647a for
 MLKEM768-X25519, whose key pair from a 32-byte seed is X-Wing's (its
-Appendix A.12 `skRm` gives `pkRm` under X-Wing key generation); its
+Appendix A.5 `skRm` gives `pkRm` under X-Wing key generation); its
 `DeriveKeyPair` from other input keying material is not used here.
 
 **Gateway.** The directory's gateway is `{relay}/.well-known/ohttp-gateway`
@@ -676,7 +678,16 @@ A client treats an answer that is not an encapsulated response like a
 lost answer (§3: the operation may be retried) and refetches the key
 configuration only for a new pairing.
 
+**Retries.** RFC 9458 §6.5.1 forbids an automatic retry without a sign that
+the request was not processed. This binding departs from it, because
+repeating an operation of §3 is harmless. GET leaves the frame in place, and
+a repeated DELETE changes nothing. A repeated PUT is answered 409 while the
+frame is held; one that arrives after the reader's DELETE stores a second
+copy, which the session refuses if it is read (§3) and which expires. Each
+retry is encapsulated anew.
+
 Vectors: RFC 9458 Appendix A (core `rfc9458_appendix_a`);
+draft-ietf-hpke-pq-05 Appendix A.5, this suite (core `hpke_pq_appendix_a5`);
 `core/tests/vectors/ohttp-python.json`, made by `diff/ohttp_ref.py`, an
 implementation of this section from the RFCs; `diff/run.sh` checks Rust
 requests and answers against it.
@@ -686,7 +697,8 @@ requests and answers against it.
 Messages 1 and 2 follow the PQNoise pattern `pqNK` [^pqnoise], the KEM form
 of Noise `NK`: W is the initiator, and A's per-pairing KEM key is the
 responder static key, known to W through `commit`. It is not the published
-pattern unchanged. The main differences:
+pattern unchanged, so the published proof does not cover it; its evidence is
+the symbolic model below. The main differences:
 
 - The psk is mixed into the chaining key at initialisation (`MixKey(psk)`,
   with the offer that carries it already in `h`), not by Noise's `psk0`
@@ -1593,7 +1605,9 @@ did not set `queries` MUST refuse them. A receiver MUST refuse a WalletHello wit
 an unknown capability bit (§6.1), so a wallet that sets `queries` pairs
 only with an app that knows the bit. This version is a draft that no
 released wallet or app uses; once one does, a new bit is added only with a
-version byte that tells the old app to expect it.
+version byte that tells the old app to expect it. A shielded pool that
+follows Ironwood is added the same way: §6.2 names the receivers and the pool
+this version pays.
 
 ## 8. Privacy and Security Considerations
 
@@ -1723,7 +1737,11 @@ The limits of what §1–§7 protect:
   a rekey, which is due after 20 messages or a day (§5.3).
 - The offer fixes one key configuration for the whole session (§3.1). A
   directory that stops accepting that key, after a leak or by plan, ends
-  every session paired under it, and those pair again.
+  every session paired under it, and those pair again. So does one that
+  shuts down or changes its address.
+- A paired app can send up to 1024 requests that wait for an answer (§6.2
+  rule 12). None is paid without the person's approval, and the person can
+  end the session.
 - Any app on the device can end a pairing of §2.2 by sending W a second
   offer. It gains nothing else; the person pairs again.
 - A status answer (§6.4, §6.5) is the wallet's word about its own history,
@@ -1788,7 +1806,7 @@ The limits of what §1–§7 protect:
   what timing still shows is in §8.
 - **Oblivious HTTP as the floor, Tor above it.** Oblivious HTTP needs
   only HTTPS and one HPKE seal, so a wallet, a mobile app and a web page
-  can all use it; a web page cannot reach Tor. It keeps client addresses
+  can all use it; a page in an ordinary browser cannot reach Tor. It keeps client addresses
   from the directory only while the relay and directory operators do not
   collude (§3), and does not hide timing from the relay (§8). Clients that
   can run Tor layer it beneath (§8). Requiring Tor instead would shut out
@@ -1835,8 +1853,11 @@ Each design is described at the revision named in [References].
   transaction and return nothing to the app that made them (Motivation).
   zeconnect carries a ZIP 321 URI as its request (§6.2) and adds the
   return path.
-- **Wallet-to-Wallet Messaging** [^w2w] deposits encrypted Envelopes in
-  mailboxes derived from a wallet's Orchard receiver. A party holding only
+- **Wallet-to-Wallet Messaging** [^w2w] deposits a first encrypted Envelope
+  in a mailbox derived from the wallet's Orchard receiver, and later ones in
+  mailboxes derived from the Conversation's secret, which change weekly. All
+  are reached over an anonymity network, which zeconnect recommends (§8)
+  and does not require. A party holding only
   a wallet's Unified Address can start a Conversation and fetch the
   replies, so it can carry a ZIP 321 request from an app. It differs from
   zeconnect in what it sets out to do. Its key agreement is Orchard's
@@ -1845,7 +1866,8 @@ Each design is described at the revision named in [References].
   fetch and send in every Conversation started with its addresses. Its
   Envelopes do not authenticate their sender, and its payloads (Ack, Text,
   ZIP 321 request, PCZT) include no payment result. Its server list is
-  not yet specified. zeconnect binds a session to one offer, derives every
+  not yet specified; an open pull request proposes one [^w2w-servers].
+  zeconnect binds a session to one offer, derives every
   key from a hybrid KEM exchange that no viewing key reaches, rekeys
   (§5.3), and returns results and status (§6.3-§6.5).
 - **Zunker Post** [^zunker-post] implements Wallet-to-Wallet Messaging,
@@ -1869,7 +1891,8 @@ Each design is described at the revision named in [References].
   method, and the message size, which is not padded. Account ids follow
   CAIP-10 [^caip-10], at most 128 characters, so a Unified Address with
   Orchard, Sapling and transparent receivers (213 characters) is not an
-  account id. A Zcash profile over it [^noir] returns the transaction id of a
+  account id. A Zcash profile over it [^noir] accepts longer ones when both
+  peers do. It returns the transaction id of a
   payment to the app. It requires a balance method and signs messages with a
   transparent secp256k1 key. Its own status table lists no wallet verified
   over WalletConnect; the adapter's other route is a provider a browser
@@ -1892,7 +1915,8 @@ Each design is described at the revision named in [References].
 - **QRL Connect** [^qrl-connect] pairs an app and a wallet by QR code over
   a relay using ML-KEM-768 alone, with a secret from the QR code as the
   HKDF salt. zeconnect uses the X-Wing hybrid (Rationale, first item) and
-  a store-and-forward directory instead of a live relay.
+  a directory that holds a frame for at least 14 days (§3), where that relay
+  buffers a message for up to 5 minutes.
 - **Committed confirmation codes** follow ZRTP, RFC 6189 §4.4.1.1 and §7 [^rfc6189]:
   one side commits before it sees the other's contribution, so a short
   code leaves an active attacker one guess.
@@ -2090,5 +2114,7 @@ In `core/tests/vectors/`:
 [^nip-44]: [NIP-44: Encrypted Payloads (Versioned)](https://github.com/nostr-protocol/nips/blob/master/44.md)
 
 [^mwa]: [Mobile Wallet Adapter 2.0 specification](https://solana-mobile.github.io/mobile-wallet-adapter/spec/spec.html)
+
+[^w2w-servers]: [Wallet-to-Wallet Messaging: specify the Server List, zcash/zips pull request #1490](https://github.com/zcash/zips/pull/1490)
 
 [^qrl-connect]: [QRL Connect, DigitalGuards/myqrlwallet-connect at 868189d9bd33](https://github.com/DigitalGuards/myqrlwallet-connect/tree/868189d9bd33)

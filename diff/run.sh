@@ -18,6 +18,7 @@ n=${1:-64}
 # and the committed Python-made requests regenerate byte for byte.
 (cd "$root/core" && cargo run -q --example gen_ohttp_vectors -- "$n") > "$tmp/ohttp.json"
 "$venv/bin/python" -I "$root/diff/ohttp_ref.py" check "$tmp/ohttp.json"
+"$venv/bin/python" -I "$root/diff/ohttp_ref.py" hpke "$root/core/tests/vectors/hpke-pq-a5.json"
 "$venv/bin/python" -I "$root/diff/ohttp_ref.py" make "$tmp/ohttp-python.json" 6 >/dev/null
 cmp "$tmp/ohttp-python.json" "$root/core/tests/vectors/ohttp-python.json"
 echo "ohttp python vectors: regenerate identically"
