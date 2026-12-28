@@ -37,7 +37,7 @@ request any payment.
 
 Every module is asked for, shown and granted separately, and the person may
 refuse any of them. Defaults reveal the least: each app gets an address no
-other app was given, a sign-in key no other site shares, a history limited
+other app was given, a sign-in key of its own for each named origin, a history limited
 to its own transactions. No module
 hands over a viewing key.
 
@@ -71,10 +71,12 @@ be adopted, deferred or dropped on its own.
 
 - An app asks for any set of modules; the wallet shows each one, and the
   person grants each one separately.
-- A module that one side does not know is not granted, and is never a
-  reason to refuse a request or a session.
-- Two apps given the same module cannot link the person through what it
-  returns: addresses and sign-in keys are distinct per app or per site.
+- Between two sides that both implement this extension, a module that one of
+  them does not know is not granted, and is never a reason to refuse a
+  request or a session. An app without the extension refuses a wallet that
+  sets its bits (CONNECT §6.1).
+- Addresses are distinct per session and sign-in keys per named origin, so
+  neither links the person across apps that name different origins.
 - No module reveals a viewing key or a spending key.
 - A stronger signature scheme can replace a weaker one by adding a registry
   entry, without a new message type.
@@ -164,7 +166,7 @@ the session paired; withdrawing the session is a Revoke (CONNECT §5.4).
 With W's `viewOnly` bit set, A MAY send `max_zat` = 0 in its AppHello. W's
 pairing screen then says that the app cannot request payments, and W MUST
 refuse every PaymentRequest (0x10) and SwapPaymentRequest (0x16) in the
-session. A view-only app uses §6.5 TxStatusQuery and the modules of this ZIP
+session. A view-only app uses CONNECT §6.5 TxStatusQuery and the modules of this ZIP
 only. A W without `viewOnly`
 refuses `max_zat` = 0 as CONNECT §6.1 already requires, and A does not send
 a view-only AppHello to such a W: it ends the pairing at message 1.
@@ -187,13 +189,14 @@ nothing before or after it. W MUST give each session an address that it
 has given to no other session, and MUST give the same address for the life of
 the session, unless the kept address is one this section refuses, which W
 replaces once. A receives payments to it as to any address; what arrives is
-visible to A only through §6.
+visible to A only through §6, §7 and, for a transaction id it names, CONNECT
+§6.5.
 
 ## 5. Module `signIn`
 
 A asks the wallet to sign a statement that the person approves signing in to
 an origin. The key that signs is derived for that origin alone (§5.2), so the
-same person shows a different public key to every site.
+same person shows a different public key for each origin named.
 
 ```
 SignInRequest (0x44): query_id  [16]
@@ -359,8 +362,10 @@ Three layers can each be replaced without the others:
   its own server. The wallet's screens say what each module reveals, not
   that the app will keep it to itself.
 - **Linking.** `address` and `signIn` return values distinct per session and
-  per origin. Two apps can still link a person by what the person tells
-  them, by timing, or by a payment between the two addresses.
+  per origin. Two apps can still link a person when both hold
+  `fullHistory`, which shows both the same transactions, when both name one
+  origin in a SignInRequest, by what the person tells them, by timing, or by
+  a payment between the two addresses.
 - **Origins are claimed, not verified.** W cannot learn which site an app
   is: an AppHello carries no proof of origin, and a page can name any
   origin in a SignInRequest. A site that collects a sign-in for another
@@ -376,14 +381,20 @@ Three layers can each be replaced without the others:
 
 # Open Issues
 
-- `ZipNumber` in §5.2 is this ZIP's number, not yet assigned.
+- `ZipNumber` in §5.2 is this ZIP's number, not yet assigned. The reference
+  implementation uses 0 until then; every sign-in key changes when the
+  number is assigned.
+- The pairing screen of the reference wallet package does not yet say that a
+  view-only app cannot request payments (§3). A wallet that sets `viewOnly`
+  shows that itself.
 - CONNECT §6.1 and §7 reserve capability bits 6 and 7 and types
   0x40..=0x4F for this extension; their meaning is defined here.
 - Whether an origin can be verified, for example by a signed statement the
   wallet fetches from the origin, is open.
 - The reference implementation is `core/src/access.rs`; `diff/access_ref.py`
   is a second one, of the bodies, the §4 rule and the §5 keys, statement,
-  signature and parts.
+  signature and parts. Test vectors are in `core/tests/vectors`:
+  `acvp-mldsa.json` and `zip32-registered.json`.
 
 
 # References

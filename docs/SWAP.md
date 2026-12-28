@@ -9,8 +9,9 @@
 
 # Terminology
 
-The key word "MUST" in this document is to be interpreted as described in
-BCP 14 [^BCP14] when, and only when, it appears in all capitals.
+The key words "MUST", "MUST NOT" and "SHOULD" in this document are to be
+interpreted as described in BCP 14 [^BCP14] when, and only when, they appear
+in all capitals.
 
 The terms "app" (A), "wallet" (W), "session", "WalletHello" and "AppHello"
 are to be interpreted as defined in the zeconnect ZIP
@@ -72,12 +73,12 @@ It gives up, for that payment, the privacy that zeconnect otherwise keeps;
 - **The provider.** The provider the wallet chooses learns the amount, the
   recipient and the time of the swap.
 - **The app.** The app takes no quote and sends no Zcash address. What it
-  learns of the swap (the provider, the deposit address and memo, the
-  provider's reference) is the wallet's word. If the app follows the swap
+  learns of the swap (the provider, the deposit address, the provider's
+  reference) is the wallet's word. If the app follows the swap
   with the provider (§2, Result), its queries name the deposit address and
   so identify the swap to the provider.
 - **Wallets without the extension.** A session with a wallet that did not
-  set `swaps` carries no swap, so its payments stay shielded.
+  set `swaps` carries no swap, so it pays only shielded recipients.
 
 **Trust assumption.** The provider delivers what it quoted. Nothing in this ZIP
 proves delivery; a swap payment is confirmed by the recipient, never by the
@@ -141,7 +142,8 @@ SwapPaymentResult (0x17):  request_id      [16]
                            txid            [32]   as CONNECT §6.3, explorer byte order
                            provider        str16  0..=64   status 0, 3: the provider's name, not empty
                            deposit_address str16  0..=128  status 0, 3: where the deposit went, not empty
-                           deposit_memo    str16  0..=128  the memo the deposit carried; empty for none
+                           deposit_memo    str16  0..=128  the memo the deposit carried; empty for a
+                                                           transparent deposit, which carries none
                            reference       str16  0..=128  the provider's id for the swap; empty when the
                                                            deposit address is its id
                            reason          str16  0..=200  empty when status 0
@@ -185,9 +187,10 @@ Rules for the sender, re-checked by the receiver before it shows anything:
 5. **Exact input.** A wallet that accepts the request MUST take a quote
    that sends exactly `zat` and delivers `asset` to `recipient`, with any
    refund to an address of its own account, and MUST pay the deposit in
-   one transaction whose outputs are the deposit (exactly `zat`, with the
-   memo the provider requires), change to its own account and the fee,
-   and nothing else. It delivers to the whole `recipient`: an address form
+   one transaction whose outputs are the deposit (exactly `zat`), change to
+   its own account and the zero-value outputs that pad a shielded bundle,
+   and nothing else. A transparent output carries no memo, so a quote whose
+   deposit needs one is not used. It delivers to the whole `recipient`: an address form
    that carries a memo, tag or other destination field (a CAIP-10 profile
    may define one) is paid with that field, and an address that carries a
    checksum (an EIP-55 mixed-case address among them) passes it. A wallet
@@ -289,8 +292,8 @@ aptos:1/aip21:0xbae207659db88bea0cbead6da0ed00aac12edcdda169e591cd41c94180b46f3b
 
 - **A separate document.** The swap is the one path on which a paired
   wallet pays a transparent output and a third party learns the payment.
-  A wallet that implements only the zeconnect ZIP keeps every payment
-  shielded.
+  A wallet that implements only the zeconnect ZIP pays only shielded
+  recipients.
 - **The wallet runs the swap.** A sends no Zcash address and takes no
   quote; the wallet that pays the deposit is the one that holds the
   refund and shows the quote on its own approval screen (§2 rule 6).
@@ -313,7 +316,8 @@ the Apache-2.0 license: `core/src/messages.rs` (`SwapPaymentRequest`,
 
 `core/examples/gen_vectors.rs` generates swap cases (wallets with and
 without `swaps`, every result status), which `diff/run.sh` checks against
-the Python implementation along with controls that each rule refuses. The
+the Python implementation along with controls for the rules a receiver checks
+on the bytes. The
 published `core/tests/vectors/connect-v1.json` carries a swap request and
 its result in each case whose wallet sets `swaps`.
 

@@ -3324,7 +3324,7 @@ fn the_fuzz_seeds_hold_the_current_state_version() {
     let (a, _) = access_pair(126);
     let current = a.to_bytes().unwrap()[0];
     for (name, seed) in seeds!["fresh", "accepter-prev", "offerer-outstanding", "access-app", "access-wallet"] {
-        assert_eq!(seed[0], current, "{name}: regenerate the seeds (README, Fuzz targets)");
+        assert_eq!(seed[0], current, "{name}: regenerate the seeds (docs/DEVELOPING.md, Fuzz targets)");
         assert_eq!(&Session::from_bytes(seed).unwrap().to_bytes().unwrap()[..], seed, "{name}");
     }
     // the version written only for a wallet with ids it never received

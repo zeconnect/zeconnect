@@ -6,6 +6,10 @@ the app's payment requests, sends the wallet's answers, and answers the
 app's status queries from the wallet's own state, all through the same Rust
 core every other zeconnect implementation links.
 
+**This page describes `main`, which has no release yet.** For the released
+0.2.1, read [the page at its tag](https://github.com/zeconnect/zeconnect/blob/zeconnect_wallet-v0.2.1/dart/zeconnect_wallet/README.md).
+To use `main`, build the library yourself (section 3).
+
 The package never builds, proves, signs or broadcasts a transaction. Your
 wallet shows its own approval screen, pays with its own send logic, and
 reports the outcome.
@@ -22,7 +26,7 @@ by themselves by `ZeconnectRequestSurfacer`, which also opens Connect an
 app when another app on the phone hands over its offer. The wallet
 supplies its hello, its secure storage, its history, and through
 `ZeconnectWalletUi` its account, its proposal and its send. This is the
-whole integration, same-device handoff included, and no Kotlin or Swift
+whole Dart side, same-device handoff included; the platform steps follow
 ([`example/lib/wallet_session.dart`](example/lib/wallet_session.dart)):
 
 ```dart
@@ -200,7 +204,7 @@ What a wallet that adopts this must do, beyond the hooks below:
   operator can. They learn the address and when the wallet is in use, for as
   long as the pairing lasts. Pass `ohttpRelay: 'https://...'` to
   `ZeconnectSession`, a relay you chose; every mailbox operation then goes to
-  it and none to the app's. Section 7 says what it must do.
+  it and none to the app's. Section 7 says what it must do; none is public yet.
 - **Overlays (Android).** Another app allowed to draw over others can cover
   what an approval screen says and leave its button to be tapped. The package
   does not change your window: protect it in your activity, below.
@@ -365,6 +369,8 @@ so iOS never hands them to a browser. iOS 15 or later.
 
 ## 1. Add the package
 
+Flutter 3.41.6 or later (Dart 3.11.4).
+
 ```yaml
 dependencies:
   zeconnect_wallet:
@@ -381,7 +387,7 @@ Coming from v0.2.0:
 - A saved swap request the rules refuse has `refused` set in `swapRequests`
   and is never for the person to approve (section 7). A wallet that lists
   `swapRequests` itself leaves those out.
-- Sessions v0.2.0 saved load, and v0.2.0 loads what this version saves.
+- Sessions v0.2.0 saved load; v0.2.0 and v0.2.1 cannot load what `main` saves.
 
 Coming from v0.1.1:
 
@@ -510,46 +516,6 @@ Prerequisites:
 The Dart binding (`lib/src/ffi/zeconnect_ffi.dart`) is generated from the
 Rust sources and committed; `$ZC/ffi/tools/build-native.sh package`
 regenerates it and builds the host library for `flutter test`.
-
-### Publishing the native libraries (maintainers)
-
-On a clean checkout of the commit to release, with the package's version
-set in `pubspec.yaml`:
-
-```sh
-ffi/tools/build-native.sh release
-```
-
-builds the release library for every Android ABI and the iOS xcframework,
-refuses a committed binding that is not the release library's, packs
-`zeconnect-native-android-<version>.tar.gz` and
-`zeconnect-native-ios-<version>.zip` into `ffi/target/native-release/dist`
-with `SHA256SUMS` and `BUILD` (the source stamp and the toolchain), and
-pins them: `SHA256SUMS` and `BUILD` into `dart/zeconnect_wallet/native/`,
-the version and the iOS archive's hash into
-`ios/zeconnect_wallet/Package.swift`. The archives are deterministic: equal
-sources and an equal toolchain (`BUILD`) give equal bytes wherever the
-checkout is, since the build runs in a copy at
-`/tmp/zeconnect-native-release`; anyone with that toolchain can rebuild a
-release and compare, which `build-native.sh release-check` (the
-`native-release` lane) does. Commit the pins, tag that commit, push
-both, and publish the archives on the tag:
-
-```sh
-v=$(sed -n 's/^version: *//p' dart/zeconnect_wallet/pubspec.yaml)
-git add dart/zeconnect_wallet/native dart/zeconnect_wallet/ios/zeconnect_wallet/Package.swift
-git commit -m "[wallet] Native libraries $v"
-git tag "zeconnect_wallet-v$v"
-git push origin main "zeconnect_wallet-v$v"
-gh release create "zeconnect_wallet-v$v" --verify-tag --title "zeconnect_wallet $v" \
-  --notes-file ffi/target/native-release/dist/BUILD \
-  ffi/target/native-release/dist/zeconnect-native-android-$v.tar.gz \
-  ffi/target/native-release/dist/zeconnect-native-ios-$v.zip \
-  ffi/target/native-release/dist/SHA256SUMS
-```
-
-A wallet then depends on `ref: zeconnect_wallet-v<version>`. A release's
-assets are never replaced: other bytes need a new version.
 
 ## 4. Give it a store
 
@@ -762,7 +728,8 @@ your WalletHello and say how the offer arrived:
 ```dart
 // iOS: canReturn is always true for a Universal Link.
 // Android: true only when the offer's launchedFrom is non-null.
-await connector.pairFromOfferText(offer.text, handedOver: true, canReturn: offer.launchedFrom != null);
+await connector.pairFromOfferText(offer.text,
+    handedOver: true, canReturn: Platform.isIOS || offer.launchedFrom != null);
 ```
 
 The two apps then take turns in the foreground, so neither needs the
@@ -875,7 +842,9 @@ and the wallet. Set your own with
 opts in, at `{ohttpRelay}/{directory}`, answer a GET there with the
 directory's key configuration (payjoin-mailroom's relay offers only a tunnel
 for that, which this package does not open), and be run by neither the
-directory's operator nor the app's relay operator. The offer's relay is then
+directory's operator nor the app's relay operator. This repository's relay
+serves one fixed directory, not this form, and we know of none that serves it
+yet. The offer's relay is then
 never used, also when yours fails. In development, an app pointing at
 `http://127.0.0.1:…` works only for a wallet on the same machine or
 simulator; a wallet on a phone or another emulator needs addresses it can
@@ -1255,23 +1224,3 @@ void main() {
 Run it with `flutter test --dart-define=ZC=$ZC` after `ffi/tools/build-native.sh
 package` and `(cd $ZC/mailbox && cargo build)`; the host library must come
 from a `DEV_RELAY=1` build for the `http://` mailbox.
-
-## Tests of this package
-
-```sh
-(cd ../../ffi && cargo build --features dev-relay)
-(cd ../../mailbox && cargo build)
-../../ffi/tools/build-native.sh package
-flutter test     # real mailbox on 127.0.0.1:18791..18798 (ZECONNECT_*_TEST_PORT defines), real core
-flutter analyze
-```
-
-The Android and iOS code builds into [`example/`](example), here with the
-libraries `ffi/tools/build-native.sh stage` builds from this checkout:
-
-```sh
-export ZECONNECT_NATIVE_DIR=$PWD/../../ffi/target/native-release/stage
-(cd example && flutter build apk --debug)
-(cd example/android && ./gradlew :zeconnect_wallet:testDebugUnitTest)
-(cd example && flutter build ios --simulator --no-codesign)
-```

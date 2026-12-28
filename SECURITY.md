@@ -15,7 +15,7 @@ private advisory.
 
 | Path | Component |
 |---|---|
-| `docs/CONNECT.md` | The protocol specification. |
+| `docs/CONNECT.md`, `docs/SWAP.md`, `docs/ACCESS.md` | The protocol specification and its extensions. |
 | `model/` | The ProVerif model. |
 | `core/` | The Rust implementation. |
 | `ffi/` | The uniffi binding. |

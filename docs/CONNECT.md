@@ -71,8 +71,8 @@ paid, into the Ironwood pool.
 
 Messages are end-to-end encrypted 4096-byte frames under single-use ids that
 only the two sides can derive, held by a mailbox directory reached through an
-Oblivious HTTP relay, so that no single server sees both a client's address
-and its mailbox ids; both still observe timing. Recorded traffic stays
+Oblivious HTTP relay, so that when different parties run the two, neither
+sees both a client's address and its mailbox ids; both still observe timing. Recorded traffic stays
 confidential against a future quantum adversary while ML-KEM-768 holds. A
 paired app can learn which of the transactions it names are in the wallet's
 history and what each added to the account used for the session.
@@ -82,9 +82,9 @@ history and what each added to the account used for the session.
 
 A ZIP 321 [^zip-0321] URI travels one way: the app that made it learns
 nothing of whether, how or in which transaction it was paid, and nothing
-travels back over it. An app that needs outcomes either holds viewing keys,
-which reveal the whole history, or asks the person to copy a transaction id
-back.
+travels back over it. An app that needs outcomes either holds a viewing key,
+which reveals far more than the one payment, or asks the person to copy a
+transaction id back.
 
 zeconnect gives the app a session with the wallet instead. Pairing is done
 once, by a single offer. Requests and results then travel end-to-end
@@ -140,7 +140,8 @@ a payment but cannot make one without the person's approval on the wallet.
   statements, not proofs about the chain.
 - **The chain.** Every payment goes to an Orchard receiver, paid into the
   Ironwood pool (§6.2);
-  how the wallet funds the transaction is its own choice. A transaction's
+  how the wallet funds the transaction is its own choice. Notes spent from
+  another pool make the amount that crosses public [^zip-0318]. A transaction's
   number of Actions is public, and one that pays n recipients has at least n
   outputs, so the chain shows an upper bound on how many people a request
   paid. Each payee sees the same transaction, and so learns that bound too.
@@ -150,8 +151,8 @@ a payment but cannot make one without the person's approval on the wallet.
   it carries no swap.
 - **Quantum adversary.** Session keys, rekeys and the Oblivious HTTP suite all
   use X-Wing, so traffic recorded today stays confidential while ML-KEM-768
-  holds. X-Wing is an Independent Submission draft and its security proof is
-  a preprint [^xwing-proof].
+  holds. X-Wing is an Independent Submission draft, not an IETF standard; its
+  security proof is published [^xwing-proof].
 
 
 # Requirements
@@ -161,9 +162,10 @@ Each goal names the sections that meet it.
 - The app needs no Zcash key, neither spending nor viewing. The wallet shows
   every payment on its own approval screen and alone builds, proves, signs
   and broadcasts it (§6.2, §6.3).
-- The app learns the outcome of each request, including the transaction that
-  paid it, and can ask about requests and transactions later, without the
-  person copying anything between the two programs (§6.3, §6.4, §6.5).
+- The app learns the outcome the wallet reports for each request, including
+  the transaction that paid it, or that the outcome is in doubt. It can ask
+  again later when the wallet declares `queries`. The person copies nothing
+  between the two programs (§6.3, §6.4, §6.5).
 - One request pays several recipients in one shielded transaction, and such
   a request never travels as a plain `zcash:` URI (§6.2 rules 4, 5, 9 and 10).
 - Only Orchard receivers are paid; Sapling, transparent and TEX ones are not,
@@ -176,16 +178,19 @@ Each goal names the sections that meet it.
   §4.5); §8 states the limits of the same-device form.
 - Recorded traffic stays confidential against a future quantum adversary,
   and authentication uses no classical-only signature (§1, §4, §5.3).
-- Traffic already exchanged stays secret if a device's long-term state is
-  later compromised, and sessions rekey (§4.5, §5.3).
-- No single server learns both a client's address and its mailbox ids, and
+- Sessions rekey: traffic of the epochs before the last completed rekey stays
+  secret if a device's saved state is later compromised, apart from frames
+  still unread; traffic of the current epoch does not (§4.5, §5.3, §8).
+- No single server learns both a client's address and its mailbox ids when
+  different parties run the relay and the directory, and
   the directory cannot link frames by id or tell message types by size (§3,
   §3.1, §5.2).
 - The two sides need not be online at the same time, within the directory's
   retention period; a lost answer, a crash or a repeated fetch neither loses
   nor duplicates a message (§3, §5.2, §5.3).
-- Each wire layout is fixed by one version identifier; new message types are
-  added under capabilities that the wallet declares (§2, §7).
+- One version identifier fixes the offer, the handshake and the frame format;
+  capabilities that the wallet declares add message types and fields inside a
+  session (§2, §6.1, §7).
 
 
 # Specification
@@ -203,7 +208,8 @@ Each goal names the sections that meet it.
 is all zero (a small-order X25519 point, RFC 7748 §6.1 [^rfc7748]), which draft-11
 itself does not check; the message carrying it MUST be refused.
 
-No (key, nonce) pair is ever used twice: session and message-0 keys seal
+No (key, nonce) pair is ever used twice while the saving rules of §3 are
+kept: session and message-0 keys seal
 one message each with n = 0; handshake keys use the counter in §4.
 
 `u16`, `u32`, `u64` are big-endian. `LABEL` strings are ASCII without a
@@ -454,7 +460,8 @@ before the approval, as for the code of §4.4. W refuses an AppHello whose
 - Android: W shows the label and package of the app that started it, from
   `Activity.getLaunchedFromPackage()` [^android-launched-from] on the intent that carried the offer,
   which is non-null only when A started W with
-  `ActivityOptions.setShareIdentityEnabled(true)` [^android-share-identity]. A sets it. W returns
+  `ActivityOptions.setShareIdentityEnabled(true)` [^android-share-identity],
+  on Android 14 or later. A sets it. W returns
   `ret_text` in the extra `zeconnect.extra.RETURN` of an explicit intent
   with action `zeconnect.action.RETURN` to that package. When the
   launching package is null, W leaves `handoffReturn` clear, sends no wake,
@@ -546,8 +553,8 @@ away for less than R still finds the RekeyOffer and every frame sent
 before it. An
 offer still outstanding after R is sent again (§5.3).
 Handshake frames are needed only until the offer expires (at most 600 s by
-W's clock, §2), but the directory cannot tell them from session frames (§8) and holds
-them as long. Clients MUST assume that a frame not fetched within R of its
+W's clock, §2), but the directory treats them like session frames and holds them
+as long. Clients MUST assume that a frame not fetched within R of its
 PUT may be gone, and that a sender never learns whether or when a frame
 was read. A payment request whose frame is lost stays pending at A, never
 treated as paid or declined (§6.3); A recovers it with a
@@ -678,13 +685,20 @@ requests and answers against it.
 
 Messages 1 and 2 follow the PQNoise pattern `pqNK` [^pqnoise], the KEM form
 of Noise `NK`: W is the initiator, and A's per-pairing KEM key is the
-responder static key, known to W through `commit`. Four things differ from
-the published pattern. The psk is mixed into the chaining key at
-initialisation (`MixKey(psk)`, with the offer that carries it already in
-`h`), not by Noise's `psk0` modifier [^noise]. Message 0, which delivers
-`pkA` under a key from the psk, comes first. `ct2` is sealed (`c2a`, §4.3).
-The confirmation code (§4.4) is added. `model/connect.pv` models the
-handshake as specified here.
+responder static key, known to W through `commit`. It is not the published
+pattern unchanged. The main differences:
+
+- The psk is mixed into the chaining key at initialisation (`MixKey(psk)`,
+  with the offer that carries it already in `h`), not by Noise's `psk0`
+  modifier [^noise].
+- Message 0, which delivers `pkA` under a key from the psk, comes first.
+- `pkE` is sealed inside `c1` (§4.2) and `ct2` inside `c2a` (§4.3).
+- Nonces are big-endian (§1).
+- The split gives the session root and the code key (§4.4), not two cipher
+  states.
+- The confirmation code (§4.4) is added.
+
+`model/connect.pv` models the handshake as specified here.
 
 State: chaining key `ck`, transcript hash `h`, current key `k`, nonce
 counter `n`.
@@ -776,7 +790,7 @@ sas  = H("zeconnect/v1/sas" || pkA || pkE || nA || nW)
 
 Every input of `sas` is fixed before A reveals `nA`: A committed to `nA`
 in message 0, before W chose `pkE` and `nW`, and W sent those before it
-learns `nA`. No side can choose its contribution after reading the
+learns `nA`. No side can choose its contribution knowing all of the
 other's.
 
 The session starts in epoch 0 from `root` (§5.1). Each side keeps `code`
@@ -795,9 +809,10 @@ code on W and is not confirmed on A.
   scanned: only that party can decapsulate `ct1`, so only it can produce
   `c2a`.
 - A knows message 1 came from a holder of `psk`.
-- Both halves of the session key depend on `ss2`, from an ephemeral key on
-  each side; after `skA` and `skE` are deleted, recorded traffic stays
-  secret if long-term state is later compromised.
+- The session key depends on `ss1`, to A's per-pairing key, and on `ss2`, to
+  W's ephemeral key. Once `skA` and `skE` are deleted, no key left on either
+  device opens the recorded handshake. What saved session state still opens
+  is in §5.3.
 - Confidentiality and authentication both reduce to X-Wing (hybrid) and the
   secrecy of the offer channel; no classical-only signature is used.
 - The confirmation code is a substitution check. An attacker who sees the
@@ -850,12 +865,13 @@ SHOULD NOT wait for that poll to finish; a poll stopped for one does not
 count, and the next poll reads those ids again. Between those polls a
 receiver reads the next id of each live epoch, and after a frame the one that
 follows; the ids of stored keys need reading only about once a minute. Every
-read costs 9511 bytes, so it SHOULD read often only while an answer is
+read costs 9511 bytes, and one client's 65-id polls every 30 minutes about
+30 MB a day for each live epoch, so it SHOULD read often only while an answer is
 likely (a pairing, or the minutes after a frame was sent or received or the
 program came to the front) and less often otherwise. Each message
 key and chain key is deleted once used. A frame that fails to open is
 discarded and the expected counter does not advance. A frame whose AEAD
-opens is consumed and deleted whatever its body: a body that is refused does
+opens and whose block (§1) is well formed is consumed and deleted whatever its body: a body that is refused does
 not bring the frame back. A Revoke that waits (§5.4) is the one exception. A type sent against its direction in §7, and a
 RekeyAccept with no RekeyOffer outstanding, MUST be refused.
 
@@ -1699,8 +1715,17 @@ The limits of what §1–§7 protect:
   wakes is the one A named in message 0, under the offer's key, so an
   app that does not hold the offer cannot redirect it
   (`model/handoff.pv`).
-- X-Wing is an Independent Submission draft; its security proof is a
-  preprint (ePrint 2024/039 [^xwing-proof]).
+- X-Wing is an Independent Submission draft, not an IETF standard. Its
+  security proof is published [^xwing-proof].
+- The current epoch has no forward secrecy: a device keeps its root until the
+  next rekey completes, so saved state taken from a device opens the recorded
+  frames of that epoch. An epoch lasts until both sides have been online for
+  a rekey, which is due after 20 messages or a day (§5.3).
+- The offer fixes one key configuration for the whole session (§3.1). A
+  directory that stops accepting that key, after a leak or by plan, ends
+  every session paired under it, and those pair again.
+- Any app on the device can end a pairing of §2.2 by sending W a second
+  offer. It gains nothing else; the person pairs again.
 - A status answer (§6.4, §6.5) is the wallet's word about its own history,
   not a proof: the session authenticates who said it, not that it is true
   of the chain. A query tells the wallet which transactions A cares about;
@@ -1735,7 +1760,7 @@ The limits of what §1–§7 protect:
   at the default) block every new frame until older ones pass R; frames
   already held are still read. The relay sees requests only as encapsulations of one
   size, so a rate it sets is per client address and over every operation:
-  the reference front's `--upload-rate` holds an address to a byte rate,
+  the reference front's (`tls-front/`) `--upload-rate` holds an address to a byte rate,
   which bounds one address and not many. The reference directory and relay serve at most
   1024 connections at once; a request head must arrive within 10 s in at
   most 16 KiB and 32 fields, a body within 10 s and at most one
@@ -1773,7 +1798,8 @@ The limits of what §1–§7 protect:
   shows its own screen and alone builds, signs and broadcasts, so a
   compromised app can ask for a payment but cannot make one without the
   person's approval in the wallet.
-- **One version identifier.** A single offer byte fixes every wire layout.
+- **One version identifier.** A single offer byte fixes the offer, the
+  handshake and the frame format.
   A change to any layout is a new version, refused by the old one, rather
   than a negotiation an attacker could steer.
 - **Capabilities, not versions, for message types.** Inside a session a
@@ -1912,7 +1938,7 @@ licensed under either the MIT or the Apache-2.0 license:
 Status of the implementation, which a reader should weigh:
 
 - It has had no external audit. The evidence is the ProVerif models, the
-  second implementation and the published vectors above.
+  second implementation and the published vectors below.
 - One developer maintains it. The two implementations and the models share
   that author, so they guard against mistakes in code more than against a
   misreading of this document.
@@ -1922,14 +1948,16 @@ Status of the implementation, which a reader should weigh:
   to its mailbox ids. The clients can be given a relay of their own (§3.1),
   but that directory admits only the author's relay, so the separation is
   not available there today.
-- One wallet integration exists, in the author's branch of Vizor; no
-  wallet has released it.
+- One wallet integration exists, in the author's branch of Vizor and in the
+  unofficial testnet wallet built from it. No wallet for real money has
+  released it.
 
-Rust dependencies are pinned exactly in `core/Cargo.toml`: `libcrux-kem`
+These Rust dependencies are pinned exactly in `core/Cargo.toml`: `libcrux-kem`
 0.0.11, `libcrux-chacha20poly1305` 0.0.11, `libcrux-hkdf` 0.0.10,
 `libcrux-sha2` 0.0.10, `hpke-rs` 0.8.1, `bhttp` 0.8.0, `zcash_address`
 0.15.1, `zcash_protocol` 0.12.1 and `zip321` 0.11.0. The Python
-implementation uses `cryptography` 50.0.2 and `kyber-py` 1.2.0
+implementation uses `cryptography` 50.0.2, `kyber-py` 1.2.0 and
+`dilithium-py` 1.4.0
 (`diff/requirements.txt`). These versions are properties of the
 implementations, not of the protocol.
 
@@ -1973,6 +2001,8 @@ In `core/tests/vectors/`:
 
 [^zip-0320]: [ZIP 320: Defining an Address Type to which funds can only be sent from Transparent Addresses](https://zips.z.cash/zip-0320)
 
+[^zip-0318]: [ZIP 318: Orchard to Ironwood Migration](https://zips.z.cash/zip-0318)
+
 [^zip-0321]: [ZIP 321: Payment Request URIs](https://zips.z.cash/zip-0321)
 
 [^zip-0326]: [ZIP 326: NU6.3 Consequences for Wallets](https://zips.z.cash/zip-0326)
@@ -2005,7 +2035,7 @@ In `core/tests/vectors/`:
 
 [^xwing-06]: [draft-connolly-cfrg-xwing-kem-06: X-Wing: general-purpose hybrid post-quantum KEM](https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-06)
 
-[^xwing-proof]: [Manuel Barbosa, Deirdre Connolly, João Diogo Duarte, Aaron Kaiser, Peter Schwabe, Karolin Varner, and Bas Westerbaan. "X-Wing: The Hybrid KEM You've Been Looking For". Cryptology ePrint Archive, Paper 2024/039](https://eprint.iacr.org/2024/039)
+[^xwing-proof]: [Manuel Barbosa, Deirdre Connolly, João Diogo Duarte, Aaron Kaiser, Peter Schwabe, Karolin Varner, and Bas Westerbaan. "X-Wing: The Hybrid KEM You've Been Looking For". IACR Communications in Cryptology, 2024](https://doi.org/10.62056/a3qj89n4e)
 
 [^hpke-pq]: [draft-ietf-hpke-pq-05: Post-Quantum and Post-Quantum/Traditional Hybrid Algorithms for HPKE](https://datatracker.ietf.org/doc/html/draft-ietf-hpke-pq-05)
 

@@ -17,11 +17,12 @@ The package has two entry points: `@zeconnect/web` (the binding) and
 `@zeconnect/web/mailbox` (the mailbox client). They are ES modules for
 the browser; the binding loads `zeconnect_web_bg.wasm` from beside
 itself, so a bundler or server must serve that file with the module.
-`npm pack` in `pkg/` makes the tarball. The binding's types use
+It is not on npm yet: run `tools/build.sh`, then `npm pack` in `pkg/`, and
+install the tarball. The binding's types use
 `Symbol.dispose`: TypeScript needs `lib` `esnext` (or `esnext.disposable`).
 
-The page reaches the mailbox and the relay across origins: both answer
-CORS preflights and send `Access-Control-Allow-Origin: *`
+The page calls only the relay, across origins. The relay answers CORS
+preflights and sends `Access-Control-Allow-Origin: *`
 (`mailbox/src/http.rs`). What a web app is trusted with is in
 [SECURITY.md](https://github.com/zeconnect/zeconnect/blob/main/SECURITY.md#web-apps).
 
@@ -58,7 +59,7 @@ throws an `Error` whose message names the core's error, for example
 | `session.acceptRevoke()` | ends the session after `revokeBehind` |
 | `session.isRevoked()` | whether either side's Revoke ended it |
 | `new Mailbox({relay, ohttpRelay, keysHash}, {ohttpRelay})`, the second your own relay (optional) | `put(id, frame)`, `get(id)` (null when empty), `delete(id)` |
-| `devRelay()` | true in a build that accepts `http://` relays; a deployed page refuses it |
+| `devRelay()` | true in a build that accepts `http://` relays; a deployed page must refuse it |
 
 `kind` is `paymentResult` (`status`: `broadcast`, `declined`, `notBuilt`,
 `builtUnsent`), `requestStatus` (the same, or `mined`, `expired`,

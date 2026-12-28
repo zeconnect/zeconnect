@@ -1,4 +1,4 @@
-//! Pairing handshake (docs/CONNECT.md §3–§4): KEM NKpsk0 over X-Wing.
+//! Pairing handshake (docs/CONNECT.md §3–§4): pqNK over X-Wing, with a psk.
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
