@@ -12,7 +12,8 @@ the result. The app never gets a spending key or a viewing key.
 
 - **Pairing:** QR code, Android intent or iOS Universal Link
 - **Encryption:** end to end, X25519 + ML-KEM-768 (X-Wing)
-- **Forward secrecy:** rekey after 20 messages or 1 day
+- **Forward secrecy:** new session keys after 20 messages or 24 hours, whichever comes
+  first; stolen keys do not open messages from before the change
 - **Asynchronous:** store-and-forward mailbox, unread messages kept at least 14 days
 - **Metadata privacy:** Oblivious HTTP relay, fixed-size messages
 - **Permissions:** granted per app, view-only mode
@@ -21,9 +22,10 @@ the result. The app never gets a spending key or a viewing key.
 
 ## Requests
 
-- **Payment:** one or more recipients in one shielded transaction
+- **Payment:** one or more recipients in one transaction, to shielded (Orchard)
+  addresses only
 - **Payment status**
-- **Swap:** payment in another asset
+- **Swap:** payment in another asset, through a public ZEC deposit
 - **Address:** shielded, unique to the app
 - **Sign-in:** ML-DSA signature
 - **Transaction history**
@@ -32,9 +34,10 @@ The wallet chooses which requests it supports.
 
 ## Use cases
 
-- **Merchants:** checkout, with the payment result returned
+- **Merchants:** request payment at checkout and get the transaction id back
 - **Block explorers and portfolio pages:** a user's own transactions, view-only
-- **Websites and dapps:** sign-in without a password
+- **Websites and dapps:** connect a wallet and sign in with it; the wallet signs the
+  site's one-time challenge with a key used only for that site
 - **Payouts and shared bills:** several recipients at once
 
 ## Specification
