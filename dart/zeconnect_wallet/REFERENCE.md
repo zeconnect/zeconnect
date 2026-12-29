@@ -36,7 +36,10 @@ dependencies:
   ```
 
 - **Android:** nothing to change.
-- **Desktop:** no library is included. Pass your own as `hostLibraryPath`.
+- **macOS 12+, Linux and Windows 10+:** the library is part of the app, for Intel/AMD
+  and ARM. A person pairs by pasting the app's code; there is no one-tap
+  pairing on a desktop. A sandboxed macOS app needs the entitlement
+  `com.apple.security.network.client`.
 
 The first build downloads the native library from the GitHub release and checks it
 against [`native/SHA256SUMS`](native/SHA256SUMS). `ZECONNECT_NATIVE_BASE_URL` names
@@ -54,6 +57,7 @@ files.
 |---|---|
 | 0.2.0 and 0.2.1 | Saved pairings still open. Once `main` has saved one, 0.2.0 and 0.2.1 cannot open it. |
 | 0.2.0 and 0.2.1 | A request can pay a transparent address. Its payment has `transparent` set: say on your approval screen that it is public. |
+| 0.2.0 and 0.2.1 | A macOS, Linux or Windows app now includes the library. If you passed your own as `hostLibraryPath`, you can stop. |
 | 0.2.0 | A saved swap request that the rules now refuse has `refused` set. Never offer it for approval. |
 | 0.2.0 | When the mailbox already holds other data under a message's id, the message is dropped and reported in `lastError`. The next ones are still sent. |
 | 0.1.1 | A Unified Address needs an Orchard receiver, and Sapling addresses are refused. Saved requests with such a payee are answered, not shown. |
@@ -737,18 +741,23 @@ On a Mac, with your zeconnect checkout at `$ZC`:
 ```sh
 $ZC/ffi/tools/build-native.sh stage
 export ZECONNECT_NATIVE_DIR=$ZC/ffi/target/native-release/stage
-flutter build apk        # or appbundle, ios, ipa
+flutter build apk        # or appbundle, ios, ipa, macos; linux and windows on those systems
 ```
 
 - **You need:** Xcode, Android NDK 28.2.13676358 (or set `ANDROID_NDK_HOME`),
   and Rust with these targets: `rustup target add aarch64-apple-ios
   aarch64-apple-ios-sim x86_64-apple-ios aarch64-linux-android
-  armv7-linux-androideabi x86_64-linux-android i686-linux-android`. The script
-  installs uniffi-bindgen-dart 0.1.3 on first use. `UNIFFI_BINDGEN_DART` names
+  armv7-linux-androideabi x86_64-linux-android i686-linux-android
+  aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu
+  aarch64-unknown-linux-gnu x86_64-pc-windows-gnullvm
+  aarch64-pc-windows-gnullvm`. The script installs uniffi-bindgen-dart 0.1.3,
+  and Zig 0.17.1 and cargo-zigbuild 0.25.1 for Linux and Windows, on first use.
+  Those two systems' libraries need an Apple silicon Mac. `UNIFFI_BINDGEN_DART` names
   another copy.
-- **After each build,** run `pod install` in `ios/` again.
+- **After each build,** run `pod install` in `ios/` or `macos/` again.
 - **No checksum is checked** for a library you built.
 - `PROFILE=debug` builds a debug library, which only a debug app accepts.
-- `ANDROID_ABIS="arm64-v8a x86_64"` builds fewer Android types.
+- `PLATFORMS="macos linux"` builds only those of `android ios macos linux
+  windows`, and `ANDROID_ABIS="arm64-v8a x86_64"` fewer Android types.
 - `build-native.sh package` regenerates the Dart binding and builds the library
   for `flutter test`.

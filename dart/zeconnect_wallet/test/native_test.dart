@@ -1,6 +1,7 @@
 // A build that is not a debug build refuses a native library compiled for
 // development.
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zeconnect_wallet/src/native.dart' show bundledLibraryPath;
 import 'package:zeconnect_wallet/zeconnect_wallet.dart';
 
 import 'support.dart';
@@ -28,5 +29,13 @@ void main() {
     loadHostLibrary();
     final info = buildInfo();
     expect((info.devRelay, info.debugAssertions), (true, true));
+  });
+
+  test('a desktop app opens the library inside its own bundle', () {
+    expect(bundledLibraryPath('macos', '/Applications/W.app/Contents/MacOS/W'),
+        '/Applications/W.app/Contents/MacOS/../Frameworks/ZeconnectFfi.framework/ZeconnectFfi');
+    expect(bundledLibraryPath('linux', '/opt/w/w'), '/opt/w/lib/libzeconnect_ffi.so');
+    expect(bundledLibraryPath('windows', r'C:\Program Files\W\w.exe'), r'C:\Program Files\W\zeconnect_ffi.dll');
+    expect(bundledLibraryPath('fuchsia', '/w'), isNull);
   });
 }

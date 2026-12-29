@@ -128,7 +128,7 @@ Set the version in `pubspec.yaml`. Then, on a clean checkout of the commit to re
 ffi/tools/build-native.sh release
 ```
 
-This builds the library for every Android ABI and iOS, refuses a committed Dart binding
+This builds the library for every Android ABI, iOS, macOS, Linux and Windows, refuses a committed Dart binding
 that is not the library's, packs the archives into `ffi/target/native-release/dist`, and
 pins their hashes in the package.
 
@@ -139,14 +139,15 @@ Then commit the pins, tag, push and publish:
 
 ```sh
 v=$(sed -n 's/^version: *//p' dart/zeconnect_wallet/pubspec.yaml)
-git add dart/zeconnect_wallet/native dart/zeconnect_wallet/ios/zeconnect_wallet/Package.swift
+git add dart/zeconnect_wallet/native dart/zeconnect_wallet/{ios,macos}/zeconnect_wallet/Package.swift
 git commit -m "[wallet] Native libraries $v"
 git tag "zeconnect_wallet-v$v"
 git push origin main "zeconnect_wallet-v$v"
 gh release create "zeconnect_wallet-v$v" --verify-tag --title "zeconnect_wallet $v" \
   --notes-file ffi/target/native-release/dist/BUILD \
   ffi/target/native-release/dist/zeconnect-native-android-$v.tar.gz \
-  ffi/target/native-release/dist/zeconnect-native-ios-$v.zip \
+  ffi/target/native-release/dist/zeconnect-native-{ios,macos,windows}-$v.zip \
+  ffi/target/native-release/dist/zeconnect-native-linux-$v.tar.gz \
   ffi/target/native-release/dist/SHA256SUMS
 ```
 
@@ -164,6 +165,10 @@ In `dart/zeconnect_wallet`:
 flutter test     # real mailbox on 127.0.0.1:18791..18802 (ZECONNECT_*_TEST_PORT defines), real core
 flutter analyze
 ```
+
+A desktop app is built and run by `example/tool/desktop_check.sh <macos|linux|windows>`,
+on that system: it pairs a wallet with an app and answers a request over the mailbox in
+`CHECK_RELAY` and `CHECK_OHTTP_RELAY`.
 
 The package's Android and iOS code builds in
 [`example/`](../dart/zeconnect_wallet/example):

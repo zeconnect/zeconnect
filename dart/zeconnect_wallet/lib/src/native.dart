@@ -4,14 +4,16 @@ library;
 import 'dart:ffi';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 
 import 'ffi/zeconnect_ffi.dart';
 
-/// iOS: the app links `libzeconnect_ffi.a` into the Runner executable.
-/// Android: the app ships `libzeconnect_ffi.so` in its jniLibs.
-/// Desktop host (`flutter test`): [hostLibraryPath], else the path passed as
-/// `--dart-define=ZECONNECT_LIBRARY=…`.
+/// iOS: a framework the app loads at launch, or `libzeconnect_ffi.a` linked
+/// into its executable. Android: `libzeconnect_ffi.so` in its jniLibs.
+/// macOS, Linux and Windows: [hostLibraryPath], else the path passed as
+/// `--dart-define=ZECONNECT_LIBRARY=…`, else [bundledLibraryPath], where the
+/// plugin puts it. `flutter test` runs in no app and needs one of the first
+/// two.
 ///
 /// Call once, before any other API of this package.
 void loadZeconnectLibrary({String? hostLibraryPath}) {
@@ -22,16 +24,39 @@ void loadZeconnectLibrary({String? hostLibraryPath}) {
       dynamicLibrary: DynamicLibrary.open('libzeconnect_ffi.so'),
     );
   } else {
-    const defined = String.fromEnvironment('ZECONNECT_LIBRARY');
-    final path = hostLibraryPath ?? defined;
-    if (path.isEmpty) {
-      throw StateError(
-          'no zeconnect_ffi library path: pass hostLibraryPath or ZECONNECT_LIBRARY');
+    final path = _desktopLibrary(hostLibraryPath);
+    if (path == null) {
+      throw StateError('no zeconnect_ffi library in this app: '
+          'pass hostLibraryPath or ZECONNECT_LIBRARY');
     }
-    configureDefaultBindings(libraryPath: path);
+    configureDefaultBindings(dynamicLibrary: DynamicLibrary.open(path));
   }
   requireReleaseLibrary(debug: kDebugMode, info: buildInfo());
   _loaded = true;
+}
+
+/// The library to open on a desktop, or null when there is none.
+String? _desktopLibrary(String? hostLibraryPath) {
+  const defined = String.fromEnvironment('ZECONNECT_LIBRARY');
+  final given = hostLibraryPath ?? defined;
+  if (given.isNotEmpty) return given;
+  final bundled = bundledLibraryPath(Platform.operatingSystem, Platform.resolvedExecutable);
+  return bundled != null && File(bundled).existsSync() ? bundled : null;
+}
+
+/// Where a desktop app built with this plugin holds the library, given
+/// `Platform.operatingSystem` and the absolute path of the app's
+/// [executable]; null on another system. The full path is opened, so that no
+/// library of the same name elsewhere on the machine is loaded instead.
+@visibleForTesting
+String? bundledLibraryPath(String os, String executable) {
+  final dir = executable.substring(0, executable.lastIndexOf(os == 'windows' ? r'\' : '/') + 1);
+  return switch (os) {
+    'macos' => '$dir../Frameworks/ZeconnectFfi.framework/ZeconnectFfi',
+    'linux' => '${dir}lib/libzeconnect_ffi.so',
+    'windows' => '${dir}zeconnect_ffi.dll',
+    _ => null,
+  };
 }
 
 bool _loaded = false;
@@ -41,15 +66,9 @@ bool _loaded = false;
 bool get zeconnectLoaded => _loaded;
 
 /// Opens the library once and never throws: false, with [log] told why,
-/// when this platform has no library or opening it failed. A desktop host
-/// needs `--dart-define=ZECONNECT_LIBRARY=<path>` or [hostLibraryPath].
+/// when this app has no library or opening it failed.
 bool tryLoadZeconnectLibrary({String? hostLibraryPath, void Function(String)? log}) {
   if (_loaded) return true;
-  const defined = String.fromEnvironment('ZECONNECT_LIBRARY');
-  if (!Platform.isIOS && !Platform.isAndroid && (hostLibraryPath ?? defined).isEmpty) {
-    log?.call('zeconnect: no native library for this platform');
-    return false;
-  }
   try {
     loadZeconnectLibrary(hostLibraryPath: hostLibraryPath);
   } on Object catch (e) {

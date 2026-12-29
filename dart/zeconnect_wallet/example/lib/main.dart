@@ -6,7 +6,7 @@ import 'wallet_session.dart';
 /// A wallet with no funds and its secrets in memory, so the example builds
 /// without a secure-storage package or a chain. A wallet passes its
 /// Keychain / Keystore-backed storage and its own history and send.
-class _DemoWallet implements MyWallet {
+class DemoWallet implements MyWallet {
   final _m = <String, String>{};
   @override
   Future<String?> read(String key) async => _m[key];
@@ -39,6 +39,6 @@ class _DemoWallet implements MyWallet {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  final wallet = _DemoWallet();
+  final wallet = DemoWallet();
   runApp(MyApp(session: startZeconnect(wallet), wallet: wallet));
 }

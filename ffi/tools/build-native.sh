@@ -30,12 +30,14 @@
 #
 # `release` builds what a wallet downloads instead of building: the release
 # library (PROFILE=release, no dev-relay) for every Android ABI above, as
-# jniLibs, and for iOS as ZeconnectFfi.xcframework, a dynamic framework for
-# devices (arm64) and the simulator (arm64, x86_64). It stages them in
+# jniLibs, for iOS as ZeconnectFfi.xcframework, a dynamic framework for
+# devices (arm64) and the simulator (arm64, x86_64), for macOS as
+# macos/ZeconnectFfi.xcframework (arm64, x86_64), and for Linux and Windows
+# as <linux|windows>/<x86_64|aarch64>/<library>. It stages them in
 # ffi/target/native-release/stage (the layout ZECONNECT_NATIVE_DIR takes),
-# packs them as zeconnect-native-android-<version>.tar.gz and
-# zeconnect-native-ios-<version>.zip in ffi/target/native-release/dist, each
-# with a BUILD file naming the source stamp and the toolchain, and pins their
+# packs them as zeconnect-native-<android|linux>-<version>.tar.gz and
+# zeconnect-native-<ios|macos|windows>-<version>.zip in
+# ffi/target/native-release/dist, each with a BUILD file naming the source stamp and the toolchain, and pins their
 # SHA-256 in dart/zeconnect_wallet/native (SHA256SUMS and BUILD). <version>
 # is dart/zeconnect_wallet/pubspec.yaml's. It refuses when the package's
 # Dart binding differs from the one the release library generates. It builds
@@ -47,16 +49,21 @@
 # `release-check` does the same without pinning, then compares: when the
 # pinned BUILD names these sources and this toolchain, every hash must match.
 # `stage` builds and stages, and packs, pins and compares nothing; it takes
-# PROFILE (default release; debug builds with dev-relay) and ANDROID_ABIS.
+# PROFILE (default release; debug builds with dev-relay), ANDROID_ABIS, and
+# PLATFORMS, any of `android ios macos linux windows` (default: all).
 # `stamp` prints the stamp of PROFILE's build of these sources.
 #
 # Prerequisites: rustup targets for what is built (aarch64-apple-ios,
 # aarch64-apple-ios-sim; aarch64-linux-android, armv7-linux-androideabi,
-# x86_64-linux-android, i686-linux-android; x86_64-apple-ios for `release`),
+# x86_64-linux-android, i686-linux-android; for `release` also
+# x86_64-apple-ios, aarch64-apple-darwin, x86_64-apple-darwin,
+# x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu,
+# x86_64-pc-windows-gnullvm, aarch64-pc-windows-gnullvm),
 # Android NDK 28.2.13676358 at the
 # default SDK path or ANDROID_NDK_HOME, Xcode for iOS. uniffi-bindgen-dart
 # 0.1.3 is installed into ~/.local/share/zeconnect-tools on first use
-# (UNIFFI_BINDGEN_DART overrides).
+# (UNIFFI_BINDGEN_DART overrides), and so are Zig and cargo-zigbuild, which
+# link the Linux and Windows libraries.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -73,6 +80,9 @@ case "$cmd" in
     fi
     if [ "$cmd" != stage ] && [ -n "${ANDROID_ABIS:-}" ]; then
       echo "$cmd builds every ABI: unset ANDROID_ABIS" >&2; exit 2
+    fi
+    if [ "$cmd" != stage ] && [ -n "${PLATFORMS:-}" ]; then
+      echo "$cmd builds every platform: unset PLATFORMS" >&2; exit 2
     fi
     export PROFILE="${PROFILE:-release}"
     build_root=/tmp/zeconnect-native-release
@@ -209,9 +219,18 @@ ios() {
 # ---- release: the libraries a wallet downloads ----------------------------
 
 pkg="$root/dart/zeconnect_wallet"
-# The framework's minimum iOS; the plugin's podspec and Package.swift declare
-# the same platform.
+# The frameworks' minimum systems; the plugin's podspecs and Package.swift
+# files declare the same platforms.
 ios_min=15.0
+macos_min=12.0
+# The oldest glibc the Linux library runs on (Ubuntu 20.04 has 2.31, Debian 10
+# has 2.28).
+glibc_min=2.28
+platforms="${PLATFORMS:-android ios macos linux windows}"
+for p in $platforms; do
+  case "$p" in android|ios|macos|linux|windows) ;; *) echo "PLATFORMS: no platform $p" >&2; exit 2 ;; esac
+done
+wants() { case " $platforms " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 stage="$release_out/stage"
 dist="$release_out/dist"
 
@@ -245,12 +264,112 @@ ios_framework() {
     "$here/tools/Info.plist.in" > "$fw/Info.plist"
 }
 
+# macos_slice TARGET: the release cdylib for TARGET. Cargo does not rebuild
+# for another MACOSX_DEPLOYMENT_TARGET alone, so the metadata names it too.
+macos_slice() {
+  (cd "$build_dir" && MACOSX_DEPLOYMENT_TARGET="$macos_min" cargo rustc --quiet \
+    ${pflag[@]+"${pflag[@]}"} ${features[@]+"${features[@]}"} --lib --crate-type cdylib --target "$1" \
+    -- -C "metadata=macos$macos_min" \
+    -C "link-arg=-Wl,-install_name,@rpath/ZeconnectFfi.framework/Versions/A/ZeconnectFfi")
+  echo "$CARGO_TARGET_DIR/$1/$profile/libzeconnect_ffi.dylib"
+}
+
+# macos_framework DIR DYLIB...: DIR/ZeconnectFfi.framework of the DYLIBs (one
+# per architecture), with the versioned layout macOS requires.
+macos_framework() {
+  local fw="$1/ZeconnectFfi.framework" version
+  shift
+  version="$(release_version)"
+  version="${version%%[-+]*}"
+  mkdir -p "$fw/Versions/A/Resources"
+  lipo -create "$@" -output "$fw/Versions/A/ZeconnectFfi"
+  sed -e "s/@PLATFORM@/MacOSX/" -e "s/@VERSION@/$version/" -e "s/@MIN@/$macos_min/" \
+    -e "s/MinimumOSVersion/LSMinimumSystemVersion/" "$here/tools/Info.plist.in" \
+    > "$fw/Versions/A/Resources/Info.plist"
+  ln -s A "$fw/Versions/Current"
+  ln -s Versions/Current/ZeconnectFfi "$fw/ZeconnectFfi"
+  ln -s Versions/Current/Resources "$fw/Resources"
+}
+
+# xcframework OUT FRAMEWORK...: one .xcframework of the frameworks.
+xcframework() {
+  local out="$1" fw args=()
+  shift
+  for fw in "$@"; do args+=(-framework "$fw"); done
+  xcodebuild -create-xcframework "${args[@]}" -output "$out" > /dev/null
+  # xcodebuild lists the libraries in no fixed order: sort them.
+  python3 -I -c 'import plistlib, sys
+p = sys.argv[1]
+with open(p, "rb") as f: d = plistlib.load(f)
+d["AvailableLibraries"].sort(key=lambda lib: lib["LibraryIdentifier"])
+with open(p, "wb") as f: plistlib.dump(d, f, sort_keys=True)' "$out/Info.plist"
+}
+
+# Zig, the linker of the Linux and Windows libraries, and cargo-zigbuild,
+# which passes it rustc's arguments: these versions, installed on first use,
+# Zig only at its published SHA-256.
+zig_version=0.17.1
+zigbuild_version=0.25.1
+tools_dir="$HOME/.local/share/zeconnect-tools"
+zig_home() {
+  local arch sum name
+  case "$(uname -sm)" in
+    "Darwin arm64") arch=aarch64 sum=75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d ;;
+    *) echo "the Linux and Windows libraries are built on an Apple silicon Mac" >&2; exit 2 ;;
+  esac
+  name="zig-$arch-macos-$zig_version"
+  if [ ! -x "$tools_dir/$name/zig" ]; then
+    local tmp; mkdir -p "$tools_dir"; tmp="$(mktemp -d "$tools_dir/zig.XXXXXX")"
+    curl -fsSL --retry 3 --connect-timeout 30 -o "$tmp/zig.tar.xz" \
+      "https://ziglang.org/download/$zig_version/$name.tar.xz"
+    if ! echo "$sum  $tmp/zig.tar.xz" | shasum -a 256 -c - > /dev/null; then
+      rm -rf "$tmp"; echo "$name: SHA-256 mismatch; refused" >&2; exit 1
+    fi
+    tar -xJf "$tmp/zig.tar.xz" -C "$tmp"
+    rm -rf "${tools_dir:?}/$name"
+    mv "$tmp/$name" "$tools_dir/$name"
+    rm -rf "$tmp"
+  fi
+  if [ "$("$tools_dir/bin/cargo-zigbuild" --version 2> /dev/null)" != "cargo-zigbuild $zigbuild_version" ]; then
+    cargo install "cargo-zigbuild@$zigbuild_version" --locked --force --root "$tools_dir" --quiet
+  fi
+  echo "$tools_dir/$name"
+}
+
+# desktop_into DIR SYSTEM: SYSTEM's library (linux or windows) for each
+# architecture, into DIR/SYSTEM/<arch>/.
+desktop_into() {
+  local out="$1" system="$2" zig arch target file
+  zig="$(zig_home)"
+  for arch in x86_64 aarch64; do
+    case "$system" in
+      linux) target="$arch-unknown-linux-gnu" file=libzeconnect_ffi.so ;;
+      windows) target="$arch-pc-windows-gnullvm" file=zeconnect_ffi.dll ;;
+    esac
+    (cd "$build_dir" && PATH="$zig:$tools_dir/bin:$PATH" cargo zigbuild --quiet --locked \
+      ${pflag[@]+"${pflag[@]}"} ${features[@]+"${features[@]}"} --lib \
+      --target "$target$([ "$system" = linux ] && echo ".$glibc_min")")
+    mkdir -p "$out/$system/$arch"
+    cp "$CARGO_TARGET_DIR/$target/$profile/$file" "$out/$system/$arch/"
+    echo "$system: $arch/$file"
+  done
+}
+
+# minimum_is FRAMEWORK VERSION: every slice of FRAMEWORK runs from VERSION on.
+minimum_is() {
+  local got
+  got="$(vtool -show-build "$1/ZeconnectFfi" | awk '$1 == "minos" {print $2}' | sort -u | xargs)"
+  [ "$got" = "$2" ] || { echo "$1: built for system ${got:-unknown}, not $2" >&2; return 1; }
+}
+
 # The toolchain a release was built with; equal sources and an equal
 # toolchain build equal archives.
 toolchain() {
   echo "rustc=$(cd "$build_dir" && rustc -V)"
   echo "ndk=$(sed -n 's/^Pkg.Revision = //p' "$ndk/source.properties")"
   echo "xcode=$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')"
+  echo "zig=$zig_version"
+  echo "zigbuild=$zigbuild_version"
   echo "zlib=$(python3 -I -c 'import zlib; print(zlib.ZLIB_RUNTIME_VERSION)')"
 }
 
@@ -258,8 +377,9 @@ toolchain() {
 # symbols, and loads where it is put.
 verify_stage() {
   local bin="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin" sym=uniffi_zeconnect_ffi_checksum_func_build_info
-  local line abi so align syms bad=0
-  for line in $(android_abis); do
+  local line abi so align syms bad=0 abis=""
+  ! wants android || abis="$(android_abis)"
+  for line in $abis; do
     abi="$(echo "$line" | cut -d: -f2)" so="$stage/jniLibs/$abi/libzeconnect_ffi.so"
     # Read whole before matching: grep -q leaves the pipe early, and
     # pipefail then fails a library that has the symbol.
@@ -277,6 +397,7 @@ verify_stage() {
   for fw in "$stage"/ZeconnectFfi.xcframework/*/ZeconnectFfi.framework; do
     [ -e "$fw/ZeconnectFfi" ] || continue
     n=$((n + 1))
+    minimum_is "$fw" "$ios_min" || bad=1
     syms="$(nm -gU "$fw/ZeconnectFfi")"
     if ! grep -qw "_$sym" <<< "$syms"; then
       echo "$fw: does not export _$sym" >&2; bad=1
@@ -285,7 +406,43 @@ verify_stage() {
       echo "$fw: install name is not @rpath/ZeconnectFfi.framework/ZeconnectFfi" >&2; bad=1
     fi
   done
-  if [ "$n" != 2 ]; then echo "$stage/ZeconnectFfi.xcframework: $n frameworks, not 2" >&2; bad=1; fi
+  if wants ios && [ "$n" != 2 ]; then echo "$stage/ZeconnectFfi.xcframework: $n frameworks, not 2" >&2; bad=1; fi
+  if wants macos; then
+    fw="$(echo "$stage"/macos/ZeconnectFfi.xcframework/*/ZeconnectFfi.framework)"
+    if [ "$(lipo -archs "$fw/ZeconnectFfi" | tr ' ' '\n' | sort | xargs)" != "arm64 x86_64" ]; then
+      echo "$fw: not one framework for arm64 and x86_64" >&2; bad=1
+    fi
+    minimum_is "$fw" "$macos_min" || bad=1
+    syms="$(nm -gU "$fw/ZeconnectFfi")"
+    if ! grep -qw "_$sym" <<< "$syms"; then echo "$fw: does not export _$sym" >&2; bad=1; fi
+    if otool -L "$fw/ZeconnectFfi" | sed 1d | grep -vE '^\s+(@rpath/ZeconnectFfi|/usr/lib/|/System/)|:$'; then
+      echo "$fw: needs a library that macOS does not have (above)" >&2; bad=1
+    fi
+  fi
+  local arch lib extra
+  for arch in x86_64 aarch64; do
+    if wants linux; then
+      lib="$stage/linux/$arch/libzeconnect_ffi.so"
+      syms="$("$bin/llvm-nm" -D --defined-only "$lib")"
+      if ! grep -qw "$sym" <<< "$syms"; then echo "$lib: does not export $sym" >&2; bad=1; fi
+      extra="$("$bin/llvm-readelf" -d "$lib" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p' \
+        | grep -vE '^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libutil\.so\.1|ld-linux-(x86-64\.so\.2|aarch64\.so\.1))$' || true)"
+      if [ -n "$extra" ]; then echo "$lib: needs $extra" >&2; bad=1; fi
+      extra="$("$bin/llvm-readelf" -V "$lib" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -Vu | tail -1)"
+      if [ "$(printf '%s\n' "$extra" "$glibc_min" | sort -V | tail -1)" != "$glibc_min" ]; then
+        echo "$lib: needs glibc $extra, above $glibc_min" >&2; bad=1
+      fi
+    fi
+    if wants windows; then
+      lib="$stage/windows/$arch/zeconnect_ffi.dll"
+      syms="$("$bin/llvm-readobj" --coff-exports "$lib")"
+      if ! grep -qw "$sym" <<< "$syms"; then echo "$lib: does not export $sym" >&2; bad=1; fi
+      # Windows 10 and later have these; anything else would have to be shipped.
+      extra="$("$bin/llvm-readobj" --coff-imports "$lib" | sed -n 's/^ *Name: //p' | sort -fu \
+        | grep -viE '^(api-ms-win-[a-z0-9-]+|kernel32|ntdll|bcrypt|bcryptprimitives|advapi32|ws2_32|userenv|ucrtbase)\.dll$' || true)"
+      if [ -n "$extra" ]; then echo "$lib: needs $extra" >&2; bad=1; fi
+    fi
+  done
   return "$bad"
 }
 
@@ -324,24 +481,28 @@ release_build() {
       "run ffi/tools/build-native.sh package and commit it" >&2
     exit 1
   fi
-  android_into "$stage/jniLibs"
-  local dev sim_arm sim_x86
-  dev="$(ios_slice aarch64-apple-ios)"
-  sim_arm="$(ios_slice aarch64-apple-ios-sim)"
-  sim_x86="$(ios_slice x86_64-apple-ios)"
-  rm -rf "$release_out/ios"
-  ios_framework "$release_out/ios/iphoneos" iPhoneOS "$dev"
-  ios_framework "$release_out/ios/iphonesimulator" iPhoneSimulator "$sim_arm" "$sim_x86"
-  xcodebuild -create-xcframework \
-    -framework "$release_out/ios/iphoneos/ZeconnectFfi.framework" \
-    -framework "$release_out/ios/iphonesimulator/ZeconnectFfi.framework" \
-    -output "$stage/ZeconnectFfi.xcframework" > /dev/null
-  # xcodebuild lists the libraries in no fixed order: sort them.
-  python3 -I -c 'import plistlib, sys
-p = sys.argv[1]
-with open(p, "rb") as f: d = plistlib.load(f)
-d["AvailableLibraries"].sort(key=lambda lib: lib["LibraryIdentifier"])
-with open(p, "wb") as f: plistlib.dump(d, f, sort_keys=True)' "$stage/ZeconnectFfi.xcframework/Info.plist"
+  ! wants android || android_into "$stage/jniLibs"
+  rm -rf "$release_out/ios" "$release_out/macos"
+  if wants ios; then
+    local dev sim_arm sim_x86
+    dev="$(ios_slice aarch64-apple-ios)"
+    sim_arm="$(ios_slice aarch64-apple-ios-sim)"
+    sim_x86="$(ios_slice x86_64-apple-ios)"
+    ios_framework "$release_out/ios/iphoneos" iPhoneOS "$dev"
+    ios_framework "$release_out/ios/iphonesimulator" iPhoneSimulator "$sim_arm" "$sim_x86"
+    xcframework "$stage/ZeconnectFfi.xcframework" "$release_out/ios/iphoneos/ZeconnectFfi.framework" \
+      "$release_out/ios/iphonesimulator/ZeconnectFfi.framework"
+  fi
+  if wants macos; then
+    local mac_arm mac_x86
+    mac_arm="$(macos_slice aarch64-apple-darwin)"
+    mac_x86="$(macos_slice x86_64-apple-darwin)"
+    macos_framework "$release_out/macos" "$mac_arm" "$mac_x86"
+    mkdir -p "$stage/macos"
+    xcframework "$stage/macos/ZeconnectFfi.xcframework" "$release_out/macos/ZeconnectFfi.framework"
+  fi
+  ! wants linux || desktop_into "$stage" linux
+  ! wants windows || desktop_into "$stage" windows
   { echo "version=$version"; echo "stamp=$(stamp)"; toolchain; } > "$stage/BUILD"
   verify_stage
   # A stage may be a debug or one-ABI build: only a release packs, so dist
@@ -350,10 +511,15 @@ with open(p, "wb") as f: plistlib.dump(d, f, sort_keys=True)' "$stage/ZeconnectF
   rm -rf "$dist"
   mkdir -p "$dist"
   local android_name="zeconnect-native-android-$version.tar.gz" ios_name="zeconnect-native-ios-$version.zip"
+  local macos_name="zeconnect-native-macos-$version.zip" linux_name="zeconnect-native-linux-$version.tar.gz"
+  local windows_name="zeconnect-native-windows-$version.zip"
   (cd "$stage" && find jniLibs -name libzeconnect_ffi.so | python3 -I "$here/tools/pack-native.py" "$dist/$android_name" BUILD)
   (cd "$stage" && find ZeconnectFfi.xcframework -type f | python3 -I "$here/tools/pack-native.py" "$dist/$ios_name" BUILD)
+  (cd "$stage/macos" && cp ../BUILD . && find ZeconnectFfi.xcframework -type f -o -type l | python3 -I "$here/tools/pack-native.py" "$dist/$macos_name" BUILD && rm BUILD)
+  (cd "$stage" && find linux -name libzeconnect_ffi.so | python3 -I "$here/tools/pack-native.py" "$dist/$linux_name" BUILD)
+  (cd "$stage" && find windows -name zeconnect_ffi.dll | python3 -I "$here/tools/pack-native.py" "$dist/$windows_name" BUILD)
   cp "$stage/BUILD" "$dist/BUILD"
-  (cd "$dist" && shasum -a 256 "$android_name" "$ios_name" > SHA256SUMS)
+  (cd "$dist" && shasum -a 256 "$android_name" "$ios_name" "$linux_name" "$macos_name" "$windows_name" > SHA256SUMS)
   echo "release $version: $dist"
   cat "$dist/SHA256SUMS"
 }
@@ -361,17 +527,20 @@ with open(p, "wb") as f: plistlib.dump(d, f, sort_keys=True)' "$stage/ZeconnectF
 release_pin() {
   mkdir -p "$pkg/native"
   cp "$dist/SHA256SUMS" "$dist/BUILD" "$pkg/native/"
-  # SwiftPM reads the pins as literals of the plugin's Package.swift.
-  local spm="$pkg/ios/zeconnect_wallet/Package.swift" version sum
+  # SwiftPM reads the pins as literals of the plugin's Package.swift files.
+  local system spm version sum
   version="$(release_version)"
-  sum="$(awk -v n="zeconnect-native-ios-$version.zip" '$2 == n {print $1}' "$dist/SHA256SUMS")"
-  sed -i.orig -e "s/^let nativeVersion = \".*\"\$/let nativeVersion = \"$version\"/" \
-    -e "s/^let nativeChecksum = \".*\"\$/let nativeChecksum = \"$sum\"/" "$spm"
-  rm -f "$spm.orig"
-  if ! grep -qx "let nativeVersion = \"$version\"" "$spm" || ! grep -qx "let nativeChecksum = \"$sum\"" "$spm"; then
-    echo "cannot pin $spm" >&2; exit 1
-  fi
-  echo "pinned: $pkg/native/SHA256SUMS and BUILD, $spm"
+  for system in ios macos; do
+    spm="$pkg/$system/zeconnect_wallet/Package.swift"
+    sum="$(awk -v n="zeconnect-native-$system-$version.zip" '$2 == n {print $1}' "$dist/SHA256SUMS")"
+    sed -i.orig -e "s/^let nativeVersion = \".*\"\$/let nativeVersion = \"$version\"/" \
+      -e "s/^let nativeChecksum = \".*\"\$/let nativeChecksum = \"$sum\"/" "$spm"
+    rm -f "$spm.orig"
+    if ! grep -qx "let nativeVersion = \"$version\"" "$spm" || ! grep -qx "let nativeChecksum = \"$sum\"" "$spm"; then
+      echo "cannot pin $spm" >&2; exit 1
+    fi
+  done
+  echo "pinned: $pkg/native/SHA256SUMS and BUILD, Package.swift for ios and macos"
 }
 
 # release_check: when the pinned release names these sources and this

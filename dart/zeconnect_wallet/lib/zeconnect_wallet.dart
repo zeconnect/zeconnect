@@ -46,7 +46,7 @@ export 'src/ffi/zeconnect_ffi.dart'
 export 'src/handoff.dart';
 export 'src/handoff_channel.dart' hide handoffChannelName, heldHandoff;
 export 'src/mailbox.dart' show MailboxException;
-export 'src/native.dart';
+export 'src/native.dart' hide bundledLibraryPath;
 export 'src/records.dart';
 export 'src/session.dart';
 export 'src/state.dart'

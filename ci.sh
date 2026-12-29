@@ -162,9 +162,9 @@ lane "test-wallet" bash -c "ffi/tools/build-native.sh package && \
   git diff --exit-code -- dart/zeconnect_wallet/lib/src/ffi/zeconnect_ffi.dart && \
   (cd mailbox && cargo build --locked --bin zeconnect-mailbox --bin zeconnect-ohttp-relay) && cd dart/zeconnect_wallet && flutter test"
 # The libraries a wallet downloads (macOS: Xcode, the Android NDK, rustup
-# targets for every ABI and iOS slice): built, checked, packed, and compared
-# with dart/zeconnect_wallet/native when that pins these sources and this
-# toolchain (build-native.sh release-check).
+# targets for every ABI, iOS slice and desktop): built, checked, packed, and
+# compared with dart/zeconnect_wallet/native when that pins these sources and
+# this toolchain (build-native.sh release-check).
 lane "native-release" ffi/tools/build-native.sh release-check
 lane "diff-rust-python" diff/run.sh 64
 lane "proverif-model" model/run.sh

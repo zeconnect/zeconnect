@@ -21,6 +21,7 @@ export 'src/ffi/zeconnect_ffi.dart'
         EventTxStatus,
         EventTxStatusQuery,
         Fetched,
+        MailboxRoute,
         PaymentResult,
         PaymentSpec,
         RequestId,

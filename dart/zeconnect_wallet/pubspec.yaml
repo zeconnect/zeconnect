@@ -26,3 +26,9 @@ flutter:
         pluginClass: ZeconnectWalletPlugin
       ios:
         pluginClass: ZeconnectWalletPlugin
+      linux:
+        ffiPlugin: true
+      macos:
+        ffiPlugin: true
+      windows:
+        ffiPlugin: true

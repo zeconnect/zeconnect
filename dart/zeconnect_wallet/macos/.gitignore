@@ -1,0 +1,4 @@
+/native/
+.build/
+.swiftpm/
+.DS_Store

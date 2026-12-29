@@ -6,8 +6,9 @@ OUT ends in .tar.gz or .zip. FILEs are relative paths under the current
 directory; directories are added for them. Entries are sorted by path; every
 entry has the same time (1980-01-01T00:00:00Z), owner 0:0 with no names, and
 mode 0755 (directories, and files with an execute bit) or 0644. The gzip
-header carries no name and time 0. Symbolic links and absolute or `..` paths
-are refused. Equal inputs and an equal zlib give equal bytes.
+header carries no name and time 0. A symbolic link is packed as one when it
+names, relatively, another packed path; any other link, and absolute or `..`
+paths, are refused. Equal inputs and an equal zlib give equal bytes.
 """
 
 import gzip
@@ -25,19 +26,32 @@ def entries(files):
     for f in files:
         if os.path.isabs(f) or ".." in f.split("/") or f != os.path.normpath(f):
             sys.exit(f"pack-native: refused path {f!r}")
-        if os.path.islink(f) or not os.path.isfile(f):
+        if not os.path.islink(f) and not os.path.isfile(f):
             sys.exit(f"pack-native: not a regular file: {f}")
         paths.add(f)
         d = os.path.dirname(f)
         while d:
             paths.add(d + "/")
             d = os.path.dirname(d)
+    for f in [p for p in paths if os.path.islink(p.rstrip("/"))]:
+        # A link to a link (Versions/Current/X) is followed one name at a time.
+        target = os.readlink(f)
+        parts = os.path.normpath(os.path.join(os.path.dirname(f), target)).split("/")
+        at = ""
+        for part in parts:
+            at = os.path.join(at, part)
+            if at in paths and os.path.islink(at):
+                at = os.path.normpath(os.path.join(os.path.dirname(at), os.readlink(at)))
+        if os.path.isabs(target) or ".." in target.split("/") or os.path.islink(at) or not {at, at + "/"} & paths:
+            sys.exit(f"pack-native: {f}: a link to {target!r}, which is not packed")
     return sorted(paths)
 
 
 def mode(path):
     if path.endswith("/"):
         return 0o755
+    if os.path.islink(path):
+        return 0o777
     return 0o755 if os.stat(path).st_mode & 0o111 else 0o644
 
 
@@ -50,6 +64,9 @@ def pack_tar(out, paths):
                 info.mode = mode(p)
                 if p.endswith("/"):
                     info.type = tarfile.DIRTYPE
+                    tar.addfile(info)
+                elif os.path.islink(p):
+                    info.type, info.linkname = tarfile.SYMTYPE, os.readlink(p)
                     tar.addfile(info)
                 else:
                     info.size = os.path.getsize(p)
@@ -65,6 +82,9 @@ def pack_zip(out, paths):
             if p.endswith("/"):
                 info.external_attr = (stat.S_IFDIR | mode(p)) << 16 | 0x10
                 z.writestr(info, b"")
+            elif os.path.islink(p):
+                info.external_attr = (stat.S_IFLNK | 0o755) << 16
+                z.writestr(info, os.readlink(p).encode())
             else:
                 info.external_attr = (stat.S_IFREG | mode(p)) << 16
                 info.compress_type = zipfile.ZIP_DEFLATED
