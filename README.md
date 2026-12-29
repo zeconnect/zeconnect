@@ -5,43 +5,37 @@
 zeconnect is a protocol that connects any app or website to a Zcash wallet. The
 connection is private and post-quantum encrypted.
 
-The app asks, the person approves in the wallet, and the answer comes back. The
-app never gets a spending key or a viewing key.
+The app sends a request, the user approves it in the wallet, and the wallet returns
+the result. The app never gets a spending key or a viewing key.
 
 ## Features
 
-- **Connect once.** Scan the app's QR code with the wallet. If the app and the
-  wallet are on the same phone, the app opens the wallet instead.
-- **Post-quantum encryption.** Messages between the app and the wallet are
-  encrypted end to end with X25519 and ML-KEM-768 together.
-- **Fresh keys.** The keys change after a day or 20 messages, so keys stolen later
-  do not open messages from before the change.
-- **Messages wait.** The app and the wallet need not be open at the same time. A
-  mailbox holds the messages and cannot read them.
-- **Hides who is talking.** A relay keeps network addresses from the mailbox, and
-  every message has the same size.
-- **The person decides.** The wallet asks before every payment, and can disconnect
-  an app at any time.
-- **Only what is needed.** An app gets the permissions the person picks, or can
-  connect to view only.
-- **For phones and the web.** Android, iOS and browsers.
+- **Pairing:** QR code, Android intent or iOS Universal Link
+- **Encryption:** end to end, X25519 + ML-KEM-768 (X-Wing)
+- **Forward secrecy:** rekey after 20 messages or 1 day
+- **Asynchronous:** store-and-forward mailbox, unread messages kept at least 14 days
+- **Metadata privacy:** Oblivious HTTP relay, fixed-size messages
+- **Permissions:** granted per app, view-only mode
+- **Approval:** every payment, in the wallet
+- **Platforms:** Android, iOS, web
 
-## What an app can ask for
+## Requests
 
-- a payment, to one or several people in one shielded transaction
-- a payment in another asset, by swap
-- a shielded address made for that app
-- a sign-in, with a post-quantum signature
-- transaction history
+- **Payment:** one or more recipients in one shielded transaction
+- **Payment status**
+- **Swap:** payment in another asset
+- **Address:** shielded, unique to the app
+- **Sign-in:** ML-DSA signature
+- **Transaction history**
 
-A wallet chooses which of these it offers.
+The wallet chooses which requests it supports.
 
-## Where it is useful
+## Use cases
 
-- **Merchants:** ask for a payment at checkout and see that it was sent.
-- **Block explorers and portfolio pages:** show a person their own transactions.
-- **Websites and dapps:** sign in without a password.
-- **Payouts and shared bills:** pay several people at once.
+- **Merchants:** checkout, with the payment result returned
+- **Block explorers and portfolio pages:** a user's own transactions, view-only
+- **Websites and dapps:** sign-in without a password
+- **Payouts and shared bills:** several recipients at once
 
 ## Specification
 
