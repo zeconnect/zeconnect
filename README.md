@@ -2,8 +2,8 @@
 
 # zeconnect
 
-zeconnect is a protocol, with libraries, that connects any app or website to a
-Zcash wallet. The connection is private and post-quantum encrypted.
+zeconnect is a protocol that connects any app or website to a Zcash wallet. The
+connection is private and post-quantum encrypted.
 
 The app asks, the person approves in the wallet, and the answer comes back. The
 app never gets a spending key or a viewing key.
