@@ -27,7 +27,7 @@ pub const REKEY_MESSAGES: u32 = 20;
 /// ... or after this many seconds.
 pub const REKEY_SECS: u64 = 24 * 3600;
 /// An offer outstanding this long is sent again, with the same key (§5.3):
-/// 14 days = 1 209 600 s, the retention period a directory SHOULD keep at
+/// 14 days = 1 209 600 s, the retention period a directory MUST keep at
 /// least (§3), after which the first copy may be gone unread.
 pub const REKEY_RESEND_SECS: u64 = 14 * 24 * 3600;
 /// Request code symbols (§6.2.1): Crockford base32, no I, L, O or U.
