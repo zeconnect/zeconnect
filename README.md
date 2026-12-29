@@ -38,7 +38,7 @@ A wallet chooses which of these it offers.
 
 ## Where it is useful
 
-- **Shops and donations:** ask for a payment and see that it was sent.
+- **Merchants:** ask for a payment at checkout and see that it was sent.
 - **Block explorers and portfolio pages:** show a person their own transactions.
 - **Websites and dapps:** sign in without a password.
 - **Payouts and shared bills:** pay several people at once.
