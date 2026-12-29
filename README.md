@@ -10,29 +10,38 @@ app never gets a spending key or a viewing key.
 
 ## Features
 
-- **Payments.** Pay one or more people in one shielded transaction. The app gets
-  the result and the transaction id.
-- **Payment status.** The app can ask later what became of a payment.
-- **Swaps.** Pay somebody in another asset, such as USDC, from ZEC. This one is
-  public on chain.
-- **Address.** The app gets a shielded address made for it alone.
-- **Sign-in.** A person signs in to a site with their wallet, with a post-quantum
-  signature.
-- **History.** The app sees its own transactions, or the whole account from a
-  date the person picks.
-- **View only.** An app can connect without being able to ask for payments.
-- **Privacy.** Messages are encrypted end to end. They pass through a mailbox that
-  cannot read them, behind a relay that hides the client's address.
+- **Connect once.** Scan a QR code, or go straight to the wallet when both are on
+  the same phone. There is no account.
+- **Post-quantum encryption.** Messages between the app and the wallet are
+  encrypted end to end with X25519 and ML-KEM-768 together.
+- **Fresh keys.** The keys change after a day or 20 messages, so keys stolen later
+  do not open messages from before the change.
+- **Works while the other side is offline.** Messages wait in a mailbox that cannot
+  read them.
+- **Hides who is talking.** A relay keeps network addresses from the mailbox, and
+  every message has the same size.
+- **The person decides.** The wallet asks before every payment, and can disconnect
+  an app at any time.
+- **Only what is needed.** An app gets the permissions the person picks, or can
+  connect to view only.
+- **For phones and the web.** Android, iOS and browsers.
+
+## What an app can ask for
+
+- a payment, to one or several people in one shielded transaction
+- a payment in another asset, by swap
+- a shielded address made for that app
+- a sign-in, with a post-quantum signature
+- transaction history
 
 A wallet chooses which of these it offers.
 
 ## Where it is useful
 
 - **Shops and donations:** ask for a payment and see that it was sent.
-- **Bill splitting and payouts:** pay several people at once.
-- **Block explorers and portfolio pages:** show a person their own transactions,
-  view only.
+- **Block explorers and portfolio pages:** show a person their own transactions.
 - **Websites and dapps:** sign in without a password.
+- **Payouts and shared bills:** pay several people at once.
 
 ## Specification
 
