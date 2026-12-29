@@ -2,14 +2,13 @@
 
 ## Reporting a vulnerability
 
-Report it privately through GitHub: the repository's **Security** tab, then
-**Report a vulnerability**
-(<https://github.com/zeconnect/zeconnect/security/advisories/new>). Do not
-open a public issue for a vulnerability.
+Do not open a public issue. Report it privately on GitHub: the **Security**
+tab, then **Report a vulnerability**
+(<https://github.com/zeconnect/zeconnect/security/advisories/new>). We reply
+in the same private advisory.
 
-Include the affected component and commit, the steps or a proof of concept
-that reproduce it, and what an attacker gains. The reply comes in the same
-private advisory.
+Say which component and commit are affected, how to reproduce it, and what an
+attacker gains.
 
 ## Scope
 
@@ -28,39 +27,33 @@ private advisory.
 
 ## Web apps
 
-A web page that uses `web/` is an app (docs/CONNECT.md) whose code its
-site serves on every load. What follows holds in addition to CONNECT §8.
+These limits apply to a web page that uses `web/`, in addition to
+[docs/CONNECT.md](docs/CONNECT.md) §8.
 
-- The session's keys live in the page: in memory while it runs, and in
-  whatever browser storage the page writes `Session.toBytes()` to. Any
-  script running in the site's origin can read them, and the site can
-  serve different code on any load. A web app is as trustworthy as its
-  server and every script that server lets run. The wallet still shows
-  each request and the person approves it there; the keys let their
-  holder send requests and read results in this session, not spend.
-  Encrypting the stored bytes under a non-extractable WebCrypto key does
-  not change this: the browser keeps that key in the same origin's
-  storage (Chrome 159 writes its bytes to the origin's IndexedDB files),
-  and any script in the origin can use it.
-- One origin runs at most one live session: two tabs running the same
-  stored session reuse a key and nonce, which gives away the frames sealed
-  under them (CONNECT §3). The binding cannot see another tab; the page
-  holds a Web Lock while it runs a session, as `web/README.md`'s Usage
-  block does.
-- The browser sends an `Origin` header naming the site with every
-  cross-origin call: to the relay, with each mailbox operation and with the
-  fetch of the gateway's key configuration. The relay sees the client
-  address and the site together; the directory sees neither, since the
-  relay forwards no header of the page's to the gateway (CONNECT §8).
-- Sites are advised to serve the page with a strict Content-Security-Policy
-  (`script-src 'self'`, plus `'wasm-unsafe-eval'` for the module), to pin
-  every script and the `.wasm` with Subresource Integrity, and to load no
-  third-party script.
+- **The site is trusted.** The page keeps the session's keys in memory and
+  wherever it stores `Session.toBytes()`. Any script in the site's origin can
+  read them, and the site can serve different code on any load. The keys let
+  their holder send requests and read results in this session, not spend: the
+  person still approves each request in the wallet.
+- **Encrypting the stored session does not help.** The browser keeps a
+  non-extractable WebCrypto key in the same origin's storage, where any script
+  of the origin can use it.
+- **Run one live session per origin.** Two tabs that run the same stored
+  session reuse a key and nonce, which gives away the frames sealed under them
+  (CONNECT §3). The package cannot see another tab: hold a Web Lock while a
+  session runs, as the Usage block in [web/README.md](web/README.md) does.
+- **The relay sees the client's address and the site together.** The browser
+  sends an `Origin` header with every call to the relay. The mailbox directory
+  sees neither.
+- **Protect the page.** Serve it with a strict Content-Security-Policy
+  (`script-src 'self'`, plus `'wasm-unsafe-eval'` for the module), pin every
+  script and the `.wasm` with Subresource Integrity, and load no third-party
+  script.
 
 ## Status
 
-- The code has not had an external audit. Do not use it with money you
-  cannot afford to lose.
+- The code has not had an external audit. Do not use it with money you cannot
+  afford to lose.
 - Supported: `main` and the latest `zeconnect_wallet-v*` release.
-- Known limits are listed in [docs/CONNECT.md](docs/CONNECT.md) §8. A report
-  is still welcome when it shows a path that section does not cover.
+- Known limits are in [docs/CONNECT.md](docs/CONNECT.md) §8. Do report a path
+  that section does not cover.
