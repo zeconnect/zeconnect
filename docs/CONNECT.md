@@ -1163,6 +1163,10 @@ reason     str16  0..=200 bytes; empty when status 0
 | 2 not built | refused before any transaction was built (funds, a policy of the wallet's own, an error), or expired or withdrawn before it was signed (§6.7) | no | ask again |
 | 3 built, not sent | built and signed, not known to have reached the network | yes | neither |
 
+**What a reason may say.** The reason reaches the app. W MUST NOT put the
+account's balance in it, or any amount or address of the account that is not in
+the request. A library's own error text can name the balance.
+
 **Dropped requests.** A request that decrypts but fails the receiver's re-check
 of §6.2 is dropped without a result and without a record. W answers a
 RequestStatusQuery for it with 6 (§6.4).

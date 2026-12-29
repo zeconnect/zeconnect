@@ -137,7 +137,7 @@ txid is lower-case hex in explorer byte order.
 | `ZeconnectWalletUi` | Required | What it does |
 |---|---|---|
 | `accountId` | yes | The account a new pairing pays from. Null while none is open. |
-| `preparePayment` | yes | Prepares one unsigned transaction that pays exactly the request. Returns its fee, total, `send` and `release`. Throw `CannotPay(reason)` if you cannot build it. |
+| `preparePayment` | yes | Prepares one unsigned transaction that pays exactly the request. Returns its fee, total, `send` and `release`. Throw `CannotPay(reason)` if you cannot build it. The app receives the reason: never your balance or a raw error, which can name it (CONNECT §6.3). |
 | `prepareSwap` | with `swaps` | Gets a quote that sends exactly `zat`. Returns the `SwapDeposit`, your name for the asset (`USDC on Base`), the quoted receipt, fee, total, expiry, `send` and `release`. Throw `CannotPay` unless exactly one of your provider's assets matches the request's `asset`. |
 | `formatZat` | no | How an amount is shown. The default is exact ZEC. |
 | `scanOffer` | no | Your QR scanner. Without it, the person pastes the code. |
@@ -591,7 +591,7 @@ for (final r in connector.requests) {
     continue;
   }
   final sent = await myWallet.broadcast(built.tx);
-  final answer = sent.ok ? Broadcast(built.txid) : BuiltUnsent(txid: built.txid, reason: sent.error);
+  final answer = sent.ok ? Broadcast(built.txid) : BuiltUnsent(txid: built.txid, reason: 'the network did not confirm it');
   await myRecords.write(r.requestId, answer);
   await connector.answer(r.requestId, answer);
 }

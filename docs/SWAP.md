@@ -187,10 +187,10 @@ The wallet drops a request without a result (CONNECT §6.3) when the request:
 If the request passes these checks but the wallet cannot serve it, the wallet
 answers status 2.
 
-**Result.** The CONNECT §6.3 status table, the in-doubt rule (a wallet in
-doubt reports 3) and the txid rules apply unchanged. A MUST refuse a
-SwapPaymentResult for a request that was not a SwapPaymentRequest, and a
-PaymentResult for one that was.
+**Result.** The CONNECT §6.3 status table, its rule for what a reason may say,
+the in-doubt rule (a wallet in doubt reports 3) and the txid rules apply
+unchanged. A MUST refuse a SwapPaymentResult for a request that was not a
+SwapPaymentRequest, and a PaymentResult for one that was.
 
 - Status 0 and 3: `provider` and `deposit_address` are not empty. A needs both
   to follow the swap.

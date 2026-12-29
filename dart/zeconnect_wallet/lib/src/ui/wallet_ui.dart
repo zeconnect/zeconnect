@@ -14,7 +14,7 @@ import 'strings.dart';
 /// A wallet's refusal to pay a request, thrown from
 /// [ZeconnectWalletUi.preparePayment] or [ZeconnectWalletUi.prepareSwap]
 /// before anything is signed. [reason] is shown to the person and sent to
-/// the app with notBuilt (§6.3).
+/// the app with notBuilt, so it names no balance (§6.3).
 class CannotPay implements Exception {
   const CannotPay(this.reason);
   final String reason;
