@@ -11,7 +11,7 @@ the result. The app never gets a spending key or a viewing key.
 ## Features
 
 - **Pairing:** QR code, Android intent or iOS Universal Link
-- **Encryption:** end to end, X25519 + ML-KEM-768 (X-Wing)
+- **PQ encryption:** end to end, X25519 + ML-KEM-768 (X-Wing)
 - **Forward secrecy:** new session keys after 20 messages or 24 hours, whichever comes
   first
 - **Asynchronous:** store-and-forward mailbox, unread messages kept at least 14 days
