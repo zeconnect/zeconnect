@@ -1,11 +1,10 @@
 # zeconnect for web pages
 
-`@zeconnect/web` connects a web page, such as a shop or a block explorer, to a Zcash
-wallet. The page can ask for a payment, an address, a sign-in or a view of
-transactions. The person approves in the wallet, and the wallet builds and sends each
-payment. The page never gets a spending key or a viewing key.
+`@zeconnect/web` connects a web page to a Zcash wallet. The page can ask for a payment,
+an address, a sign-in or a view of transactions. The person approves in the wallet, and
+the wallet sends each payment. The page never gets a spending or viewing key.
 
-This package is only the app side, as WebAssembly. A § below is a section of
+This is the app side only, as WebAssembly. A § below is a section of
 [CONNECT](https://github.com/zeconnect/zeconnect/blob/main/docs/CONNECT.md), the protocol.
 
 ## Install
@@ -27,15 +26,14 @@ tools/build.sh        # or: tools/build.sh [OUT_DIR [cargo args]]
 
 1. Save the code under [Usage](#usage) as a module. Import `restore`, `pair` and
    `pay` from it.
-2. Get the `route` from the mailbox operator: `{relay, ohttpRelay, keysHash}`. That
-   is the mailbox's URL, its Oblivious HTTP relay's URL, and the 32-byte hash the
-   mailbox prints at start.
+2. Get the `route` from the mailbox operator: `{relay, ohttpRelay, keysHash}`, which are
+   the mailbox's URL, its relay's URL, and the 32-byte hash the mailbox prints at start.
 3. Write a `page` object with these functions:
-   - `show(offer)`: show the offer as a QR code or a link.
-   - `confirm(code)`: show the code. The person checks that the wallet shows the same.
-   - `save(bytes)`: store the session. Return once it is stored.
+   - `show(offer)`: show it as a QR code or a link.
+   - `confirm(code)`: show the code, for the person to compare with the wallet's.
+   - `save(bytes)`: store the session, and return once it is stored.
    - `load()`: return the stored bytes, or null.
-   - `sent(id)`: keep the id of a request that was sent.
+   - `sent(id)`: keep the id of a sent request.
 4. Pair and ask for a payment:
 
 ```js
@@ -57,15 +55,15 @@ The Usage code does the first three. Keep them if you change it.
 - **Use one tab.** Two tabs running one session break its encryption (§3). The code
   takes a [Web Lock](https://www.w3.org/TR/web-locks/) named `zeconnect`. Every page
   and worker of your origin that uses a session must take it too.
-- **Wait for the wallet.** A wallet that declared `lifecycle` (§6.7) reports when the
-  person has confirmed the pairing on it. Send no request before that.
+- **Wait for the wallet.** Send no request until a wallet that declared `lifecycle`
+  (§6.7) reports that the person confirmed the pairing.
 
 You do the rest:
 
 - **Tell the person** when the wallet has not confirmed yet, and when a second tab gets
   the error `already open in another tab`.
-- **Keep one `Session` object.** Call `restore` once, when the page loads. Call `pair`
-  only when there is no session, or to replace it.
+- **Keep one `Session` object.** Call `restore` once, at page load, and `pair` only
+  without a session or to replace it.
 - **Do not ask for a payment twice.** Ask again, or call a request unpaid, only when
   its result or status is `declined`, `notBuilt`, `expired` or `unknown`. A request
   that you withdrew, or whose end time has passed, may still be paid.
@@ -77,7 +75,7 @@ You do the rest:
 
 ## Usage
 
-The code repeats a mailbox call that got no answer. That is always safe (§3).
+Repeating a mailbox call that got no answer is always safe (§3).
 
 ```js
 import init, { AppPairing, Session } from "@zeconnect/web";
@@ -301,18 +299,17 @@ After pairing, a page can ask a wallet that declared `access` for these modules
 
 - The wallet answers `requestAccess(bits)` with `accessGrant`: `modules` (all you now
   hold), `supported` and `since`. The person may grant less than you asked for.
-- The wallet may take modules away later: an `accessGrant` whose `requestId` is all
+- The wallet may take modules away later, with an `accessGrant` whose `requestId` is all
   zero.
 - A call for a module you do not hold throws `Access("module not granted")`.
-- For a view-only pairing, pair with `maxZat` `0n`. The page can then request no
-  payment. A wallet that does not declare `viewOnly` makes `onMsg1` throw
-  `AccessUnsupported`.
+- For a view-only pairing, without payments, pair with `maxZat` `0n`. `onMsg1` throws
+  `AccessUnsupported` if the wallet does not declare `viewOnly`.
 
 `requestSignIn` takes your page's `origin` (`https://host[:port]`), a 32-byte `nonce`
 from your server, a validity of at most 24 hours, and the algorithms your server
 accepts, preferred first: `1` ML-DSA-44, `2` ML-DSA-65, `3` ML-DSA-87. The package
-checks the signature. Your server must check it again (ACCESS §5.3). The key differs
-for each origin and account, so two sites cannot link a person by key.
+checks the signature. Your server must check it again (ACCESS §5.3). Each origin and
+account has its own key.
 
 This code needs the Usage code, and your `mailbox` and `page`:
 
@@ -341,8 +338,8 @@ if (grant.modules & 4) {
 - **iPhone:** open the wallet with its pairing link, `link_prefix#offer` (§2.1). The
   person compares the code, approves, and returns with the back link in the status bar.
 - **Android:** the same link opens the wallet only if the link host's
-  `assetlinks.json` names the installed wallet's signing key. Otherwise the browser
-  loads the host's web page. You can show a QR code instead.
+  `assetlinks.json` names the installed wallet's signing key. Otherwise it opens the
+  host's web page. You can show a QR code instead.
 - **Android:** Chrome pauses your page while the wallet is in front. The person must
   return to the browser before the wallet can show the code.
 
@@ -350,10 +347,9 @@ if (grant.modules & 4) {
 
 - The code has not had an external audit.
 - A web page cannot pair without a code (§2.2).
-- An unfinished pairing cannot be saved. If the page reloads, or the phone stops the
-  browser, the person pairs again from a new offer.
+- An unfinished pairing cannot be saved. After a reload the person pairs again.
 - Without `lifecycle`, a request has no end time and cannot be taken back.
-- The page calls only the relay, across origins. The zeconnect relay allows this.
+- The page calls the relay across origins, so the relay must allow it. zeconnect's does.
 
 ## Tests
 

@@ -1,15 +1,13 @@
 # zeconnect_wallet reference
 
 Every setting, hook and rule of the package. Start with the
-[README](README.md). "CONNECT", "SWAP" and "ACCESS" are the specifications in
+[README](README.md). CONNECT, SWAP and ACCESS are the specifications in
 [docs/](../../docs).
 
-**There are two ways to use the package:**
-
-- **`ZeconnectSession` with its screens.** Recommended. It covers one pairing,
-  the approval screens, the records and the app's questions.
-- **`WalletConnector` directly.** For your own screens, or several paired apps.
-  See [Use the connector directly](#use-the-connector-directly).
+- **`ZeconnectSession` with its screens** (recommended): one pairing, the approval
+  screens, the records and the app's questions.
+- **`WalletConnector`:** your own screens, or several paired apps. See
+  [Use the connector directly](#use-the-connector-directly).
 
 ## Add the package
 
@@ -38,15 +36,11 @@ dependencies:
   ```
 
 - **Android:** nothing to change.
-- **Desktop:** no library is included. Pass your own as `hostLibraryPath`, or
-  leave the feature off there.
+- **Desktop:** no library is included. Pass your own as `hostLibraryPath`.
 
-The first build downloads the native library from the GitHub release and accepts
-it only if its SHA-256 matches [`native/SHA256SUMS`](native/SHA256SUMS). Later
-builds use the cache. `ZECONNECT_NATIVE_BASE_URL` names another place to
-download the same files from.
-
-`main` has no release yet, so
+The first build downloads the native library from the GitHub release and checks it
+against [`native/SHA256SUMS`](native/SHA256SUMS). `ZECONNECT_NATIVE_BASE_URL` names
+another place to download it from. `main` has no release yet:
 [build its library from source](#build-the-library-from-source).
 
 If your app linked the library itself before, remove
@@ -81,8 +75,8 @@ void main() {
 }
 ```
 
-- `tryLoadZeconnectLibrary` does the same without throwing. Use it to leave the
-  feature off on a device with no library.
+- `tryLoadZeconnectLibrary` does the same without throwing, for a device with no
+  library.
 - A release app refuses a debug library with a `StateError`.
 - In `flutter test`, pass `hostLibraryPath:
   '$ZC/ffi/target/debug/libzeconnect_ffi.dylib'` or
@@ -90,124 +84,12 @@ void main() {
 
 ## Quick start
 
-This is [`example/lib/wallet_session.dart`](example/lib/wallet_session.dart).
-
-```dart
-import 'package:flutter/material.dart';
-import 'package:zeconnect_wallet/zeconnect_wallet.dart';
-
-/// What the wallet already has: secure storage, its history, its send.
-abstract class MyWallet implements SecretStrings, WalletLedger {
-  String get networkName; // 'main' or 'test'
-  String? get accountId;
-
-  /// One unsigned transaction paying the ZIP 321 request as the wallet's own
-  /// reader reads it; throws CannotPay when the wallet cannot build it.
-  Future<MyProposal> propose(String account, String zip321Uri);
-  Future<SendResult> send(MyProposal p);
-  Future<void> discard(MyProposal p);
-}
-
-abstract class MyProposal {
-  int get feeZat;
-  int get totalZat;
-
-  /// Each payment output, (address, zatoshi), as the wallet read the URI.
-  List<(String, BigInt)> get outputs;
-
-  /// The memo text sent with each of [outputs], in that order; null for none.
-  List<String?> get memos;
-}
-
-/// The screens' hooks into the wallet.
-class MyWalletUi extends ZeconnectWalletUi {
-  const MyWalletUi(this.wallet);
-  final MyWallet wallet;
-
-  @override
-  String? get accountId => wallet.accountId;
-
-  @override
-  Future<PreparedPayment> preparePayment(IncomingRequest request, String account) async {
-    final p = await wallet.propose(account, request.uri);
-    // §6.2 rules 9 and 13: the wallet's reading must be the payments, and the
-    // memos, that the core checked and the review shows.
-    final mismatch = outputsMismatch(request.payments, p.outputs, memos: p.memos);
-    if (mismatch != null) {
-      await wallet.discard(p);
-      throw CannotPay(mismatch);
-    }
-    return PreparedPayment(
-      feeZat: p.feeZat,
-      totalZat: p.totalZat,
-      send: () => wallet.send(p),
-      release: () => wallet.discard(p),
-    );
-  }
-}
-
-ZeconnectSession startZeconnect(MyWallet wallet) {
-  tryLoadZeconnectLibrary(log: debugPrint);
-  final session = ZeconnectSession(
-    hello: () => switch (networkNamed(wallet.networkName)) {
-      null => null,
-      final network => WalletHello(
-          walletName: 'My Wallet',
-          network: network,
-          multiRecipient: true,
-          nu63: true,
-          queries: true,
-          maxPayments: 0,
-          swaps: false,
-          handoffReturn: true,
-          lifecycle: true,
-        ),
-    },
-    secrets: wallet,
-    ledger: wallet,
-  );
-  session.ensureOpen();
-  return session;
-}
-
-/// iOS: your Universal Link prefix, as you publish it to apps, and each
-/// Universal Link your app receives. False when it is not a handoff link:
-/// route it as before. Android needs nothing.
-const myLinkPrefix = 'https://wallet.example/zeconnect/pair';
-bool onLink(String link) => ZeconnectHandoff.instance.receiveLink(link, linkPrefix: myLinkPrefix);
-
-/// The wallet's app: each request the paired app sends opens its review,
-/// and each offer an app on this phone hands over opens Connect an app.
-class MyApp extends StatelessWidget {
-  MyApp({super.key, required this.session, required this.wallet});
-  final ZeconnectSession session;
-  final MyWallet wallet;
-  final _navigator = GlobalKey<NavigatorState>();
-
-  @override
-  Widget build(BuildContext context) => MaterialApp(
-        navigatorKey: _navigator,
-        builder: (context, child) => ZeconnectRequestSurfacer(
-          session: session,
-          ui: MyWalletUi(wallet),
-          navigatorKey: _navigator,
-          child: child!,
-        ),
-        home: Builder(
-          builder: (context) => TextButton(
-            // Settings → Connect an app.
-            onPressed: () => ZeconnectRequestSurfacer.openConnect(context),
-            child: const Text('Connect an app'),
-          ),
-        ),
-      );
-}
-```
+Copy [`example/lib/wallet_session.dart`](example/lib/wallet_session.dart) and write its
+`MyWallet`.
 
 - `openConnect(context)` opens Connect an app from your own screens.
-- `canSurface` on the surfacer: return false while the wallet is locked.
-- While the wallet is locked, an app's connection offer waits. It continues
-  when the wallet opens, or is refused if it expired.
+- `canSurface` on the surfacer: return false while the wallet is locked. An app's
+  offer then waits until the wallet opens, or is refused if it expired.
 - `openForRequests()` also sends what waited while the phone was offline.
 
 ### Hello
@@ -276,46 +158,37 @@ txid is lower-case hex in explorer byte order.
 
 ### What the screens already do
 
-- **Show the whole request:** every payee with amount and address, the whole
-  memo and message, the fee, and a short code the app shows too. Labels and the
-  app's name are marked as the app's own words.
-- **Prevent accidental approval:** Approve and Decline appear together, once the
-  fee is known. An approving button works only after 0.8 seconds in front.
-- **Keep one review open at a time.** Going back answers nothing: the request
-  stays under Connect an app.
-- **Check again before signing.** A request that expired, was withdrawn, or lost
-  its pairing sends nothing, and the review says why. A swap quote is not paid
-  after it expires.
-- **Survive a crash.** The answer comes from the record. If a payment's record
-  is lost after signing began, the app is told it may have been sent. A swap in
-  that state stays listed until the pairing ends. Neither can be declined.
-- **Refuse a swap they cannot record.** Nothing is signed, and the review says
-  so.
+- **The whole request:** every payee with amount and address, the whole memo and
+  message, the fee, and a short code the app shows too. Labels and the app's name
+  are marked as the app's own words.
+- **No accidental approval:** Approve and Decline appear together, once the fee is
+  known. An approving button works only after 0.8 seconds in front.
+- **One review at a time.** Going back answers nothing: the request stays under
+  Connect an app.
+- **A last check before signing.** A request that expired, was withdrawn or lost its
+  pairing sends nothing, nor does an expired swap quote.
+- **After a crash,** the answer comes from the record. If a payment's record is lost
+  after signing began, the app is told it may have been sent. A swap in that state
+  stays listed until the pairing ends. Neither can be declined.
+- **A swap that cannot be recorded** is refused, with nothing signed.
 
 ### What is stored
 
-While paired, `SecretStrings` holds the pairing, its account and a record of
-each answered request:
-
-- Records of payments that may have been signed stay until the pairing ends.
-- Of the requests that ended with nothing signed, the latest 2048 stay.
-- When the pairing ends, the account and all records are deleted. Messages not
-  yet sent or deleted from the mailbox stay until that is done.
+While paired, `SecretStrings` holds the pairing, its account, a record of every
+payment that may have been signed, and the latest 2048 requests that ended with
+nothing signed. When the pairing ends, all of it is deleted, except messages not yet
+sent or deleted from the mailbox. Those stay until that is done.
 
 ## Keep the session out of backups
 
-Each message uses a key made from a counter. A restored old copy of the session
-uses the same keys again for other messages, and the mailbox could then learn
-how two messages differ (CONNECT §3). So no copy may leave the phone. Someone
+A restored old copy of the session uses the same keys again for other messages, and
+the mailbox could then learn how two messages differ (CONNECT §3). So nothing the
+package writes through `SecretStrings` or `WalletStore` may leave the phone. Someone
 who gets a new phone pairs again.
 
-This applies to everything the package writes through `SecretStrings` or
-`WalletStore`.
-
 **iOS:** store it as a `ThisDeviceOnly` Keychain item that does not sync to
-iCloud. **Android:** a failed read must throw, not erase. With
-`flutter_secure_storage` 11.2.0, the options in this store do both. Any storage
-that writes one key in one step works.
+iCloud. **Android:** a failed read must throw, not erase. This store does both with
+`flutter_secure_storage` 11.2.0. Any storage that writes one key in one step works.
 
 ```dart
 import 'dart:convert';
@@ -351,8 +224,7 @@ class SecureWalletStore implements WalletStore {
 }
 ```
 
-**Android also needs its manifest set,** since backup and phone transfer copy
-app data. In `android/app/src/main/AndroidManifest.xml`:
+**Android also needs its manifest set.** In `android/app/src/main/AndroidManifest.xml`:
 
 ```xml
 <application
@@ -383,16 +255,15 @@ In `android/app/src/main/res/xml/data_extraction_rules.xml`:
 </data-extraction-rules>
 ```
 
-You need both files: from Android 12, some phones ignore `allowBackup="false"`
-when moving to a new phone. If your wallet backs up other data, keep
+You need both: from Android 12, some phones ignore `allowBackup="false"` when moving
+to a new phone. If your wallet backs up other data, keep
 `allowBackup` on and exclude `sharedpref` in both sections, and in a
 `fullBackupContent` file for Android 11 and earlier.
 
 ## Block overlays on Android
 
-Another app may be allowed to draw over yours. It could cover the approval text
-and leave only the button. The package cannot prevent this, so add this code to
-the activity that shows the approval screens:
+Another app may draw over yours and cover the approval text. The package cannot
+prevent this. Add to the activity that shows the approval screens:
 
 ```kotlin
 import android.os.Build
@@ -422,19 +293,17 @@ An app on the same phone opens your wallet with its offer. The person approves,
 with no QR code and no code to compare (CONNECT §2.1, §2.2). The quick start
 already does this.
 
-- The approval screen says which app opened the wallet. Android names it. iOS
-  does not, so the screen shows the app's website as an unchecked claim.
+- The approval screen names the app that opened the wallet. iOS does not say which
+  one did, so there the screen shows the app's website as an unchecked claim.
 - After approval the wallet returns to the app. If no app takes the return, the
-  pairing is removed and Connect an app says so.
+  pairing is removed.
 
 ### Android
 
-Nothing to add. The package's manifest declares the activity that receives
-offers.
+Nothing to add.
 
 - From Android 14 the system can name the app that opened yours. Without that
   name, both apps show a code to compare.
-- Any app can start this activity, so the package checks what it receives.
 - To leave this feature out of a build:
 
   ```xml
@@ -467,9 +336,8 @@ refusals, `pair` and `confirm` pair and return, `returnTarget` names the app. Se
 
 ## Protect the IP address
 
-Your wallet reaches the mailbox through a relay. The app chooses it, so whoever
-runs it can see your user's IP address and when the wallet is in use. Two ways
-to avoid that:
+The app chooses the relay your wallet uses. Whoever runs it can see your user's IP
+address and when the wallet is in use. Two ways to avoid that:
 
 - **Tor:** pass `ZeconnectSession(httpClient: ...)`, a function that makes an
   `http.Client` on your Tor route. It must not follow redirects.
@@ -485,9 +353,8 @@ Your own relay must:
 - answer a GET there with that mailbox's key configuration
 - be run by neither the mailbox's operator nor the app's relay operator
 
-We know of no public relay that does this yet. The relay in this repository
-serves one fixed mailbox only, and payjoin-mailroom's relay offers the key only
-through a tunnel, which this package does not open.
+We know of no public relay that does this yet. The relay in this repository serves one
+fixed mailbox only.
 
 ## Disconnect
 
@@ -503,58 +370,10 @@ When the app ends the pairing, the wallet learns it at the next poll.
 
 ## Access modules (optional)
 
-Apps that ask for no payments, such as explorers and websites, can ask for an
-address, a sign-in or history ([ACCESS](../../docs/ACCESS.md)). This needs the
-connector.
+Apps such as explorers and websites can ask for an address, a sign-in or history
+([ACCESS](../../docs/ACCESS.md)). This needs the connector.
 
-```dart
-import 'dart:typed_data';
-
-import 'package:zeconnect_wallet/zeconnect_wallet.dart';
-
-/// What the wallet already has, for the modules it offers.
-abstract class MyAccessWallet {
-  /// A fresh Unified Address of the account, with an Orchard receiver: used by no other session.
-  Future<String> newShieldedAddress();
-  Future<HistoryPage> history(HistoryScope scope);
-  Future<Uint8List> seed();
-}
-
-WalletConnector accessConnector(MyAccessWallet wallet, WalletStore store) => WalletConnector(
-      wallet: const WalletHello(
-        walletName: 'My Wallet',
-        network: Network.main,
-        multiRecipient: true,
-        nu63: true,
-        queries: false,
-        maxPayments: 0,
-        swaps: false,
-        handoffReturn: false,
-        access: true,
-        viewOnly: true, // also pairs apps that ask for no payments
-      ),
-      store: store,
-      accessModules: AccessModule.address | AccessModule.signIn | AccessModule.appHistory,
-      sessionAddress: wallet.newShieldedAddress, // asked once per session
-      history: wallet.history, // throws: answered unread
-    );
-
-/// After a poll: the person decides what waits.
-Future<void> decide(WalletConnector c, MyAccessWallet wallet, {required bool Function(int module) approve}) async {
-  for (final r in c.accessRequests) {
-    var chosen = 0; // none preselected (ACCESS §2.2)
-    for (final m in [AccessModule.address, AccessModule.signIn, AccessModule.appHistory]) {
-      if (r.modules & c.accessModules & ~c.grantedModules & m != 0 && approve(m)) chosen |= m;
-    }
-    await c.grantAccess(r.requestId, chosen);
-  }
-  for (final s in c.signInRequests) {
-    // show s.request.origin
-    final ok = approve(AccessModule.signIn);
-    await c.answerSignIn(s.queryId, approved: ok, seed: ok ? await wallet.seed() : null);
-  }
-}
-```
+Copy [`example/lib/access.dart`](example/lib/access.dart).
 
 - Set `access` in the hello and list what you offer in `accessModules`. Each
   module needs its handler: `sessionAddress` for `address`, `history` for
@@ -582,17 +401,7 @@ use one connector per app, each with its own store key.
 
 ```dart
 final connector = WalletConnector(
-  wallet: const WalletHello(
-    walletName: 'My Wallet',
-    network: Network.main,
-    multiRecipient: true, // you pay every payee of a request in one transaction
-    nu63: true,           // you pay Orchard receivers into Ironwood (ZIP 326)
-    queries: true,        // you answer status queries
-    maxPayments: 0,       // most payees you sign in one transaction; 0 = no limit
-    swaps: false,         // you run USDC swaps for the app (docs/SWAP.md)
-    handoffReturn: false, // you return to the app by its link
-    lifecycle: true,      // you honour end times and withdrawals; needs queries
-  ),
+  wallet: myHello, // a WalletHello, see Hello above
   store: SecureWalletStore('zeconnect.app1'),
   requestStatus: (id) => myRequestStatus(wallet, id), // required when queries is true
   txStatus: (txids) => myTxStatus(wallet, txids),     // required when queries is true
@@ -601,22 +410,20 @@ final connector = WalletConnector(
 
 final opened = await connector.open();
 if (opened is Refused) {
-  // The store failed or holds a blob this version cannot read. The
-  // connector refuses everything else and leaves the store as it is. To
-  // start over, delete the entry through your store and create a new one.
+  // The store failed or holds a blob this version cannot read. To start
+  // over, delete the entry through your store and create a new connector.
 }
 connector.start(); // polls the mailbox; stop() / dispose() end it
 ```
 
-Call `open()` first. Everything else is refused until it succeeds. The connector
-is a `ChangeNotifier`: listen to it to update your screens.
+Everything is refused until `open()` succeeds. The connector is a `ChangeNotifier`:
+listen to it to update your screens.
 
 **Polling.** `start()` reads the mailbox every 2 seconds while pairing, while a
 message waits to be sent, and for 120 seconds after activity. Otherwise it reads
 every 5 seconds. An idle hour costs about 9.7 MB, or twice that once the session
 has changed its keys. Call `stop()` when the wallet locks or leaves the screen,
-and `onForeground()` when it returns or unlocks: there is no push, so that is
-how the wallet learns of new requests.
+and `onForeground()` when it returns or unlocks. There is no push.
 
 ### Results
 
@@ -639,9 +446,8 @@ switch (o) {
 }
 ```
 
-When `connector.phase` is `WalletPhase.confirming`, show
-`connector.confirmationCode` and `connector.app!.appName`. The app shows the
-same six digits.
+When `connector.phase` is `WalletPhase.confirming`, show `connector.app!.appName` and
+`connector.confirmationCode`, the six digits the app shows too.
 
 ```dart
 await connector.confirm(); // codes match: the session is persisted
@@ -729,8 +535,8 @@ If a second offer arrives before the first is approved, both are dropped with
   name are the app's own words.
 - Show `connector.requestCode(r.requestId)`. The app shows the same four
   characters beside the request.
-- Do not put Approve where another button just was, and do not accept a tap the
-  moment the screen opens.
+- Do not put Approve where another button just was, or accept a tap the moment the
+  screen opens.
 - Close the screen when the request leaves `requests`. `signingBar(requestId)`
   says why.
 
@@ -739,7 +545,7 @@ If a second offer arrives before the first is approved, both are dropped with
 - Pay each payee its exact amount in one output, all in one transaction, to its
   Orchard receiver, or to the address itself when the payment is `transparent`.
   Never use the Sapling or transparent receiver of a Unified Address.
-- Pay transparent addresses. Every wallet takes them.
+- Never refuse a request because a payment is `transparent`.
 - Before signing, save that you are about to sign and the last height the
   transaction can be mined at. Then call `markSigning(requestId)`, and sign only
   if it returns `Done`.
@@ -794,8 +600,8 @@ for (final r in connector.requests) {
 | `NotBuilt(reason)` | stopped before anything was signed | may ask again |
 | `BuiltUnsent({txid, reason})` | signed, and not known to have reached the network | waits: neither paid nor retried |
 
-**If in doubt, answer `BuiltUnsent`,** with the txid if you have it. A payment
-that timed out may still arrive. `NotBuilt` would let the app pay twice.
+**If in doubt, answer `BuiltUnsent`,** with the txid if you have it. `NotBuilt` would
+let the app pay twice.
 
 **Txids are in explorer byte order.** librustzcash's `TxId` bytes are the other
 way round: send `txid.as_ref()` reversed, or decode `TxId::to_string()`.
@@ -832,36 +638,10 @@ Future<RecordedAnswer> myRecordedAnswer(PendingRequest r, String reason) async {
 
 ### Answer status questions
 
-With `queries`, the app asks what became of a request or a transaction. Answer
-from your own scanned state: never look a txid up on a server.
+With `queries`, the app asks what became of a request or a transaction. Answer from
+your own scanned state, never from a server.
 
-```dart
-import 'dart:typed_data';
-
-import 'package:zeconnect_wallet/zeconnect_wallet.dart';
-
-/// What the wallet already has, for the two status queries.
-abstract class MyStatusWallet {
-  /// What you recorded for this request: signing before you signed, and
-  /// `recordFor(answer)` with each answer. Null when you decided nothing.
-  Future<RequestRecord?> recordOf(Uint8List requestId);
-
-  /// The account's transactions by id, lower-case hex in explorer byte
-  /// order; throws when they cannot be read.
-  Future<Map<String, HistoryTx>> history();
-
-  /// Scanned to the chain tip, with no block left out.
-  Future<bool> fullyScanned();
-}
-
-Future<RequestReport> myRequestStatus(MyStatusWallet wallet, Uint8List requestId) async =>
-    requestReport(await wallet.recordOf(requestId), wallet.history);
-
-Future<List<TxReport>> myTxStatus(MyStatusWallet wallet, List<Uint8List> txids) async {
-  final scanned = await wallet.fullyScanned();
-  return txReports(txids, fullyScanned: scanned, history: scanned ? await wallet.history() : const {});
-}
-```
+Copy [`example/lib/status.dart`](example/lib/status.dart).
 
 `requestReport` and `txReports` choose the right answer. If you write your own:
 
@@ -874,12 +654,10 @@ Future<List<TxReport>> myTxStatus(MyStatusWallet wallet, List<Uint8List> txids) 
 | transaction | `absent` | you scanned everything and it is not there |
 | transaction | `unread` | you have not scanned everything, or the read failed |
 
-- **If in doubt, answer `builtUnsent` or `unread`.** These never make the app
-  pay twice.
-- A transaction in your history is not proof that it was sent. Your wallet also
-  lists the ones it built and could not send.
-- Reverse librustzcash's stored txids before you compare them. Otherwise every
-  transaction looks `absent`.
+- **If in doubt, answer `builtUnsent` or `unread`.**
+- A transaction in your history is not proof that it was sent: the ones your wallet
+  could not send are listed too.
+- Reverse librustzcash's stored txids before you compare them.
 - For a swap, return its deposit as `RequestReport(deposit: ...)`, exactly as its
   answer carried it.
 - `receivedZat` is what the transaction added to the account, or 0.
@@ -893,14 +671,12 @@ Future<List<TxReport>> myTxStatus(MyStatusWallet wallet, List<Uint8List> txids) 
 await connector.revoke(); // offers nothing more, reads a last time (a few ids), answers what is open, sends Revoke
 ```
 
-It answers every open request from `recordedAnswer`, then ends the pairing.
 Offline, the next poll sends it. When the app ends the pairing, `phase` becomes
 `WalletPhase.idle` and `ended` becomes `SessionEnd.byApp`.
 
 ## Test your wallet
 
-`package:zeconnect_wallet/testing.dart` has `TestApp`, which plays the app over a
-real mailbox. `app.withdraw(id)` takes a request back.
+`TestApp` plays the app over a real mailbox. `app.withdraw(id)` takes a request back;
 `app.request(..., expires: ...)` sets its end time.
 
 ```dart

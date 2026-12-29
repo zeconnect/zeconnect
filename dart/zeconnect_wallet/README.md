@@ -2,9 +2,9 @@
 
 Lets apps and websites connect to your Flutter wallet, over
 [zeconnect](../../README.md). They can ask for payments and, if your wallet offers
-it, an address, a sign-in or a view of transactions. Your wallet builds, signs and
-sends every payment. The package brings the connection and the screens to approve
-payments.
+it, an address, a sign-in or a view of transactions. The package brings the
+connection and the approval screens. Your wallet builds, signs and sends every
+payment.
 
 It needs Android or iOS 15 or later, and Flutter 3.41.6 or later.
 
@@ -17,15 +17,14 @@ This page is for `main`, the next version.
 1. **Add the package** ([how](REFERENCE.md#add-the-package)).
 2. **Connect it to your wallet.** Copy
    [`wallet_session.dart`](example/lib/wallet_session.dart) and write
-   `MyWallet`: your secure storage, your history, and how you build and send a
-   payment.
+   `MyWallet`: secure storage, history, and how you build and send a payment.
 3. **Keep the session out of backups**
    ([settings](REFERENCE.md#keep-the-session-out-of-backups)). A restored old
    copy breaks its encryption.
 4. **Android: block overlays** ([code](REFERENCE.md#block-overlays-on-android)),
    so no other app can cover your approval screen.
 5. **iOS: set up a link** ([how](REFERENCE.md#ios)), so apps on the same phone
-   can open your wallet. Android needs no setup for this.
+   can open your wallet.
 6. **When the wallet locks,** call `session.pause()`. When it unlocks, call
    `session.openForRequests()`.
 7. **Before you erase the wallet or an account,** wait for
@@ -44,9 +43,8 @@ This page is for `main`, the next version.
 
 ## Privacy
 
-The app chooses a relay, and that relay sees your user's IP address. To avoid
-this, use Tor or your own relay ([how](REFERENCE.md#protect-the-ip-address)).
-We know of no public relay that works for this yet.
+The app's relay sees your user's IP address. To avoid this, use Tor or your own
+relay ([how](REFERENCE.md#protect-the-ip-address)).
 
 ## Test it
 
