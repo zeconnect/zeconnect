@@ -1,8 +1,9 @@
 # zeconnect for web pages
 
-`@zeconnect/web` connects a web page to a Zcash wallet. The page asks for payments
-and reads the results. The wallet builds, signs and broadcasts each payment. The
-page holds no spending key.
+`@zeconnect/web` connects a web page, such as a shop or a block explorer, to a Zcash
+wallet. The page can ask for a payment, an address, a sign-in or a view of
+transactions. The person approves in the wallet, and the wallet builds and sends each
+payment. The page never gets a spending key or a viewing key.
 
 This package is only the app side, as WebAssembly. A § below is a section of
 [CONNECT](https://github.com/zeconnect/zeconnect/blob/main/docs/CONNECT.md), the protocol.

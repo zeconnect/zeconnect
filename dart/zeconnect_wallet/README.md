@@ -1,8 +1,10 @@
 # zeconnect_wallet
 
-Lets apps ask your Flutter wallet for payments, over
-[zeconnect](../../README.md). Your wallet builds, signs and sends every
-payment. The package brings the connection and the approval screens.
+Lets apps and websites connect to your Flutter wallet, over
+[zeconnect](../../README.md). They can ask for payments and, if your wallet offers
+it, an address, a sign-in or a view of transactions. Your wallet builds, signs and
+sends every payment. The package brings the connection and the screens to approve
+payments.
 
 It needs Android or iOS 15 or later, and Flutter 3.41.6 or later.
 

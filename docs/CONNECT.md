@@ -52,7 +52,9 @@ on one device, by approving it in the wallet.
 The app then sends ZIP 321 [^zip-0321] payment requests, and the wallet returns
 results and status. One request can pay several recipients in one shielded
 transaction. The wallet alone approves, builds, proves, signs and broadcasts. It
-pays only Orchard receivers, into the Ironwood pool.
+pays only Orchard receivers, into the Ironwood pool. An optional extension,
+`docs/ACCESS.md` in the reference implementation repository [^zeconnect], lets an
+app ask for an address, a sign-in or a view of transactions.
 
 Messages are end-to-end encrypted frames of 4096 bytes. A mailbox directory
 holds them, reached through an Oblivious HTTP relay. When different parties run

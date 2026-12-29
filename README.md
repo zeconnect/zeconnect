@@ -2,17 +2,20 @@
 
 # zeconnect
 
-An encrypted, post-quantum session between any app and a Zcash wallet.
+zeconnect is a protocol, with libraries, that connects any app or website to a
+Zcash wallet: a shop, a block explorer, a bill splitter. The connection is
+encrypted and post-quantum.
 
-The app asks, the wallet shows its own approval screen, and the answer comes
-back. The app never holds a spending key or a viewing key.
+The app can ask for a payment, an address, a sign-in or a view of transactions.
+The person approves each of these in the wallet. The app never gets a spending
+key or a viewing key.
 
 - **Payments.** One request pays one or more people in one shielded
   transaction, to Orchard receivers only. The wallet builds, signs and
   broadcasts it, then reports the result.
 - **Status.** The app can ask later what became of a request.
-- **Access.** With the person's approval, an app can get an address, a sign-in
-  or a view of transactions.
+- **Access, if the wallet offers it.** An explorer can connect to view only, and
+  then cannot ask for a payment. A site can use the wallet to sign a person in.
 - **Privacy.** Messages are encrypted end to end and pass through a mailbox
   that cannot read them. A relay in front of it hides the client's address.
 
@@ -36,7 +39,8 @@ All three are drafts.
 
 - This code has not had an external audit.
 - No wallet for real money supports zeconnect yet. You can
-  [try it on testnet](https://github.com/Splitzapp/splitz/blob/main/docs/TESTNET.md).
+  [try payments on testnet](https://github.com/Splitzapp/splitz/blob/main/docs/TESTNET.md).
+  No wallet offers access yet.
 - One operator runs both the mailbox and the relay deployed today, so it could
   link an app's address to its wallet's. The specification asks for two.
 - The post-quantum protection covers the session. Payments on chain use Zcash's
