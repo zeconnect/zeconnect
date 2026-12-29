@@ -10,25 +10,35 @@ the result. The app never gets a spending key or a viewing key.
 
 ## Features
 
-- **Pairing:** QR code, Android intent or iOS Universal Link
-- **PQ encryption:** end to end, X25519 + ML-KEM-768 (X-Wing)
+- **Pairing:** QR code, Android intent or iOS Universal Link, confirmed by comparing a
+  six-digit code or, on the same phone, by approving it in the wallet
+- **PQ encryption:** end to end, hybrid X25519 + ML-KEM-768 (X-Wing), to protect
+  messages recorded today against a future quantum computer
 - **Forward secrecy:** new session keys after 20 messages or 24 hours, whichever comes
-  first
-- **Asynchronous:** store-and-forward mailbox, unread messages kept at least 14 days
-- **Metadata privacy:** Oblivious HTTP relay, fixed-size messages
-- **Permissions:** granted per app, view-only mode
-- **Approval:** every payment, in the wallet
-- **Platforms:** Android, iOS, web
+  first; used message keys are deleted
+- **Asynchronous:** the app and the wallet need not be online together; a mailbox keeps
+  unread messages at least 14 days
+- **Metadata privacy:** fixed-size messages through an Oblivious HTTP relay; the relay
+  does not see the messages, and the mailbox does not see IP addresses
+- **Permissions:** address, sign-in and history are granted per app and can be
+  withdrawn; a view-only app cannot request payments
+- **Approval:** the wallet shows every recipient, amount and the fee, and pays only when
+  the user approves
+- **Platforms:** apps on Android, iOS and the web; wallets on Android and iOS
 
 ## Requests
 
 - **Payment:** one or more recipients in one transaction, to shielded (Orchard) or
   transparent addresses; the wallet marks transparent payments as public
-- **Payment status**
-- **Swap:** payment in another asset, through a public ZEC deposit
-- **Address:** shielded, unique to the app
-- **Sign-in:** ML-DSA signature
-- **Transaction history**
+- **Payment status:** whether it was sent, mined, declined or expired, and its
+  transaction id
+- **Swap:** payment in another asset, such as USDC, through a public ZEC deposit; the
+  wallet chooses the swap provider
+- **Address:** shielded, unique to the app and the same for the whole session
+- **Sign-in:** post-quantum signature (ML-DSA) of a random number from the site, with a
+  key used only for that site
+- **Transaction history:** the app's own transactions, or the whole account's from a date
+  the user chooses
 
 The wallet chooses which requests it supports.
 
@@ -36,8 +46,7 @@ The wallet chooses which requests it supports.
 
 - **Merchants:** request payment at checkout and get the transaction id back
 - **Block explorers and portfolio pages:** a user's own transactions, view-only
-- **Websites and dapps:** connect a wallet and sign in with it; the wallet signs the
-  site's one-time challenge with a key used only for that site
+- **Websites and dapps:** connect a wallet and sign in with it, without a password
 - **Payouts and shared bills:** several recipients at once
 
 ## Specification
