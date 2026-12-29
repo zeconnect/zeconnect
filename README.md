@@ -10,14 +10,14 @@ app never gets a spending key or a viewing key.
 
 ## Features
 
-- **Connect once.** Scan a QR code, or go straight to the wallet when both are on
-  the same phone. There is no account.
+- **Connect once.** Scan the app's QR code with the wallet. If the app and the
+  wallet are on the same phone, the app opens the wallet instead.
 - **Post-quantum encryption.** Messages between the app and the wallet are
   encrypted end to end with X25519 and ML-KEM-768 together.
 - **Fresh keys.** The keys change after a day or 20 messages, so keys stolen later
   do not open messages from before the change.
-- **Works while the other side is offline.** Messages wait in a mailbox that cannot
-  read them.
+- **Messages wait.** The app and the wallet need not be open at the same time. A
+  mailbox holds the messages and cannot read them.
 - **Hides who is talking.** A relay keeps network addresses from the mailbox, and
   every message has the same size.
 - **The person decides.** The wallet asks before every payment, and can disconnect
