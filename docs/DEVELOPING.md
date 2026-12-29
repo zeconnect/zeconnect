@@ -5,46 +5,55 @@
 | Path | What |
 |---|---|
 | `docs/` | the specifications: `CONNECT.md`, `SWAP.md`, `ACCESS.md` |
-| `model/` | ProVerif model of pairing, handshake with its confirmation code and hellos, request/result, a status query/answer, rekey from either side with the tie rule, and revocation; what relay and directory operators link by pooling records; and, as a design study that is not in the protocol, a rekey that moves the mailbox (`model/run.sh`) |
-| `core/` | Rust implementation (crate `zeconnect`) |
-| `ffi/` | task-level uniffi binding (crate `zeconnect_ffi`) and `tools/build-native.sh` |
-| `mailbox/` | mailbox directory server (crate `zeconnect_mailbox`, binary `zeconnect-mailbox`) |
-| `diff/` | second implementation in Python, written from the specification, and the differential lane |
+| `core/` | the protocol in Rust (crate `zeconnect`) |
+| `ffi/` | the uniffi binding (crate `zeconnect_ffi`) and `tools/build-native.sh` |
 | `dart/zeconnect_wallet/` | the wallet side for Flutter |
 | `web/` | the app side for web pages (WebAssembly) |
+| `mailbox/` | the mailbox server (crate `zeconnect_mailbox`, binary `zeconnect-mailbox`) |
 | `tls-front/` | the TLS terminator in front of the mailbox and the relay |
-| `ct/` | the constant-time check run on the built binary |
-| `core/fuzz/`, `mailbox/fuzz/` | cargo-fuzz targets for every parser reachable from untrusted bytes, with seed inputs |
-| `deny.toml` | cargo-deny policy: advisories, licences, duplicate and banned crates, sources |
+| `diff/` | a second implementation in Python, written from the specification, and the differential lane |
+| `model/` | the ProVerif models; run them with `model/run.sh` |
+| `ct/` | the constant-time check of the built binary |
+| `core/fuzz/`, `mailbox/fuzz/` | the fuzz targets and their seed inputs |
+| `deny.toml` | the cargo-deny policy: advisories, licences, duplicate and banned crates, sources |
+
+The models cover pairing, the handshake, requests, status queries, rekey from either
+side, revocation, and what relay and directory operators can link by pooling their
+records. `move.pv` is a design study that is not in the protocol.
 
 ## Test
 
-`./ci.sh` runs every lane; `CI_LANES='<pattern>' ./ci.sh` some of them. They cover:
+`./ci.sh` runs every lane. `CI_LANES='<pattern>' ./ci.sh` runs the lanes whose names
+match. The lanes cover:
 
-- published vectors: NIST ACVP ML-KEM-768 (FIPS 203), the X-Wing draft vectors,
-  and Wycheproof for X25519, the AEAD and HKDF
-- the second implementation in Python (`diff/`), checked against the Rust core
-  on generated inputs and on the published vectors
-- the ProVerif models of pairing, the handshake, the session and rekey
-- constant time on the compiled aarch64 binary under Valgrind (the NEON backend;
-  the x86_64 AVX2 and portable backends are not checked)
-- fuzzing of every parser reachable from untrusted bytes
+- published vectors: NIST ACVP ML-KEM-768 (FIPS 203), the X-Wing draft, and Wycheproof
+  for X25519, the AEAD and HKDF
+- the Python implementation (`diff/`) against the Rust core, on generated inputs and on
+  the published vectors
+- the ProVerif models
+- constant time on the compiled aarch64 binary under Valgrind. This checks the NEON
+  backend only, not the x86_64 AVX2 and portable backends.
+- fuzzing of every parser that untrusted bytes can reach
 - `cargo deny`, `cargo audit` and `cargo vet`
 
-Mutation tests run weekly on GitHub. A development wallet and an app, each built
-on this repository, have paired over zeconnect and paid requests on regtest,
-testnet and, with small amounts, on mainnet.
+Mutation tests run weekly on GitHub.
+
+A development wallet and an app, each built on this repository, have paired and paid
+requests on regtest, testnet and, with small amounts, mainnet.
 
 ### Fuzz targets
 
-`offer`, `handshake_msg0`, `handshake_msg1`, `handshake_msg2`,
-`session_receive`, `session_from_bytes`, `payment_request`, `payment_result`,
-`request_status`, `tx_status`, `hello`, `ohttp`, `swap`, `access`, `ffi_entry` (core), and
-`mailbox_path`, `mailbox_store`, `mailbox_store_file` (mailbox). Seeds are in each
-`fuzz/seeds/`; `ohttp` has none;
-`core/fuzz` regenerates its own with `cargo +nightly fuzz build seeds` and
-`target/<triple>/release/seeds seeds`. The core's `fuzzing` feature, which
-seals arbitrary bodies and handshake blocks, exists for these targets only.
+- Core: `offer`, `handshake_msg0`, `handshake_msg1`, `handshake_msg2`,
+  `session_receive`, `session_from_bytes`, `payment_request`, `payment_result`,
+  `request_status`, `tx_status`, `hello`, `ohttp`, `swap`, `access`, `ffi_entry`
+- Mailbox: `mailbox_path`, `mailbox_store`, `mailbox_store_file`
+
+Seeds are in each `fuzz/seeds/`; `ohttp` has none. To regenerate the core's seeds, run
+in `core/fuzz`: `cargo +nightly fuzz build seeds`, then
+`target/<triple>/release/seeds seeds`.
+
+The core's `fuzzing` feature seals arbitrary bodies and handshake blocks. It is for
+these targets only.
 
 ## Run a mailbox
 
@@ -52,57 +61,72 @@ seals arbitrary bodies and handshake blocks, exists for these targets only.
 (cd mailbox && cargo run --bin zeconnect-mailbox -- 127.0.0.1:8787 --retention-secs 1209600)
 ```
 
-`--retention-secs` defaults to 14 days (CONNECT §3). Add
-`--seed-file <path>` to keep the gateway key across restarts (created,
-mode 0600, when missing); the `keys_hash` line printed at start is what
-an app puts in its offers (§3.1). `--store-file <path>` keeps frames in
-a file instead of memory; alone, it is emptied at each start, and with
-`--store-key-file <path>` (a 32-byte key, created, mode 0600, when missing)
-frames held at a restart are held again until their retention ends. A
-reader of both files learns the held ids, each one's PUT second and the
-frames, still sealed by the session; freed slots are zeros. To change the
-key, remove the key file: the next start makes a new one and empties the
-store file, dropping held frames as at any loss (§3). For local development,
-`(cd mailbox && cargo run --bin zeconnect-ohttp-relay -- 127.0.0.1:8788 http://127.0.0.1:8787/.well-known/ohttp-gateway)`
-plays the relay; CONNECT §3 requires a deployment's relay to be run by
-another party than the directory's. `mailbox/deploy/` has the service
-files of a deployment.
+At start the mailbox prints a `keys_hash` line. An app puts that hash in its offers
+(CONNECT §3.1).
+
+| Option | Effect |
+|---|---|
+| `--retention-secs <n>` | how long a frame is kept; 14 days (the default) or more (§3) |
+| `--seed-file <path>` | keeps the gateway key across restarts |
+| `--store-file <path>` | keeps frames in a file, not in memory; the file is emptied at each start |
+| `--store-key-file <path>` | with `--store-file`: keeps the frames across restarts, until their retention ends. The file holds a 32-byte key |
+
+- The mailbox creates a missing seed file or key file, with mode 0600.
+- Someone who reads both the store file and its key file learns the held ids, the second
+  each frame was stored, and the frames, still encrypted by the session. Freed slots are
+  zeros.
+- To change the store key, delete the key file. The next start makes a new key and
+  empties the store, so held frames are lost (§3).
+
+For local development, run the relay with:
+
+```
+(cd mailbox && cargo run --bin zeconnect-ohttp-relay -- 127.0.0.1:8788 http://127.0.0.1:8787/.well-known/ohttp-gateway)
+```
+
+In a deployment, the relay and the mailbox must be run by different parties (§3).
+`mailbox/deploy/` has the service files.
 
 ## Build the library into an app
 
-A Flutter wallet depends on [`dart/zeconnect_wallet`](../dart/zeconnect_wallet/README.md),
-which brings the release library for Android (jniLibs for arm64-v8a,
-armeabi-v7a, x86_64, x86) and iOS (`ZeconnectFfi.xcframework`) from this
-repository's GitHub release, accepted only at the SHA-256 the package pins.
-`ffi/tools/build-native.sh release` builds, packs and pins those archives;
-`stage` builds them for `ZECONNECT_NATIVE_DIR`, without downloading.
+**A Flutter wallet** uses [`dart/zeconnect_wallet`](../dart/zeconnect_wallet/README.md).
+The package downloads the release library from this repository's GitHub release, and
+accepts it only at the SHA-256 the package pins:
 
-An app that does not use the wallet package builds the library into its
-own tree:
+- Android: jniLibs for arm64-v8a, armeabi-v7a, x86_64 and x86
+- iOS: `ZeconnectFfi.xcframework`
+
+`ffi/tools/build-native.sh stage` builds the same libraries for `ZECONNECT_NATIVE_DIR`,
+without a download.
+
+**Any other app** builds the library into its own tree. For the prerequisites, see
+[building the library](../dart/zeconnect_wallet/REFERENCE.md#build-the-library-from-source).
 
 ```
 PROFILE=release APP_DIR=/path/to/flutter/app ffi/tools/build-native.sh all
 ```
 
-writes the Dart binding, Android `jniLibs` and iOS static libraries into
-that app, and `check`, with the same `PROFILE`, refuses artefacts built from
-other sources. Without `PROFILE=release` it is a debug build that accepts
-`http://` relays, for development only. The app brings its own mailbox client
-(CONNECT §3.1); [Splitz's](https://github.com/Splitzapp/splitz/blob/main/app/lib/src/connect/mailbox.dart)
-is one in Dart. The Dart
-generator is uniffi-bindgen-dart 0.1.3. Prerequisites:
-[the wallet package](../dart/zeconnect_wallet/README.md) §3.
+This writes the Dart binding, the Android `jniLibs` and the iOS static libraries into the
+app. The Dart generator is uniffi-bindgen-dart 0.1.3.
 
-iOS: link the static library into Runner. Dart finds its functions by name
-at run time and nothing in Runner calls them, so a release link must keep
-them. In `ios/Flutter/Debug.xcconfig` add
+- Run `check` in place of `all`, with the same `PROFILE`, to refuse files built from
+  other sources.
+- Without `PROFILE=release` you get a debug build that accepts `http://` relays. Use it
+  for development only.
+- The app brings its own mailbox client (CONNECT §3.1).
+  [Splitz's](https://github.com/Splitzapp/splitz/blob/main/app/lib/src/connect/mailbox.dart)
+  is one in Dart.
+
+### iOS
+
+Link the static library into Runner. In `ios/Flutter/Debug.xcconfig` add:
 
 ```
 OTHER_LDFLAGS = $(inherited) -force_load $(PROJECT_DIR)/rust/$(PLATFORM_NAME)/libzeconnect_ffi.a
 ```
 
-and in `ios/Flutter/Release.xcconfig`, and `ios/Flutter/Profile.xcconfig`
-if the app has one:
+In `ios/Flutter/Release.xcconfig`, and in `ios/Flutter/Profile.xcconfig` if the app has
+one, add:
 
 ```
 OTHER_LDFLAGS = $(inherited) -force_load $(PROJECT_DIR)/rust/$(PLATFORM_NAME)/libzeconnect_ffi.a
@@ -110,35 +134,44 @@ DEAD_CODE_STRIPPING = NO
 STRIP_STYLE = non-global
 ```
 
-Without `DEAD_CODE_STRIPPING = NO` the release link drops every zeconnect
-function, `-force_load` notwithstanding; without `STRIP_STYLE =
-non-global` the archive `flutter build ipa` makes strips their names.
-`nm -gU build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Runner | grep -c uniffi_zeconnect_ffi`
-must not print 0.
+Dart finds the functions by name at run time, so the release build must keep them:
+
+- Without `DEAD_CODE_STRIPPING = NO`, the release link drops every zeconnect function,
+  even with `-force_load`.
+- Without `STRIP_STYLE = non-global`, the archive that `flutter build ipa` makes loses
+  their names.
+
+Check the archive. This must not print 0:
+
+```
+nm -gU build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Runner | grep -c uniffi_zeconnect_ffi
+```
 
 ## Publish the native libraries
 
-On a clean checkout of the commit to release, with the package's version
-set in `pubspec.yaml`:
+Set the package's version in `pubspec.yaml`. Then, on a clean checkout of the commit to
+release:
 
 ```sh
 ffi/tools/build-native.sh release
 ```
 
-builds the release library for every Android ABI and the iOS xcframework,
-refuses a committed binding that is not the release library's, packs
-`zeconnect-native-android-<version>.tar.gz` and
-`zeconnect-native-ios-<version>.zip` into `ffi/target/native-release/dist`
-with `SHA256SUMS` and `BUILD` (the source stamp and the toolchain), and
-pins them: `SHA256SUMS` and `BUILD` into `dart/zeconnect_wallet/native/`,
-the version and the iOS archive's hash into
-`ios/zeconnect_wallet/Package.swift`. The archives are deterministic: equal
-sources and an equal toolchain (`BUILD`) give equal bytes wherever the
-checkout is, since the build runs in a copy at
-`/tmp/zeconnect-native-release`; anyone with that toolchain can rebuild a
-release and compare, which `build-native.sh release-check` (the
-`native-release` lane) does. Commit the pins, tag that commit, push
-both, and publish the archives on the tag:
+This command:
+
+1. builds the release library for every Android ABI and the iOS xcframework
+2. refuses a committed Dart binding that is not the release library's
+3. packs `zeconnect-native-android-<version>.tar.gz`,
+   `zeconnect-native-ios-<version>.zip`, `SHA256SUMS` and `BUILD` (the source stamp and
+   the toolchain) into `ffi/target/native-release/dist`
+4. pins them: `SHA256SUMS` and `BUILD` in `dart/zeconnect_wallet/native/`, and the
+   version and the iOS archive's hash in `ios/zeconnect_wallet/Package.swift`
+
+Anyone can rebuild a release and compare. The same sources and the same toolchain
+(`BUILD`) give the same bytes, because the build runs in a copy at
+`/tmp/zeconnect-native-release`. `build-native.sh release-check` (the `native-release`
+lane) does this.
+
+Then commit the pins, tag that commit, push both, and publish the archives on the tag:
 
 ```sh
 v=$(sed -n 's/^version: *//p' dart/zeconnect_wallet/pubspec.yaml)
@@ -153,8 +186,8 @@ gh release create "zeconnect_wallet-v$v" --verify-tag --title "zeconnect_wallet 
   ffi/target/native-release/dist/SHA256SUMS
 ```
 
-A wallet then depends on `ref: zeconnect_wallet-v<version>`. A release's
-assets are never replaced: other bytes need a new version.
+A wallet then depends on `ref: zeconnect_wallet-v<version>`. Never replace a release's
+files: other bytes need a new version.
 
 ## Test the wallet package
 
@@ -168,8 +201,9 @@ flutter test     # real mailbox on 127.0.0.1:18791..18802 (ZECONNECT_*_TEST_PORT
 flutter analyze
 ```
 
-The Android and iOS code builds into [`example/`](../dart/zeconnect_wallet/example), here with the
-libraries `ffi/tools/build-native.sh stage` builds from this checkout:
+The package's Android and iOS code builds in
+[`example/`](../dart/zeconnect_wallet/example). First run
+`../../ffi/tools/build-native.sh stage` to build the libraries from this checkout. Then:
 
 ```sh
 export ZECONNECT_NATIVE_DIR=$PWD/../../ffi/target/native-release/stage

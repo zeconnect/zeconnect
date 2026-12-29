@@ -1,101 +1,82 @@
 # zeconnect for web pages
 
-The app side of zeconnect ([docs/CONNECT.md](https://github.com/zeconnect/zeconnect/blob/main/docs/CONNECT.md)) as
-WebAssembly: a web page pairs with a Zcash wallet, asks it for payments,
-and reads the results. The wallet builds, signs and broadcasts; the page
-holds no spending key. The wallet side is not in this package.
+`@zeconnect/web` connects a web page to a Zcash wallet. The page asks for payments
+and reads the results. The wallet builds, signs and broadcasts each payment. The
+page holds no spending key.
 
-- `src/lib.rs`: the binding (wasm-bindgen). It does no I/O.
-- `js/mailbox.js`: the page's mailbox client (`fetch`, CONNECT §3.1).
-- `tools/build.sh [OUT_DIR [cargo args]]`: builds the npm package
-  `@zeconnect/web` in `pkg/`: `zeconnect_web.js`, `zeconnect_web_bg.wasm`,
-  `mailbox.js`, their TypeScript types and `package.json`. It needs the
-  `wasm32-unknown-unknown` target and `wasm-bindgen-cli` at the version of
-  `wasm-bindgen` in `Cargo.lock`.
+This package is only the app side, as WebAssembly. A § below is a section of
+[CONNECT](https://github.com/zeconnect/zeconnect/blob/main/docs/CONNECT.md), the protocol.
 
-The package has two entry points: `@zeconnect/web` (the binding) and
-`@zeconnect/web/mailbox` (the mailbox client). They are ES modules for
-the browser; the binding loads `zeconnect_web_bg.wasm` from beside
-itself, so a bundler or server must serve that file with the module.
-It is not on npm yet: run `tools/build.sh`, then `npm pack` in `pkg/`, and
-install the tarball. The binding's types use
-`Symbol.dispose`: TypeScript needs `lib` `esnext` (or `esnext.disposable`).
+## Install
 
-The page calls only the relay, across origins. The relay answers CORS
-preflights and sends `Access-Control-Allow-Origin: *`
-(`mailbox/src/http.rs`). What a web app is trusted with is in
-[SECURITY.md](https://github.com/zeconnect/zeconnect/blob/main/SECURITY.md#web-apps).
+The package is not on npm yet. Build it, then install the tarball:
 
-## API
+```sh
+tools/build.sh        # or: tools/build.sh [OUT_DIR [cargo args]]
+(cd pkg && npm pack)
+```
 
-All bytes are `Uint8Array`, amounts and Unix seconds `BigInt`. A refusal
-throws an `Error` whose message names the core's error, for example
-`NotShielded` or `State("pairing not complete")`.
+- Needed: the `wasm32-unknown-unknown` target, and `wasm-bindgen-cli` at the version
+  of `wasm-bindgen` in `Cargo.lock`.
+- The package holds ES modules for the browser. Serve `zeconnect_web_bg.wasm` beside
+  `zeconnect_web.js`.
+- TypeScript needs `lib` `esnext` (or `esnext.disposable`).
 
-| Call | Returns |
-|---|---|
-| `new AppPairing(relay, ohttpRelay, keysHash, appName, maxZat, now, ttlSecs)` | a pairing; `ttlSecs` 1..=300 |
-| `pairing.msg0()` | `{id, frame}` to PUT before the offer is shown |
-| `pairing.offerText()` | the `zeconnect1:` offer, for a QR code or a link |
-| `pairing.msg1Id()` | the id to GET until message 1 is there |
-| `pairing.onMsg1(id, frame, now)` | `{walletName, network, multiRecipient, nu63, queries, maxPayments, access, viewOnly, lifecycle, confirmationCode, msg2}` |
-| `pairing.takeSession()` | the `Session`, once |
-| `new Payee(address, amountZat, label?)` | one payee |
-| `session.lifecycle()`, `session.walletConfirmed()` | whether the wallet declared `lifecycle`, and whether a frame from it has opened, which shows the person confirmed the pairing there |
-| `session.requestPayment([payee, …], expires?)` | `{id, outgoing}`: every payee in one transaction; `expires` exactly when the wallet declared `lifecycle` |
-| `session.withdrawRequest(requestId)` | a frame `{id, frame}` to PUT that takes back a request without a result; only when the wallet declared `lifecycle` |
-| `session.queryRequestStatus(requestId)` | `{id, outgoing}`; only when the wallet declared `queries` |
-| `session.pollIds(window)` | ids to GET for the wallet's frames |
-| `session.pollLists(window)` | the same ids as `{current, previous, stored}`: the next ones of each epoch, and those of skipped frames, worth a read once a minute |
-| `session.receive(id, frame)` | an event: `{kind, requestId, queryId, status, txid, height, reason, epoch, reply}` |
-| `session.requestCode(requestId)` | the code the wallet also shows for that request |
-| `session.toBytes()`, `Session.fromBytes(bytes)` | every session secret, to store and restore |
-| `session.requestAccess(modules)` | `{id, outgoing}`: asks for access modules; only when the wallet declared `access` |
-| `session.grantedModules()`, `session.supportedModules()`, `session.viewOnly()` | the modules held, the wallet's modules, and whether payments are off |
-| `session.queryAddress()` | `{id, outgoing}`; needs `address` granted |
-| `session.requestSignIn(origin, nonce, issuedAt, expires, algs)` | `{id, outgoing}`; needs `signIn` granted |
-| `session.queryHistory(cursor)` | `{id, outgoing}`; `cursor` `0n` for the newest page; needs `appHistory` or `fullHistory` |
-| `session.rekeyDue(now)`, `session.startRekey(now)`, `session.revoke()` | rekey (§5.3) and revoke (§5.4) |
-| `session.acceptRevoke()` | ends the session after `revokeBehind` |
-| `session.isRevoked()` | whether either side's Revoke ended it |
-| `new Mailbox({relay, ohttpRelay, keysHash}, {ohttpRelay})`, the second your own relay (optional) | `put(id, frame)`, `get(id)` (null when empty), `delete(id)` |
-| `devRelay()` | true in a build that accepts `http://` relays; a deployed page must refuse it |
+## Quick start
 
-`kind` is `paymentResult` (`status`: `broadcast`, `declined`, `notBuilt`,
-`builtUnsent`), `requestStatus` (the same, or `mined`, `expired`,
-`unknown`, `waiting`), `pairingConfirmed`, `rekeyed`, `revokeBehind`,
-`revoked` or `ignored`, or one of the access module answers below. `txid` is in explorer byte
-order. The route is the mailbox operator's: its directory URL, its
-Oblivious HTTP relay, and the 32-byte hash its gateway prints at start.
+1. Save the code under [Usage](#usage) as a module. Import `restore`, `pair` and
+   `pay` from it.
+2. Get the `route` from the mailbox operator: `{relay, ohttpRelay, keysHash}`. That
+   is the mailbox's URL, its Oblivious HTTP relay's URL, and the 32-byte hash the
+   mailbox prints at start.
+3. Write a `page` object with these functions:
+   - `show(offer)`: show the offer as a QR code or a link.
+   - `confirm(code)`: show the code. The person checks that the wallet shows the same.
+   - `save(bytes)`: store the session. Return once it is stored.
+   - `load()`: return the stored bytes, or null.
+   - `sent(id)`: keep the id of a request that was sent.
+4. Pair and ask for a payment:
+
+```js
+import { Payee } from "@zeconnect/web";
+import { Mailbox } from "@zeconnect/web/mailbox";
+
+const mailbox = new Mailbox(route); // one per route: it fetches the gateway's keys once
+let session = await restore(page); // null when none is stored
+if (!session || session.isRevoked()) session = await pair(mailbox, "Example Shop", 50_000_000n, page);
+const result = await pay(session, mailbox, [new Payee(address, 10_000n, "Order 17")], page);
+// result.status === "broadcast": result.txid is the transaction
+```
+
+## What your page must do
+
+The Usage code does the first three. Keep them if you change it.
+
+- **Save, then send.** Store the changed session before you send its frame (§3).
+- **Use one tab.** Two tabs running one session break its encryption (§3). The code
+  takes a [Web Lock](https://www.w3.org/TR/web-locks/) named `zeconnect`. Every page
+  and worker of your origin that uses a session must take it too.
+- **Wait for the wallet.** A wallet that declared `lifecycle` (§6.7) reports when the
+  person has confirmed the pairing on it. Send no request before that.
+
+You do the rest:
+
+- **Tell the person** when the wallet has not confirmed yet, and when a second tab gets
+  the error `already open in another tab`.
+- **Keep one `Session` object.** Call `restore` once, when the page loads. Call `pair`
+  only when there is no session, or to replace it.
+- **Do not ask for a payment twice.** Ask again, or call a request unpaid, only when
+  its result or status is `declined`, `notBuilt`, `expired` or `unknown`. A request
+  that you withdrew, or whose end time has passed, may still be paid.
+- **Rekey.** When `rekeyDue(now)` is true, call `startRekey(now)`, save, and send the
+  frame (§5.3).
+- **Refuse a development build.** A deployed page must stop if `devRelay()` is true.
+- **Protect the page.** Any script on your site can read the session's keys. Follow
+  [SECURITY.md](https://github.com/zeconnect/zeconnect/blob/main/SECURITY.md#web-apps).
 
 ## Usage
 
-Pair, ask for one payment, and ask later what became of it. `page.show`
-displays the offer, `page.confirm` the confirmation code the wallet also
-shows, `page.sent` is given the id of each request once it is sent, and
-`page.save` stores the session and `page.load` returns what was stored; a
-frame is sent only after the change that sealed it is stored (CONNECT §3).
-A mailbox call that got no answer is made again (`retry`): on a phone the
-browser pauses the page while the wallet is open, and every mailbox
-operation is safe to repeat (§3). A redirect, or an error page in place of
-the gateway's key configuration, is no answer either.
-
-One origin runs at most one live session at a time. Two tabs that run the
-same stored session seal different frames under one key and nonce and PUT
-them at one mailbox id (CONNECT §3), which breaks the encryption of both.
-`pair` and `restore` therefore first take a lock of the origin
-([Web Locks](https://www.w3.org/TR/web-locks/)), which the browser keeps for
-the tab until it closes or leaves the page, and `restore` reads the stored
-session (`page.load`) only then. In a second tab both throw
-`already open in another tab`, with nothing read, sealed or sent: the page
-shows that, and the person goes on in the first tab, or closes it and
-reloads the second. Every page and worker of the origin that uses a session
-takes the same lock. Within the tab the page keeps one `Session` object: it
-calls `restore` once, when it loads, and `pair` only when there is no
-session or to replace the one it has.
-
-`web/e2e` runs this block as it stands in a browser against a local mailbox
-and relay, with the wallet side played by the core, and in a second tab.
+The code repeats a mailbox call that got no answer. That is always safe (§3).
 
 ```js
 import init, { AppPairing, Session } from "@zeconnect/web";
@@ -253,68 +234,86 @@ export async function status(session, mailbox, requestId, page) {
 }
 ```
 
-A page calls it as:
+While no answer is likely, poll less (§5.2): the next id of each epoch, the `stored`
+ids once a minute, and 65 ids ahead at start and every 30 minutes.
 
-```js
-import { Payee } from "@zeconnect/web";
-import { Mailbox } from "@zeconnect/web/mailbox";
+## API
 
-const mailbox = new Mailbox(route); // one per route: it fetches the gateway's keys once
-let session = await restore(page); // null when none is stored
-if (!session || session.isRevoked()) session = await pair(mailbox, "Example Shop", 50_000_000n, page);
-const result = await pay(session, mailbox, [new Payee(address, 10_000n, "Order 17")], page);
-// result.status === "broadcast": result.txid is the transaction
-```
+Bytes are `Uint8Array`. Amounts (zatoshi) and times (Unix seconds) are `BigInt`. A
+refused call throws an `Error` that names the reason, for example `NotShielded`.
+A frame is `{id, frame}`, to `put` in the mailbox. A call marked \* returns
+`{id, outgoing}`: its id and its frame.
 
-A wallet that declared `lifecycle` (CONNECT §6.7) says when the person has
-confirmed the pairing on it; until then the page shows that it has not and
-sends no request. It takes an end time with each request, and
-`withdrawRequest` takes one back. Neither ends a request: the end is judged
-by the wallet's clock, and a withdrawal can cross the person's approval. The
-page neither records a request as unpaid nor asks for the payment again until
-its result, or a status answer, is `declined`, `notBuilt`, `expired` or
-`unknown`. `broadcast` for a withdrawn request means it was paid. To a wallet
-without `lifecycle` a request has no end time and cannot be taken back, and
-`expires` is left out.
+| Call | What it does |
+|---|---|
+| `new AppPairing(relay, ohttpRelay, keysHash, appName, maxZat, now, ttlSecs)` | starts a pairing; `maxZat` is the most one request may ask for, `ttlSecs` is 1..=300 |
+| `pairing.msg0()` | the frame to `put` before you show the offer |
+| `pairing.offerText()` | the `zeconnect1:` offer |
+| `pairing.msg1Id()` | the id to `get` until message 1 is there |
+| `pairing.onMsg1(id, frame, now)` | `{walletName, network, multiRecipient, nu63, queries, maxPayments, access, viewOnly, lifecycle, confirmationCode, msg2}`; `msg2` is a frame |
+| `pairing.takeSession()` | the `Session`, once |
+| `session.toBytes()`, `Session.fromBytes(bytes)` | save and restore every session secret |
+| `session.lifecycle()`, `session.walletConfirmed()` | whether the wallet declared `lifecycle`; whether a frame from it has opened, so the person confirmed there |
+| `new Payee(address, amountZat, label?)` | one payee |
+| `session.requestPayment([payee, …], expires?)` \* | pays every payee in one transaction; give `expires` exactly when the wallet declared `lifecycle` |
+| `session.requestCode(requestId)` | the code the wallet also shows for that request |
+| `session.withdrawRequest(requestId)` | the frame that takes back a request without a result; needs `lifecycle` |
+| `session.queryRequestStatus(requestId)` \* | asks what became of a request; needs `queries` |
+| `session.pollLists(window)`, `session.pollIds(window)` | the ids to `get`, as `{current, previous, stored}` or in one list; `stored` is for skipped frames |
+| `session.receive(id, frame)` | opens a frame and returns an event |
+| `session.rekeyDue(now)`, `session.startRekey(now)` | whether a rekey is due; its frame |
+| `session.revoke()` | ends the session and returns the frame that tells the wallet (§5.4); a pending request loses its answer |
+| `session.acceptRevoke()` | ends the session after `revokeBehind` |
+| `session.isRevoked()` | whether either side ended the session |
+| `session.requestAccess(modules)` \* | asks for access modules; needs `access` |
+| `session.grantedModules()`, `session.supportedModules()` | the modules you hold; the modules the wallet has |
+| `session.viewOnly()` | whether payments are off |
+| `session.queryAddress()` \*, `session.requestSignIn(origin, nonce, issuedAt, expires, algs)` \*, `session.queryHistory(cursor)` \* | use a granted module; cursor `0n` is the newest page |
+| `new Mailbox({relay, ohttpRelay, keysHash}, {ohttpRelay})` | the mailbox client; the optional second argument is your own relay |
+| `put(id, frame)`, `get(id)`, `delete(id)` | the mailbox calls; `get` gives null when the id is empty |
+| `devRelay()` | true in a build that accepts `http://` relays |
 
-A page that stays open reads less often than the block above while no answer
-is likely: the next id of each epoch, those in `stored` once a minute, and
-65 ahead when it starts and every 30 minutes (CONNECT §5.2).
+An event is `{kind, requestId, queryId, status, txid, height, reason, epoch, reply}`,
+plus the fields of access modules. `txid` is in explorer byte order.
+
+| `kind` | Meaning |
+|---|---|
+| `paymentResult` | `status` is `broadcast`, `declined`, `notBuilt` or `builtUnsent` |
+| `requestStatus` | `status` is one of those, or `mined`, `expired`, `unknown`, `waiting` |
+| `pairingConfirmed` | the person confirmed the pairing on the wallet |
+| `rekeyed` | the keys changed; send the frame in `reply`, if any |
+| `revokeBehind` | the wallet ended the session; read its earlier frames, then call `acceptRevoke` (§5.4) |
+| `revoked` | the session has ended |
+| `ignored` | nothing to do |
 
 ## Access modules: explorers, dapps, sign-in
 
-A page that only reads, such as an explorer, pairs with `maxZat` `0n`: a
-view-only pairing ([docs/ACCESS.md](https://github.com/zeconnect/zeconnect/blob/main/docs/ACCESS.md) §3).
-Only a wallet whose `onMsg1` would report `viewOnly` completes it; any
-other throws `AccessUnsupported`, and no payment request crosses the
-session. Any page, paying or not, asks for modules once paired, when the
-wallet reports `access`:
+After pairing, a page can ask a wallet that declared `access` for these modules
+([ACCESS](https://github.com/zeconnect/zeconnect/blob/main/docs/ACCESS.md)):
 
-| Bit | Module | What the page gets |
-|---|---|---|
-| `1` | `address` | `queryAddress()` → `kind` `address`: `address`, a unified address with an Orchard receiver and no transparent one |
-| `2` | `signIn` | `requestSignIn(…)` → `signInPending` per part, then `signIn`: `status` `signed` (`alg`, `publicKey`, `signature`, checked), `declined` or `noAcceptedAlgorithm` |
-| `4` | `appHistory` | `queryHistory(cursor)` → `history`: `read`, `since`, `next`, `entries` (`txid`, `state`, `height`, `time`, `inZat`, `outZat`), transactions of this session only |
-| `16` | `fullHistory` | `queryHistory(cursor)` over the account from the grant's `since` |
+| Bit | Module | Call | Answer (`kind`: fields) |
+|---|---|---|---|
+| `1` | `address` | `queryAddress` | `address`: `address`, a unified address with an Orchard receiver and no transparent one |
+| `2` | `signIn` | `requestSignIn` | `signInPending` per part, then `signIn`: `status`, which is `signed` (with `alg`, `publicKey`, `signature`), `declined` or `noAcceptedAlgorithm` |
+| `4` | `appHistory` | `queryHistory` | `history`: `read`, `since`, `next`, `entries` (`txid`, `state`, `height`, `time`, `inZat`, `outZat`), for this session's transactions only |
+| `16` | `fullHistory` | `queryHistory` | `history` of the whole account, from the grant's `since` |
 
-`requestAccess(bits)` is answered by `kind` `accessGrant`: `modules`
-(the whole set now held), `supported` and `since`. The person may grant
-less than asked, and the wallet may narrow the set later: an
-`accessGrant` whose `requestId` is all zero. A query for a module not
-held throws `Access("module not granted")`.
+- The wallet answers `requestAccess(bits)` with `accessGrant`: `modules` (all you now
+  hold), `supported` and `since`. The person may grant less than you asked for.
+- The wallet may take modules away later: an `accessGrant` whose `requestId` is all
+  zero.
+- A call for a module you do not hold throws `Access("module not granted")`.
+- For a view-only pairing, pair with `maxZat` `0n`. The page can then request no
+  payment. A wallet that does not declare `viewOnly` makes `onMsg1` throw
+  `AccessUnsupported`.
 
-A sign-in names the page's `origin` (`https://host[:port]`), a 32-byte
-`nonce` from the server that checks it, a validity of at most 24 hours,
-and the algorithm ids the server accepts, preferred first: `1`
-ML-DSA-44, `2` ML-DSA-65, `3` ML-DSA-87. The key is the wallet's for that
-origin and account only (ACCESS §5.2), so two sites cannot link the
-same person by key. The binding checks the signature before reporting
-`signed`; the server checks it again against the statement of ACCESS
-§5.3.
+`requestSignIn` takes your page's `origin` (`https://host[:port]`), a 32-byte `nonce`
+from your server, a validity of at most 24 hours, and the algorithms your server
+accepts, preferred first: `1` ML-DSA-44, `2` ML-DSA-65, `3` ML-DSA-87. The package
+checks the signature. Your server must check it again (ACCESS §5.3). The key differs
+for each origin and account, so two sites cannot link a person by key.
 
-`web/e2e` runs this block after the Usage block, whose functions it
-calls, with `mailbox` and `page` the page's own, against the core's
-wallet side.
+This code needs the Usage code, and your `mailbox` and `page`:
 
 ```js
 export async function ask(session, mailbox, sent, kind, page) {
@@ -338,42 +337,32 @@ if (grant.modules & 4) {
 
 ## On a phone
 
-On an iPhone the page opens the wallet with the wallet's pairing link,
-`link_prefix#offer` (CONNECT §2.1, iOS). The person compares the code and
-approves in the wallet, then returns to the browser by the back link iOS
-shows in the status bar. A web page has no app link the system delivers
-to it alone, so it cannot take the pairing of CONNECT §2.2 and always
-shows the code.
+- **iPhone:** open the wallet with its pairing link, `link_prefix#offer` (§2.1). The
+  person compares the code, approves, and returns with the back link in the status bar.
+- **Android:** the same link opens the wallet only if the link host's
+  `assetlinks.json` names the installed wallet's signing key. Otherwise the browser
+  loads the host's web page. You can show a QR code instead.
+- **Android:** Chrome pauses your page while the wallet is in front. The person must
+  return to the browser before the wallet can show the code.
 
-On Android the same link opens the wallet only when Android has verified
-the wallet's link host (its `assetlinks.json` names the installed app's
-signing key); otherwise the browser loads the host's web page. Chrome
-pauses the page while the wallet is in front and its mailbox calls fail,
-so the wallet waits for message 2: the person returns to the browser, the
-page finishes the pairing, and the wallet then shows the code to compare.
-A page can show the offer as a QR code instead.
+## Limits
 
-A pairing in progress lives only in the page's memory: `AppPairing` has no
-saved form. If Android stops the browser while the wallet is in front, the
-page loads afresh when the person returns, with a new offer, and the wallet
-waits for a message 2 that never comes. The person pairs again from the new
-offer. A paired session survives it when the page saved `Session.toBytes()`,
-as `pair` above does through `page.save`.
-
-While the wallet is in front, the browser may pause the page: a mailbox
-call then gets no answer and is made again (Usage). A stored session
-(`restore`) carries on after the page is reloaded. A pairing
-still in progress is not stored: reloaded before `takeSession`, the page
-pairs again with a new offer.
+- The code has not had an external audit.
+- A web page cannot pair without a code (§2.2).
+- An unfinished pairing cannot be saved. If the page reloads, or the phone stops the
+  browser, the person pairs again from a new offer.
+- Without `lifecycle`, a request has no end time and cannot be taken back.
+- The page calls only the relay, across origins. The zeconnect relay allows this.
 
 ## Tests
 
-- `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
-  WASM_BINDGEN_USE_BROWSER=1 cargo test --target wasm32-unknown-unknown`:
-  `tests/app.rs` in a headless browser, against the core's wallet side.
-- `tools/types-test.sh`: `tests/types/consumer.ts` type-checks against
-  the packed package, and `tests/types/refused.ts` does not.
-- `tools/e2e.sh`: the Usage block above, then the access modules block,
-  in headless Chrome, loaded from the packed package, through a
-  local mailbox and relay on other origins; a second tab is refused the
-  session while the first runs it, and gets it once the first is closed.
+- `tests/app.rs`, in a headless browser:
+
+  ```sh
+  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+    WASM_BINDGEN_USE_BROWSER=1 cargo test --target wasm32-unknown-unknown
+  ```
+
+- `tools/types-test.sh` checks the package's TypeScript types.
+- `tools/e2e.sh` runs the Usage and Access modules code above in headless Chrome,
+  with a local mailbox and relay.

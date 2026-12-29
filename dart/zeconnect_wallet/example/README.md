@@ -1,8 +1,7 @@
 # zeconnect_wallet_example
 
-The package's README code, built as an app: `lib/wallet_session.dart` is
-the quick start, same-device handoff included, in the README verbatim
-(`test/readme_test.dart` checks it); `lib/main.dart` runs it over a wallet
-with no funds.
-`flutter build apk --debug` and `flutter build ios --simulator
---no-codesign` compile the package's Android and iOS code into it.
+This app runs the `zeconnect_wallet` package over a wallet with no funds.
+`lib/wallet_session.dart` is the quick start code shown in
+[REFERENCE.md](../REFERENCE.md), and `lib/main.dart` runs it.
+To compile the package's Android and iOS code, run `flutter build apk --debug` and
+`flutter build ios --simulator --no-codesign`.
