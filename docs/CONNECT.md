@@ -18,24 +18,13 @@ answer, the section names it.
 
 The terms below are to be interpreted as follows:
 
-App (A)
-:   The program that asks for payments. It never holds spending keys.
-
-Wallet (W)
-:   The program that holds the keys, shows its own approval screen, and builds,
-    proves, signs and broadcasts.
-
-Offer
-:   The text A shows W once, by camera, OS intent or link (§2).
-
-Directory
-:   The mailbox server that stores fixed-size frames by id (§3).
-
-Relay
-:   The Oblivious HTTP relay in front of the directory (§3.1).
-
-Epoch
-:   The keys between two rekeys of a session (§5).
+- **App (A):** The program that asks for payments. It never holds spending keys.
+- **Wallet (W):** The program that holds the keys, shows its own approval
+  screen, and builds, proves, signs and broadcasts.
+- **Offer:** The text A shows W once, by camera, OS intent or link (§2).
+- **Directory:** The mailbox server that stores fixed-size frames by id (§3).
+- **Relay:** The Oblivious HTTP relay in front of the directory (§3.1).
+- **Epoch:** The keys between two rekeys of a session (§5).
 
 The offer version byte `0x03` (§2) is the only version identifier. The `0x01` in
 each frame's associated data (§5.2), the text prefix `zeconnect1:` (§2) and the
@@ -46,7 +35,7 @@ each frame's associated data (§5.2), the text prefix `zeconnect1:` (§2) and th
 document's name.
 
 File paths such as `core/` or `model/connect.pv` are in the reference
-implementation repository [^zeconnect] (see [Reference Implementation]).
+implementation repository [^zeconnect] (see [Reference Implementation](#reference-implementation)).
 
 
 # Abstract
@@ -1621,7 +1610,7 @@ that follows Ironwood is added the same way.
 
 ## Related work
 
-Each design is described at the revision named in [References].
+Each design is described at the revision named in [References](#references).
 
 - **ZIP 321 URIs** [^zip-0321] return nothing to the app. zeconnect carries one
   as its request (§6.2).
