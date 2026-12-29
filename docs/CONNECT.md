@@ -1610,60 +1610,16 @@ that follows Ironwood is added the same way.
 - **Status and amount in one answer.** Both are read in one pass of the wallet's
   history, so they cannot disagree (§6.5).
 
-## Related work
+## Designs this builds on
 
-Each design is described at the revision named in [References](#references).
+Each is used at the revision named in [References](#references).
 
-- **ZIP 321 URIs** [^zip-0321] return nothing to the app. zeconnect carries one
-  as its request (§6.2).
-- **Wallet-to-Wallet Messaging** [^w2w] exchanges encrypted Envelopes through
-  mailboxes over an anonymity network. It can carry a ZIP 321 request from an
-  app, but its payloads include no payment result.
-  - Its key agreement is Orchard's Pallas Diffie-Hellman, not post-quantum. It
-    states "There is no forward secrecy". Any holder of the wallet's incoming
-    viewing key can read, fetch and send in every Conversation started with its
-    addresses. Envelopes do not authenticate their sender.
-  - Its server list is not yet specified; an open pull request proposes one
-    [^w2w-servers].
-- **Zunker Post** [^zunker-post] implements it, with mailbox servers reached
-  over Tor. Its post-quantum Pairwise Conversations are an open pull request
-  [^zunker-post-pq].
-- **Zunker Cosign** [^zunker-cosign] carries messages between the cosigners of a
-  ZIP 48 threshold wallet, who each hold Zcash keys. It signs with a hybrid
-  Ed25519 and ML-DSA-65 identity and encrypts with X-Wing under long-term keys.
-  It has no forward secrecy.
-- **An injected browser provider** [^window-zcash], proposed as an issue,
-  defines `window.zcash` for browser extensions and desktop bridge agents. It
-  specifies no transport to a wallet on another device.
-- **WalletConnect v2** [^walletconnect] keeps one X25519-derived key for the
-  session's life, with no rekey and no post-quantum key agreement. Its relay
-  requires a project ID and sees each client's identity key and address, the
-  topic, a tag naming the RPC method, and the unpadded message size.
-  - Account ids follow CAIP-10 [^caip-10], at most 128 characters. A Unified
-    Address with Orchard, Sapling and transparent receivers has 213.
-  - A Zcash profile over it [^noir] accepts longer ids when both peers do, and
-    returns a payment's transaction id. It requires a balance method and signs
-    messages with a transparent secp256k1 key. Its own status table lists no
-    wallet verified over WalletConnect.
-- **Nostr Wallet Connect** [^nip-47] puts the client's secret key in the
-  connection URI and encrypts with NIP-44 between static keys. NIP-44 lists no
-  forward secrecy and no post-quantum security among its limitations [^nip-44].
-  Relays see public keys, event kinds and timing.
-- **Solana Mobile Wallet Adapter** [^mwa] associates through a QR code or intent,
-  then agrees an ephemeral P-256 key. The wallet is not authenticated cryptographically. A
-  session lasts as long as its connection. It is not post-quantum and not
-  store-and-forward.
+- **ZIP 321** [^zip-0321] is the payment request zeconnect carries (§6.2).
 - **Async Payjoin** [^bip-0077] is the structure §3 and §3.1 follow: a
   store-and-forward directory behind an Oblivious HTTP relay, with fixed-size
-  encrypted messages. zeconnect derives a new id for every frame from session
-  secrets, uses an X-Wing HPKE suite, and adds deletion, retention and a
-  long-lived session.
-- **QRL Connect** [^qrl-connect] pairs an app and a wallet by QR code over a
-  relay, using ML-KEM-768 alone, with a secret from the QR code as the HKDF salt.
-  Its relay buffers a message for up to 5
-  minutes; a zeconnect directory holds a frame for at least 14 days (§3).
-- **Committed confirmation codes** follow ZRTP, RFC 6189 §4.4.1.1 and §7
-  [^rfc6189].
+  encrypted messages.
+- **ZRTP**, RFC 6189 §4.4.1.1 and §7 [^rfc6189], is the source of the committed
+  confirmation code (§4.4).
 
 
 # Reference Implementation
@@ -1819,28 +1775,3 @@ In `core/tests/vectors/`:
 
 [^bip-0077]: [BIP 77: Async Payjoin, bitcoin/bips at c1adae92e056](https://github.com/bitcoin/bips/blob/c1adae92e056/bip-0077.md)
 
-[^w2w]: [Draft ZIP: Wallet-to-Wallet Messaging, zcash/zips pull request #1435 at 312dace](https://github.com/zcash/zips/pull/1435)
-
-[^zunker-post]: [Zunker Post, zunkerlabs/post at d5907964732e](https://github.com/zunkerlabs/post/tree/d5907964732e)
-
-[^zunker-post-pq]: [Post-quantum Pairwise Conversations, zunkerlabs/post pull request #30](https://github.com/zunkerlabs/post/pull/30)
-
-[^zunker-cosign]: [Zunker Cosign, zunkerlabs/cosign at 165aafa3f5a4](https://github.com/zunkerlabs/cosign/tree/165aafa3f5a4)
-
-[^window-zcash]: [Standardized In-Browser Web3 Provider (window.zcash), zcash/zips issue #1483](https://github.com/zcash/zips/issues/1483)
-
-[^walletconnect]: [WalletConnect v2 specifications, WalletConnect/walletconnect-specs at ecbbf6e11468](https://github.com/WalletConnect/walletconnect-specs/tree/ecbbf6e11468)
-
-[^caip-10]: [CAIP-10: Account ID Specification](https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-10.md)
-
-[^noir]: [Zcash wallet adapter, NoirWallet/zcash-wallet-adapter at 4ee626c](https://github.com/NoirWallet/zcash-wallet-adapter/tree/4ee626c)
-
-[^nip-47]: [NIP-47: Nostr Wallet Connect](https://github.com/nostr-protocol/nips/blob/master/47.md)
-
-[^nip-44]: [NIP-44: Encrypted Payloads (Versioned)](https://github.com/nostr-protocol/nips/blob/master/44.md)
-
-[^mwa]: [Mobile Wallet Adapter 2.0 specification](https://solana-mobile.github.io/mobile-wallet-adapter/spec/spec.html)
-
-[^w2w-servers]: [Wallet-to-Wallet Messaging: specify the Server List, zcash/zips pull request #1490](https://github.com/zcash/zips/pull/1490)
-
-[^qrl-connect]: [QRL Connect, DigitalGuards/myqrlwallet-connect at 868189d9bd33](https://github.com/DigitalGuards/myqrlwallet-connect/tree/868189d9bd33)

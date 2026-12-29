@@ -37,14 +37,11 @@ The extension adds two WalletHello capability bits and message types
 
 # Motivation
 
-On other chains an app can learn the connected account (EIP-1193
-[^eip-1193], WalletConnect [^walletconnect-namespaces]), ask for a signed
-sign-in message (ERC-4361 [^erc-4361]) and ask for permissions it lacks
-(EIP-2255 [^eip-2255]). Without this extension, a zeconnect app never learns
-an address, cannot authenticate a returning person, and can ask about a
-transaction only by its id (CONNECT §6.5).
+Without this extension, a zeconnect app never learns an address, cannot
+authenticate a returning person, and can ask about a transaction only by its id
+(CONNECT §6.5). An explorer, a shop or a site with accounts needs more.
 
-On Zcash these answers reveal what the chain hides. An address shared with
+These answers reveal what the chain hides. An address shared with
 two sites links the person across them, and a history shows payments the chain
 does not. So each module reveals the least that serves its use, and pairing
 alone grants none.
@@ -388,14 +385,6 @@ Each of these can be replaced without the others:
 [^BCP14]: [Information on BCP 14 — "RFC 2119: Key words for use in RFCs to Indicate Requirement Levels" and "RFC 8174: Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words"](https://www.rfc-editor.org/info/bcp14)
 
 [^draft-keerthi-chandan-zeconnect]: [Draft ZIP: zeconnect: Private Post-Quantum Sessions between Apps and Zcash Wallets](CONNECT.md)
-
-[^eip-1193]: [EIP-1193: Ethereum Provider JavaScript API](https://eips.ethereum.org/EIPS/eip-1193)
-
-[^eip-2255]: [EIP-2255: Wallet Permissions System](https://eips.ethereum.org/EIPS/eip-2255)
-
-[^erc-4361]: [ERC-4361: Sign-In with Ethereum](https://eips.ethereum.org/EIPS/eip-4361)
-
-[^walletconnect-namespaces]: [WalletConnect Sign: Namespaces](https://specs.walletconnect.com/2.0/specs/clients/sign/namespaces)
 
 [^zip-0032]: [ZIP 32: Shielded Hierarchical Deterministic Wallets, Specification: Registered key derivation](https://zips.z.cash/zip-0032)
 
