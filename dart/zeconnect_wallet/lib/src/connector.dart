@@ -891,7 +891,8 @@ class WalletConnector extends ChangeNotifier {
     if (!r.complete) return false;
     try {
       for (final p in r.payments) {
-        checkPayee(p.address, declared.network, declared.nu63);
+        final payee = checkAnyPayee(p.address, declared.network, declared.nu63);
+        if (payee.transparent != p.transparent) return false;
       }
       return true;
     } on ConnectErrorException {

@@ -45,7 +45,7 @@ fuzz_target!(|data: &[u8]| {
             let address = s(inp.take(n));
             let label = if sel & 8 != 0 { Some(s(inp.take(120))) } else { None };
             let amount_zat = u64::from_be_bytes(zeconnect_fuzz::fit::<8>(inp.0));
-            let _ = f::single_payee_uri(f::PaymentSpec { address, amount_zat, label }, net);
+            let _ = f::single_payee_uri(f::PaymentSpec { address, amount_zat, label, transparent: true }, net);
         }
         4 | 5 => {
             // a paired session given fetched frames and wallet-host records

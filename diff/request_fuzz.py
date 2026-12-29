@@ -125,7 +125,7 @@ def random_memo(rng):
 def make(out_path, n):
     rng = random.Random(0x18)
     ua = json.load(open(UA_VECTORS))["addresses"]
-    payees = {net: [a["address"].lower() for a in ua if a["network"] == net and a["outcome"] == "orchard"] for net in (0, 1, 2)}
+    payees = {net: [a["sent"] for a in ua if a["network"] == net and a["sent"]] for net in (0, 1, 2)}
     with open(out_path, "w") as f:
         def put(ty, body, caps, net=1, swap=False):
             f.write(json.dumps({"type": ty, "body": body.hex(), "network": net, "caps": caps, "max_payments": 0,
@@ -172,6 +172,10 @@ def make(out_path, n):
                 for caps in (on, off):
                     for swap in (False, True):
                         put(0x13, answer_body(rng, state, tail), caps, swap=swap)
+        for net in (0, 1, 2):                         # every payee, alone and beside another
+            for p in payees[net]:
+                put(0x10, request_body(rng, uri_of(p), end), on, net)
+                put(0x10, request_body(rng, uri_of(payees[net][0]) + "&address.1=%s&amount.1=0.5" % p, end), on, net)
         a = payees[1][0]
         for extra in ("&message=", "&memo=", "&label=", "&memo=aGk", "&memo=aGl", "&memo=AB"):
             put(0x10, request_body(rng, uri_of(a) + extra, end), on)    # empty, and unused memo bits set
@@ -262,12 +266,13 @@ def check(cases_path, rust_path):
     cases = [json.loads(l) for l in open(cases_path)]
     rust = open(rust_path).read().split("\n")[:len(cases)]
     assert len(rust) == len(cases) and all(rust), "verdict count"
-    bad, reasons, ok, memos = [], {}, 0, 0
+    bad, reasons, ok, memos, public = [], {}, 0, 0, 0
     for c, r in zip(cases, rust):
         py, why = verdict(c)
         rs = json.loads(r[3:]) if r.startswith("ok ") else None
         ok += py is not None
         memos += py is not None and any(p["memo"] is not None for p in py.get("payments", []))
+        public += py is not None and any(p["public"] for p in py.get("payments", []))
         word = why.split(" ")[0]
         reasons[word] = reasons.get(word, 0) + 1
         if py != rs:
@@ -275,11 +280,12 @@ def check(cases_path, rust_path):
                         "python %s" % (why or json.dumps(py)[-200:]), "rust %s" % r[-200:]))
     for b in bad[:12]:
         print(*b, sep="\n  ")
-    print("request bodies: %d, accepted by python %d (%d with a memo), disagreements %d" % (len(cases), ok, memos, len(bad)))
+    print("request bodies: %d, accepted by python %d (%d with a memo, %d with a transparent payee), disagreements %d"
+          % (len(cases), ok, memos, public, len(bad)))
     print("  refused here: " + ", ".join("%s %d" % kv for kv in sorted(reasons.items()) if kv[0]))
     missing = [w for w in REACHED if w not in reasons]
     assert not missing, "no case reaches %s" % missing
-    assert ok and memos, "no accepted body or no accepted memo"
+    assert ok and memos and public, "no accepted body, memo or transparent payee"
     sys.exit(1 if bad else 0)
 
 

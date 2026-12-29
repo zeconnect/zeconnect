@@ -92,7 +92,7 @@ fn ask(a: &mut Session, mut id: Id, swap: bool) -> Result<(), Error> {
     };
     let address =
         unified::Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard([1; 43]))]).unwrap().encode(&net);
-    a.request_payment(&[PaymentSpec { address, amount_zat: 1, label: None }], expires, &mut id).map(|_| ())
+    a.request_payment(&[PaymentSpec { address, amount_zat: 1, label: None, transparent: true }], expires, &mut id).map(|_| ())
 }
 
 /// The fields read from an accepted body; those the wallet's capabilities
@@ -104,7 +104,7 @@ fn fields(ev: Event, lifecycle: bool) -> Value {
         Event::PaymentRequest { request_id, payments, expires, .. } => {
             let payments: Vec<Value> = payments
                 .iter()
-                .map(|p| json!({"address": p.address, "zat": p.amount_zat, "label": p.label, "message": p.message, "memo": p.memo}))
+                .map(|p| json!({"address": p.address, "zat": p.amount_zat, "label": p.label, "message": p.message, "memo": p.memo, "public": p.transparent}))
                 .collect();
             json!({"request_id": h(&request_id), "payments": payments, "expires": last(expires.into())})
         }

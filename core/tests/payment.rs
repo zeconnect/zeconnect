@@ -1,4 +1,4 @@
-//! Shielded-only and multi-recipient rules (docs/CONNECT.md §6.2).
+//! Address and multi-recipient rules (docs/CONNECT.md §6.2).
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use wasm_bindgen_test::wasm_bindgen_test as test;
@@ -36,7 +36,7 @@ fn orchard_receivers_accepted() {
         ua(T, vec![Receiver::Orchard([3; 43]), Receiver::P2pkh([4; 20])]),
         ua(T, vec![Receiver::Orchard([5; 43]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
     ] {
-        assert!(check_address(&a, Network::Test).is_ok(), "{a}");
+        assert!(check_payee(&a, Network::Test, true, false).is_ok(), "{a}");
     }
 }
 
@@ -57,26 +57,26 @@ fn non_shielded_refused_by_typecode() {
         ua(T, vec![Receiver::Sapling([3; 43]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
     ];
     for a in cases {
-        assert_eq!(check_address(&a, Network::Test).err(), Some(Error::NotShielded), "{a}");
+        assert_eq!(check_payee(&a, Network::Test, true, false).err(), Some(Error::NotShielded), "{a}");
     }
 }
 
 #[test]
 fn network_must_match() {
-    assert_eq!(check_address(&both(NetworkType::Main, 1), Network::Test).err(), Some(Error::WrongNetwork));
+    assert_eq!(check_payee(&both(NetworkType::Main, 1), Network::Test, true, false).err(), Some(Error::WrongNetwork));
     let main_ua = ua(NetworkType::Main, vec![Receiver::Orchard([2; 43])]);
-    assert_eq!(check_address(&main_ua, Network::Test).err(), Some(Error::WrongNetwork));
-    assert!(check_address(&main_ua, Network::Main).is_ok());
-    assert!(check_address(&both(NetworkType::Main, 1), Network::Main).is_ok());
+    assert_eq!(check_payee(&main_ua, Network::Test, true, false).err(), Some(Error::WrongNetwork));
+    assert!(check_payee(&main_ua, Network::Main, true, false).is_ok());
+    assert!(check_payee(&both(NetworkType::Main, 1), Network::Main, true, false).is_ok());
     // Sapling-only on its own network is refused by rule 1, not rule 2
     for a in [sapling(NetworkType::Main, 1), ua(NetworkType::Main, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])])] {
-        assert_eq!(check_address(&a, Network::Main).err(), Some(Error::NotShielded), "{a}");
-        assert_eq!(check_address(&a, Network::Test).err(), Some(Error::WrongNetwork), "{a}");
+        assert_eq!(check_payee(&a, Network::Main, true, false).err(), Some(Error::NotShielded), "{a}");
+        assert_eq!(check_payee(&a, Network::Test, true, false).err(), Some(Error::WrongNetwork), "{a}");
     }
 }
 
 fn spec(a: String, z: u64) -> PaymentSpec {
-    PaymentSpec { address: a, amount_zat: z, label: None }
+    PaymentSpec { address: a, amount_zat: z, label: None, transparent: false }
 }
 
 #[test]
@@ -91,8 +91,8 @@ fn single_and_multi_recipient() {
     let uri = build_request(&two, Network::Test, 1_000_000, true, true, 0).unwrap();
     let got = check_request(&uri, Network::Test, 1_000_000, true, true, 0).unwrap();
     assert_eq!(got, vec![
-        CheckedPayment { address: a.clone(), amount_zat: 150_000, label: None, memo: None, message: None },
-        CheckedPayment { address: b.clone(), amount_zat: 250_000, label: None, memo: None, message: None },
+        CheckedPayment { address: a.clone(), amount_zat: 150_000, label: None, memo: None, message: None, transparent: false },
+        CheckedPayment { address: b.clone(), amount_zat: 250_000, label: None, memo: None, message: None, transparent: false },
     ]);
     // the receiver refuses the same combined URI when it did not declare support
     assert_eq!(check_request(&uri, Network::Test, 1_000_000, false, true, 0).err(), Some(Error::MultiRecipientUnsupported));
@@ -105,8 +105,9 @@ fn every_payee_is_checked_not_only_the_first() {
     let a = ua(T, vec![Receiver::Orchard([2; 43])]);
     let t = ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode();
     let uri = format!("zcash:?address={a}&amount=0.001&address.1={t}&amount.1=0.002");
-    assert_eq!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, true, true, 0).err(), Some(Error::NotShielded));
-    for s in [sapling(T, 3), ua(T, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])])] {
+    let got = check_request(&uri, Network::Test, MAX_MONEY_ZAT, true, true, 0).unwrap();
+    assert_eq!(got.iter().map(|p| p.transparent).collect::<Vec<_>>(), [false, true]);
+    for s in [ZcashAddress::from_tex(T, [9; 20]).encode(), sapling(T, 3), ua(T, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])])] {
         let uri = format!("zcash:?address={a}&amount=0.001&address.1={s}&amount.1=0.002");
         assert_eq!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, true, true, 0).err(), Some(Error::NotShielded), "{uri}");
     }
@@ -147,7 +148,7 @@ fn uri_length_bound() {
 }
 
 /// §6.2 rule 7 (ZIP 326): an Orchard receiver goes only to a wallet that
-/// set `nu63`; every payable address has one (rule 1).
+/// set `nu63`.
 #[test]
 fn orchard_receiver_needs_nu63() {
     let orchard = ua(T, vec![Receiver::Orchard([2; 43])]);
@@ -192,7 +193,7 @@ fn orchard_receiver_needs_nu63() {
 }
 
 fn labelled(a: String, z: u64, l: &str) -> PaymentSpec {
-    PaymentSpec { address: a, amount_zat: z, label: Some(l.into()) }
+    PaymentSpec { address: a, amount_zat: z, label: Some(l.into()), transparent: false }
 }
 
 /// §6.2 rule 8: labels cross the ZIP 321 URI and are bounded and clean.
@@ -327,15 +328,93 @@ fn shown_text_vectors() {
 #[test]
 fn check_payee_one_address() {
     let o = ua(T, vec![Receiver::Orchard([2; 43])]);
-    assert!(check_payee(&o, Network::Test, true).is_ok());
-    assert_eq!(check_payee(&o, Network::Test, false).err(), Some(zeconnect::Error::OrchardNeedsNu63));
-    assert!(check_payee(&both(T, 1), Network::Test, true).is_ok());
-    assert_eq!(check_payee(&sapling(T, 1), Network::Test, true).err(), Some(zeconnect::Error::NotShielded));
-    assert_eq!(check_payee(&sapling(T, 1), Network::Test, false).err(), Some(zeconnect::Error::NotShielded));
-    assert_eq!(check_payee(&both(NetworkType::Main, 1), Network::Test, true).err(), Some(zeconnect::Error::WrongNetwork));
+    assert!(check_payee(&o, Network::Test, true, false).is_ok());
+    assert_eq!(check_payee(&o, Network::Test, false, false).err(), Some(zeconnect::Error::OrchardNeedsNu63));
+    assert!(check_payee(&both(T, 1), Network::Test, true, false).is_ok());
+    assert_eq!(check_payee(&sapling(T, 1), Network::Test, true, false).err(), Some(zeconnect::Error::NotShielded));
+    assert_eq!(check_payee(&sapling(T, 1), Network::Test, false, false).err(), Some(zeconnect::Error::NotShielded));
+    assert_eq!(check_payee(&both(NetworkType::Main, 1), Network::Test, true, false).err(), Some(zeconnect::Error::WrongNetwork));
     let t = ZcashAddress::from_transparent_p2pkh(T, [7; 20]).encode();
-    assert_eq!(check_payee(&t, Network::Test, true).err(), Some(zeconnect::Error::NotShielded));
-    assert_eq!(check_payee(&ZcashAddress::from_tex(T, [9; 20]).encode(), Network::Test, true).err(), Some(zeconnect::Error::NotShielded));
+    assert_eq!(check_payee(&t, Network::Test, true, false).err(), Some(zeconnect::Error::NotShielded));
+    assert_eq!(check_payee(&ZcashAddress::from_tex(T, [9; 20]).encode(), Network::Test, true, false).err(), Some(zeconnect::Error::NotShielded));
+}
+
+fn p2pkh(net: NetworkType, b: u8) -> String {
+    ZcashAddress::from_transparent_p2pkh(net, [b; 20]).encode()
+}
+fn p2sh(net: NetworkType, b: u8) -> String {
+    ZcashAddress::from_transparent_p2sh(net, [b; 20]).encode()
+}
+fn public(a: String, z: u64) -> PaymentSpec {
+    PaymentSpec { address: a, amount_zat: z, label: None, transparent: true }
+}
+
+/// §6.2 rule 1: the app sends to a transparent address only where its caller
+/// allowed one; the wallet takes it, marked transparent, with or without `nu63`.
+#[test]
+fn transparent_payee_by_choice() {
+    let max = MAX_MONEY_ZAT;
+    for a in [p2pkh(T, 7), p2sh(T, 8)] {
+        assert_eq!(build_request(&[spec(a.clone(), 1000)], Network::Test, max, false, true, 0).err(), Some(Error::NotShielded), "{a}");
+        for nu63 in [false, true] {
+            let uri = build_request(&[public(a.clone(), 1000)], Network::Test, max, false, nu63, 0).unwrap();
+            let got = check_request(&uri, Network::Test, max, false, nu63, 0).unwrap();
+            assert_eq!(got, [CheckedPayment { address: a.clone(), amount_zat: 1000, label: None, memo: None, message: None, transparent: true }]);
+        }
+        assert_eq!(single_payee_uri(&spec(a.clone(), 1), Network::Test).err(), Some(Error::NotShielded));
+        assert_eq!(single_payee_uri(&public(a.clone(), 1), Network::Test).unwrap(), format!("zcash:{a}?amount=0.00000001"));
+    }
+    // allowed is not forced: a Unified Address with both is paid to its Orchard receiver
+    let both_kinds = ua(T, vec![Receiver::Orchard([5; 43]), Receiver::P2pkh([6; 20])]);
+    let uri = build_request(&[public(both_kinds, 1)], Network::Test, max, false, true, 0).unwrap();
+    assert!(!check_request(&uri, Network::Test, max, false, true, 0).unwrap()[0].transparent);
+    // one payee's choice does not cover the next one
+    let two = [public(p2pkh(T, 7), 1), spec(p2pkh(T, 8), 1)];
+    assert_eq!(build_request(&two, Network::Test, max, true, true, 0).err(), Some(Error::NotShielded));
+}
+
+/// Allowing a transparent address allows nothing else rule 1 refuses.
+#[test]
+fn allowing_transparent_allows_nothing_else() {
+    for a in [
+        ZcashAddress::from_tex(T, [9; 20]).encode(),
+        ZcashAddress::from_sprout(T, [9; 64]).encode(),
+        sapling(T, 1),
+        ua(T, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])]),
+        ua_r2(T, vec![Receiver::P2pkh([4; 20])]),
+        "tmnotanaddress".to_string(),
+        String::new(),
+    ] {
+        assert_eq!(check_payee(&a, Network::Test, true, true).err(), Some(Error::NotShielded), "{a}");
+    }
+    // rule 2: mainnet's prefixes differ; regtest shares testnet's
+    for (main, test) in [(p2pkh(NetworkType::Main, 7), p2pkh(T, 7)), (p2sh(NetworkType::Main, 8), p2sh(T, 8))] {
+        assert!(check_payee(&main, Network::Main, false, true).unwrap().1);
+        for n in [Network::Test, Network::Regtest] {
+            assert_eq!(check_payee(&main, n, true, true).err(), Some(Error::WrongNetwork));
+            assert!(check_payee(&test, n, false, true).unwrap().1);
+        }
+        assert_eq!(check_payee(&test, Network::Main, true, true).err(), Some(Error::WrongNetwork));
+    }
+}
+
+/// A transparent payee keeps the other rules: amounts, no memo (ZIP 321), the
+/// total and the number of payees.
+#[test]
+fn transparent_payee_keeps_the_other_rules() {
+    let t = p2pkh(T, 7);
+    let max = 5000;
+    let check = |uri: &str| check_request(uri, Network::Test, max, true, true, 2);
+    assert_eq!(check(&format!("zcash:{t}?amount=0.00001&memo=aGk")).err(), Some(Error::Malformed("ZIP 321 URI")));
+    assert!(check(&format!("zcash:{t}?amount=0")).is_err());
+    assert_eq!(check(&format!("zcash:{t}")).err(), Some(Error::Amount("missing amount")));
+    assert_eq!(check(&format!("zcash:{t}?amount=0.00005001")).err(), Some(Error::Amount("total above limit")));
+    let ok = check(&format!("zcash:{t}?amount=0.00005&label=Shop&message=order%201")).unwrap();
+    assert_eq!((ok[0].label.as_deref(), ok[0].message.as_deref()), (Some("Shop"), Some("order 1")));
+    let three: Vec<_> = (1..=3).map(|b| public(p2pkh(T, b), 1)).collect();
+    assert_eq!(build_request(&three, Network::Test, max, true, true, 2).err(), Some(Error::TooManyPayments { max: 2 }));
+    assert_eq!(build_request(&three[..2], Network::Test, max, false, true, 0).err(), Some(Error::MultiRecipientUnsupported));
+    assert_eq!(build_request(&[public(t, 0)], Network::Test, max, false, true, 0).err(), Some(Error::Amount("zero amount")));
 }
 
 /// §6.1 `max_payments`: more payments than the wallet declared are refused
@@ -380,9 +459,9 @@ fn regtest_addresses() {
     // accepted on regtest, refused as another network on test and main
     let payable = [both(RT, 1), ua(RT, vec![Receiver::Orchard([2; 43])]), ua(RT, vec![Receiver::Orchard([3; 43]), Receiver::P2pkh([4; 20])])];
     for a in &payable {
-        assert!(check_address(a, r).is_ok(), "{a}");
-        assert_eq!(check_address(a, Network::Test).err(), Some(Error::WrongNetwork), "{a}");
-        assert_eq!(check_address(a, Network::Main).err(), Some(Error::WrongNetwork), "{a}");
+        assert!(check_payee(a, r, true, false).is_ok(), "{a}");
+        assert_eq!(check_payee(a, Network::Test, true, false).err(), Some(Error::WrongNetwork), "{a}");
+        assert_eq!(check_payee(a, Network::Main, true, false).err(), Some(Error::WrongNetwork), "{a}");
     }
     assert!(ua(RT, vec![Receiver::Orchard([2; 43])]).starts_with("uregtest1"));
     // Sapling-only on regtest (ZIP 219), refused as another network on test and main
@@ -392,14 +471,14 @@ fn regtest_addresses() {
         sapling(RT, 1),
         ua(RT, vec![Receiver::Sapling([3; 43]), Receiver::P2pkh([4; 20])]),
     ] {
-        assert_eq!(check_address(&a, r).err(), Some(Error::NotShielded), "{a}");
-        assert_eq!(check_address(&a, Network::Test).err(), Some(Error::WrongNetwork), "{a}");
-        assert_eq!(check_address(&a, Network::Main).err(), Some(Error::WrongNetwork), "{a}");
+        assert_eq!(check_payee(&a, r, true, false).err(), Some(Error::NotShielded), "{a}");
+        assert_eq!(check_payee(&a, Network::Test, true, false).err(), Some(Error::WrongNetwork), "{a}");
+        assert_eq!(check_payee(&a, Network::Main, true, false).err(), Some(Error::WrongNetwork), "{a}");
     }
     assert!(RT_SAPLING_ZERO.starts_with("zregtestsapling1") && sapling(RT, 1).starts_with("zregtestsapling1"));
     // test and main addresses are another network on regtest
     for a in [both(T, 1), ua(T, vec![Receiver::Orchard([2; 43])]), sapling(T, 1), both(NetworkType::Main, 1)] {
-        assert_eq!(check_address(&a, r).err(), Some(Error::WrongNetwork), "{a}");
+        assert_eq!(check_payee(&a, r, true, false).err(), Some(Error::WrongNetwork), "{a}");
     }
     // not shielded on regtest: transparent (regtest shares test's Base58Check
     // prefixes), TEX, and a UA with no shielded receiver
@@ -410,13 +489,13 @@ fn regtest_addresses() {
         ZcashAddress::from_tex(RT, [9; 20]).encode(),
         ua_r2(RT, vec![Receiver::P2pkh([4; 20]), Receiver::Unknown { typecode: 0x30, data: vec![1; 10] }]),
     ] {
-        assert_eq!(check_address(&a, r).err(), Some(Error::NotShielded), "{a}");
+        assert_eq!(check_payee(&a, r, true, false).err(), Some(Error::NotShielded), "{a}");
     }
     assert!(ZcashAddress::from_tex(RT, [9; 20]).encode().starts_with("texregtest1"));
     // rule 7: an Orchard receiver on regtest needs nu63
     let orchard = both(RT, 3);
-    assert_eq!(check_payee(&orchard, r, false).err(), Some(Error::OrchardNeedsNu63));
-    assert!(check_payee(&orchard, r, true).is_ok());
+    assert_eq!(check_payee(&orchard, r, false, false).err(), Some(Error::OrchardNeedsNu63));
+    assert!(check_payee(&orchard, r, true, false).is_ok());
     // a request built for regtest checks on regtest only
     let uri = build_request(&[spec(orchard.clone(), 1000), spec(both(RT, 4), 2000)], r, max, true, true, 0).unwrap();
     assert_eq!(check_request(&uri, r, max, true, true, 0).unwrap().len(), 2);
@@ -477,20 +556,20 @@ fn uppercase_is_the_same_payee_and_mixed_case_is_refused() {
     assert!(zu.starts_with("zutest1") && tu.starts_with("tutest1"));
     for a in [both(T, 1), zu, tu] {
         let upper = a.to_uppercase();
-        assert_eq!(check_address(&upper, Network::Test), check_address(&a, Network::Test));
+        assert_eq!(check_payee(&upper, Network::Test, true, false), check_payee(&a, Network::Test, true, false));
         assert_eq!(read_back(&upper), [a.clone(), a.clone()]);
-        assert_eq!(check_address(&upper, Network::Main).err(), Some(Error::WrongNetwork));
+        assert_eq!(check_payee(&upper, Network::Main, true, false).err(), Some(Error::WrongNetwork));
         let last = a.rfind(|c: char| c.is_ascii_lowercase()).unwrap();
         let one_upper = a[..last].to_string() + &a[last..].to_uppercase();
         let upper_hrp = a.replacen("test1", "TEST1", 1);
         for mixed in [one_upper, upper_hrp] {
-            assert_eq!(check_address(&mixed, Network::Test).err(), Some(Error::NotShielded), "{mixed}");
+            assert_eq!(check_payee(&mixed, Network::Test, true, false).err(), Some(Error::NotShielded), "{mixed}");
             let uri = format!("zcash:{mixed}?amount=1");
             assert_eq!(check_request(&uri, Network::Test, MAX_MONEY_ZAT, false, true, 0).err(), Some(Error::Malformed("ZIP 321 URI")));
         }
     }
     // uppercase changes no other rule
-    assert_eq!(check_address(&sapling(T, 1).to_uppercase(), Network::Test).err(), Some(Error::NotShielded));
+    assert_eq!(check_payee(&sapling(T, 1).to_uppercase(), Network::Test, true, false).err(), Some(Error::NotShielded));
 }
 
 /// §6.2: the text before the query is an address alone; the ZIP 321 parser
@@ -511,7 +590,7 @@ fn uri_address_is_letters_and_digits() {
     assert!(check(&format!("zcash:{a}?amount=1")).is_ok());
     assert!(check(&format!("zcash:?address={a}&amount=1")).is_ok());
     // a pasted address is sent without the whitespace around it
-    assert_eq!(check_address(&format!(" {a}\n"), Network::Test).unwrap().encode(), a);
+    assert_eq!(check_payee(&format!(" {a}\n"), Network::Test, true, false).unwrap().0.encode(), a);
 }
 
 /// `memo` as the base64url value of a ZIP 321 memo parameter.
@@ -614,7 +693,8 @@ fn every_zip321_parameter_is_returned_refused_or_without_effect() {
     let check = |q: &str| check_request(&format!("zcash:?{q}"), Network::Test, MAX_MONEY_ZAT, true, true, 0);
     // names every field: one added to CheckedPayment needs a line here
     let fields = |p: &CheckedPayment| {
-        let CheckedPayment { address, amount_zat, label, memo, message } = p.clone();
+        // `transparent` follows from the address
+        let CheckedPayment { address, amount_zat, label, memo, message, transparent: _ } = p.clone();
         (address, amount_zat, label, memo, message)
     };
     let base = format!("address={a}&amount=1");

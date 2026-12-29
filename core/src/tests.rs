@@ -306,7 +306,7 @@ fn test_ua(b: u8) -> String {
         .encode(&NetworkType::Test)
 }
 fn spec(b: u8, z: u64) -> PaymentSpec {
-    PaymentSpec { address: test_ua(b), amount_zat: z, label: None }
+    PaymentSpec { address: test_ua(b), amount_zat: z, label: None, transparent: false }
 }
 fn rng() -> Seeded {
     Seeded([42; 32], 0)
@@ -380,17 +380,17 @@ fn multi_recipient_needs_the_wallet_capability_on_both_sides() {
 
 fn sapling_spec(b: u8, z: u64) -> PaymentSpec {
     use zcash_address::{ToAddress, ZcashAddress};
-    PaymentSpec { address: ZcashAddress::from_sapling(NetworkType::Test, [b; 43]).encode(), amount_zat: z, label: None }
+    PaymentSpec { address: ZcashAddress::from_sapling(NetworkType::Test, [b; 43]).encode(), amount_zat: z, label: None, transparent: false }
 }
 fn sapling_ua_spec(b: u8, z: u64) -> PaymentSpec {
     let items = vec![Uitem::Data(Receiver::Sapling([b; 43])), Uitem::Data(Receiver::P2pkh([b; 20]))];
-    PaymentSpec { address: unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&NetworkType::Test), amount_zat: z, label: None }
+    PaymentSpec { address: unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&NetworkType::Test), amount_zat: z, label: None, transparent: false }
 }
 fn orchard_sapling_spec(b: u8, z: u64) -> PaymentSpec {
     let items = vec![Uitem::Data(Receiver::Sapling([b; 43])), Uitem::Data(Receiver::Orchard([b; 43]))];
-    PaymentSpec { address: unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&NetworkType::Test), amount_zat: z, label: None }
+    PaymentSpec { address: unified::Address::try_from_items(Revision::R0, items).unwrap().encode(&NetworkType::Test), amount_zat: z, label: None, transparent: false }
 }
-/// §6.2 rule 7: every payee has an Orchard receiver, so it needs `nu63`,
+/// §6.2 rule 7: an Orchard receiver needs `nu63`,
 /// checked by the app before sending and by the wallet on receipt.
 #[test]
 fn orchard_payee_needs_nu63_on_both_sides() {
@@ -443,6 +443,24 @@ fn sapling_only_payee_refused_on_both_sides() {
     // honest: Orchard-only and Orchard with Sapling, in one request
     let (_, ok) = a.request_payment(&[spec(1, 1000), orchard_sapling_spec(2, 2000)], 0, &mut rng()).unwrap();
     assert!(matches!(w.receive(&ok.id, &ok.frame, &mut rng()), Ok(Event::PaymentRequest { .. })));
+}
+
+/// §6.2 rule 1: an allowed transparent payee crosses the session beside a
+/// shielded one, and the wallet's event marks it; one the app did not allow is
+/// never sent.
+#[test]
+fn transparent_payee_crosses_the_session() {
+    use zcash_address::{ToAddress, ZcashAddress};
+    let (pa, pw) = pair(25);
+    let (mut a, mut w) = (pa.session, pw.session);
+    let t = ZcashAddress::from_transparent_p2pkh(NetworkType::Test, [7; 20]).encode();
+    let refused = PaymentSpec { address: t, amount_zat: 2000, label: None, transparent: false };
+    assert_eq!(a.request_payment(&[spec(1, 1000), refused.clone()], 0, &mut rng()).err(), Some(Error::NotShielded));
+    assert!(a.pending_requests().is_empty());
+    let allowed = PaymentSpec { transparent: true, ..refused };
+    let (_, f) = a.request_payment(&[spec(1, 1000), allowed.clone()], 0, &mut rng()).unwrap();
+    let Ok(Event::PaymentRequest { payments, .. }) = w.receive(&f.id, &f.frame, &mut rng()) else { panic!("refused") };
+    assert_eq!(payments.iter().map(|p| (p.address.clone(), p.transparent)).collect::<Vec<_>>(), [(test_ua(1), false), (allowed.address, true)]);
 }
 
 #[test]

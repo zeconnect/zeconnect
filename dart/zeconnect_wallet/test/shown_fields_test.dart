@@ -23,7 +23,8 @@ Set<String> fieldsOf(String type) {
 /// review shows for it.
 const address = 'utest1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const payment = CheckedPayment(
-    address: address, amountZat: 123456789, label: 'Ana', memo: 'for dinner\nand the taxi', message: 'pay by Friday');
+    address: address, amountZat: 123456789, label: 'Ana', memo: 'for dinner\nand the taxi', message: 'pay by Friday',
+    transparent: true);
 const swap = SwapPaymentSpec(
     zat: 718453,
     asset: 'eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
@@ -38,6 +39,7 @@ const shown = <String, Map<String, String>>{
     'label': 'Ana',
     'memo': 'for dinner\nand the taxi',
     'message': 'pay by Friday',
+    'transparent': 'Public: anyone can see this address and the amount on the Zcash chain.',
   },
   'EventPaymentRequest': {'requestId': 'K7QM'},
   'SwapPaymentSpec': {
@@ -158,7 +160,7 @@ void main() {
         IncomingRequest(Uint8List(16), 'zcash:$address',
             const [CheckedPayment(address: address, amountZat: 1, label: null, memo: null, message: null)]),
         []);
-    expect(plain.where((s) => s.startsWith('Memo') || s.startsWith('Message') || s.startsWith('Named by')), isEmpty);
+    expect(plain.where((s) => s.startsWith('Memo') || s.startsWith('Message') || s.startsWith('Named by') || s.startsWith('Public')), isEmpty);
     await t.pumpWidget(const SizedBox());
     final swapPlain = await texts(t, IncomingSwapRequest(Uint8List(16), swap.copyWith(owed: '', label: '')), []);
     expect(swapPlain.where((s) => s.startsWith('Owed') || s.startsWith('Named by')), isEmpty);

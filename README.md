@@ -22,8 +22,8 @@ the result. The app never gets a spending key or a viewing key.
 
 ## Requests
 
-- **Payment:** one or more recipients in one transaction, to shielded (Orchard)
-  addresses only
+- **Payment:** one or more recipients in one transaction, to shielded (Orchard) or
+  transparent addresses; the wallet marks transparent payments as public
 - **Payment status**
 - **Swap:** payment in another asset, through a public ZEC deposit
 - **Address:** shielded, unique to the app

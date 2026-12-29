@@ -59,9 +59,10 @@ files.
 | From | What changed |
 |---|---|
 | 0.2.0 and 0.2.1 | Saved pairings still open. Once `main` has saved one, 0.2.0 and 0.2.1 cannot open it. |
+| 0.2.0 and 0.2.1 | A request can pay a transparent address. Its payment has `transparent` set: say on your approval screen that it is public. |
 | 0.2.0 | A saved swap request that the rules now refuse has `refused` set. Never offer it for approval. |
 | 0.2.0 | When the mailbox already holds other data under a message's id, the message is dropped and reported in `lastError`. The next ones are still sent. |
-| 0.1.1 | Every payee needs a Unified Address with an Orchard receiver. Saved requests with another payee are answered, not shown. |
+| 0.1.1 | A Unified Address needs an Orchard receiver, and Sapling addresses are refused. Saved requests with such a payee are answered, not shown. |
 | 0.1.1 | `AccessModule.canPay` and its handler are gone. |
 | 0.1.1 | The wallet reads the mailbox's key through the relay and follows no redirect. |
 
@@ -239,7 +240,7 @@ txid is lower-case hex in explorer byte order.
 | `Future<List<MinedPayment>> paying(String account, List<(String, int)> outputs)` | the mined transactions, `(txid:, height:)`, that pay all of these addresses and zatoshi amounts |
 
 - **`paying`:** compare receivers, not address text. Compare the Orchard
-  receiver of the address, or a swap's transparent deposit address, with the
+  receiver of a Unified Address, or a transparent address as it is, with the
   receiver each output paid. Throw if you cannot tell. An empty list tells the
   app it was not paid.
 - **Expiry:** never build a request's transaction without an expiry height.
@@ -585,7 +586,7 @@ final connector = WalletConnector(
     walletName: 'My Wallet',
     network: Network.main,
     multiRecipient: true, // you pay every payee of a request in one transaction
-    nu63: true,           // you pay Orchard receivers into Ironwood (ZIP 326); every payee has one
+    nu63: true,           // you pay Orchard receivers into Ironwood (ZIP 326)
     queries: true,        // you answer status queries
     maxPayments: 0,       // most payees you sign in one transaction; 0 = no limit
     swaps: false,         // you run USDC swaps for the app (docs/SWAP.md)
@@ -722,6 +723,8 @@ If a second offer arrives before the first is approved, both are dropped with
 
 - Show every payee's address and amount, the total, the fee, the whole memo and
   the whole message. If you cannot show all of it, answer `NotBuilt`.
+- When a payment has `transparent` set, say that its address and amount are public
+  on the chain.
 - Show `label` beside the address, never instead of it. The label and the app's
   name are the app's own words.
 - Show `connector.requestCode(r.requestId)`. The app shows the same four
@@ -734,7 +737,9 @@ If a second offer arrives before the first is approved, both are dropped with
 **When you pay:**
 
 - Pay each payee its exact amount in one output, all in one transaction, to its
-  Orchard receiver. Never use its Sapling or transparent receiver.
+  Orchard receiver, or to the address itself when the payment is `transparent`.
+  Never use the Sapling or transparent receiver of a Unified Address.
+- Pay transparent addresses. Every wallet takes them.
 - Before signing, save that you are about to sign and the last height the
   transaction can be mined at. Then call `markSigning(requestId)`, and sign only
   if it returns `Done`.

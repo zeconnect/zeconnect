@@ -88,7 +88,7 @@ fn lost_get_answer_loses_nothing_and_a_second_copy_is_refused() {
     let (mut a, mut w) = pair(&net);
     let mut rng = OsEntropy;
     let (rid, f) = a
-        .request_payment(&[PaymentSpec { address: orchard(1), amount_zat: 7, label: None }], 0, &mut rng)
+        .request_payment(&[PaymentSpec { address: orchard(1), amount_zat: 7, label: None, transparent: false }], 0, &mut rng)
         .unwrap();
     net.put(&f.id, &f.frame);
     assert!(w.poll_ids(4).contains(&f.id));
@@ -148,8 +148,8 @@ fn pair_pay_rekey_revoke_over_http() {
             .encode(&NetworkType::Test)
     };
     let (rid, f) = a
-        .request_payment(&[PaymentSpec { address: ua(1), amount_zat: 1_250_000, label: Some("Ana".into()) },
-            PaymentSpec { address: ua(2), amount_zat: 3_000_000, label: None }], 0, &mut rng)
+        .request_payment(&[PaymentSpec { address: ua(1), amount_zat: 1_250_000, label: Some("Ana".into()), transparent: false },
+            PaymentSpec { address: ua(2), amount_zat: 3_000_000, label: None, transparent: false }], 0, &mut rng)
         .unwrap();
     net.put(&f.id, &f.frame);
     let (id, frame) = net.poll(&w).unwrap();

@@ -55,7 +55,7 @@ fn main() {
     put(dir, "handshake_msg2", "block", &cat(&[&[1], &ahb[..64]]));
 
     let uri = build_request(
-        &[PaymentSpec { address: payee.into(), amount_zat: 1000, label: Some("Ana".into()) }],
+        &[PaymentSpec { address: payee.into(), amount_zat: 1000, label: Some("Ana".into()), transparent: false }],
         Network::Test, 100_000_000, true, true, 0,
     )
     .unwrap();

@@ -131,7 +131,8 @@ final class IncomingRequest extends PendingRequest {
   /// Every payee, to be paid in one transaction or not at all, each to its
   /// exact amount (§6.2 rules 4 and 9). A payee's `label` is the app's name
   /// for them, unverified: show it beside the address, never instead of it.
-  /// Show the whole `memo` and `message` of each (rule 13).
+  /// Show the whole `memo` and `message` of each, and that a `transparent`
+  /// one is public on the chain (rule 13).
   final List<CheckedPayment> payments;
 
   @override
@@ -158,7 +159,14 @@ final class IncomingRequest extends PendingRequest {
         'uri': uri,
         'payments': [
           for (final p in payments)
-            {'address': p.address, 'amountZat': p.amountZat, 'label': p.label, 'memo': p.memo, 'message': p.message}
+            {
+              'address': p.address,
+              'amountZat': p.amountZat,
+              'label': p.label,
+              'memo': p.memo,
+              'message': p.message,
+              'transparent': p.transparent,
+            }
         ],
         'expires': expires,
         'withdrawn': withdrawn,
@@ -181,6 +189,7 @@ final class IncomingRequest extends PendingRequest {
             label: p['label'] as String?,
             memo: p['memo'] as String?,
             message: p['message'] as String?,
+            transparent: p['transparent'] as bool? ?? false,
           )
       ],
       expires: j['expires'] as int? ?? 0,

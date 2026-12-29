@@ -20,6 +20,9 @@ const orchardUa2 =
     'utest1dgxp9ecyjckf62qra442g6dhhsgn6eer85eje7d279zjnyawqmh8dp70lrx82advlw5es3d5c3meyh39rc50c55xyeh6clmugg5hgwga';
 const orchardUa3 =
     'utest1hyrg6enrj07vzm93hj8r469gfgp29rvkwqpsk3q5x6e4s60ur266sdwtaweyqqzs8dt79lsewekfecgzpe59zr2p97e3nqllkq9syluc';
+/// Transparent: P2PKH and P2SH (ua-revisions.json).
+const p2pkhPayee = 'tmBGbGFCAGzzZKynp1TD1xVFnmLthXdapG6';
+const p2shPayee = 't2873udJLJhQopbsYPZZv558cRNKmTQoqTa';
 const sapling4 =
     'ztestsapling1qszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqg5u7gee';
 const orchardSaplingUa4 =

@@ -436,42 +436,50 @@ class BuildInfo {
 class CheckedPayee {
   const CheckedPayee({
     required this.address,
+    /// The address is transparent, so a payment to it is public on the chain.
+    required this.transparent,
   });
 
   final String address;
+  /// The address is transparent, so a payment to it is public on the chain.
+  final bool transparent;
 
   Map<String, dynamic> toJson() {
     return {
       'address': this.address,
+      'transparent': this.transparent,
     };
   }
 
   factory CheckedPayee.fromJson(Map<String, dynamic> json) {
     return CheckedPayee(
       address: json['address'] as String,
+      transparent: json['transparent'] as bool,
     );
   }
 
   CheckedPayee copyWith({
     String? address,
+    bool? transparent,
   }) {
     return CheckedPayee(
       address: address ?? this.address,
+      transparent: transparent ?? this.transparent,
     );
   }
 
   @override
   String toString() {
-    return 'CheckedPayee(address: $address)';
+    return 'CheckedPayee(address: $address, transparent: $transparent)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is CheckedPayee && address == other.address;
+      other is CheckedPayee && address == other.address && transparent == other.transparent;
 
   @override
-  int get hashCode => address.hashCode;
+  int get hashCode => Object.hash(address, transparent);
 }
 
 /// A payee that passed every §6.2 rule. The approval screen shows all of it
@@ -486,6 +494,9 @@ class CheckedPayment {
     required this.memo,
     /// The app's text for the payer, sent to nobody. `None` for none.
     required this.message,
+    /// The address is transparent: the approval screen says that the address
+    /// and the amount are public on the chain (rule 13).
+    this.transparent = false,
   });
 
   final String address;
@@ -496,6 +507,9 @@ class CheckedPayment {
   final String? memo;
   /// The app's text for the payer, sent to nobody. `None` for none.
   final String? message;
+  /// The address is transparent: the approval screen says that the address
+  /// and the amount are public on the chain (rule 13).
+  final bool transparent;
 
   Map<String, dynamic> toJson() {
     return {
@@ -504,6 +518,7 @@ class CheckedPayment {
       'label': this.label,
       'memo': this.memo,
       'message': this.message,
+      'transparent': this.transparent,
     };
   }
 
@@ -514,6 +529,7 @@ class CheckedPayment {
       label: json['label'] == null ? null : json['label'] as String,
       memo: json['memo'] == null ? null : json['memo'] as String,
       message: json['message'] == null ? null : json['message'] as String,
+      transparent: json.containsKey('transparent') ? json['transparent'] as bool : false,
     );
   }
 
@@ -523,6 +539,7 @@ class CheckedPayment {
     Object? label = _sentinel,
     Object? memo = _sentinel,
     Object? message = _sentinel,
+    bool? transparent,
   }) {
     return CheckedPayment(
       address: address ?? this.address,
@@ -530,21 +547,22 @@ class CheckedPayment {
       label: label == _sentinel ? this.label : label as String?,
       memo: memo == _sentinel ? this.memo : memo as String?,
       message: message == _sentinel ? this.message : message as String?,
+      transparent: transparent ?? this.transparent,
     );
   }
 
   @override
   String toString() {
-    return 'CheckedPayment(address: $address, amountZat: $amountZat, label: $label, memo: $memo, message: $message)';
+    return 'CheckedPayment(address: $address, amountZat: $amountZat, label: $label, memo: $memo, message: $message, transparent: $transparent)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is CheckedPayment && address == other.address && amountZat == other.amountZat && label == other.label && memo == other.memo && message == other.message;
+      other is CheckedPayment && address == other.address && amountZat == other.amountZat && label == other.label && memo == other.memo && message == other.message && transparent == other.transparent;
 
   @override
-  int get hashCode => Object.hash(address, amountZat, label, memo, message);
+  int get hashCode => Object.hash(address, amountZat, label, memo, message, transparent);
 }
 
 /// A frame fetched from mailbox `id` (16 bytes).
@@ -1221,6 +1239,9 @@ class PaymentSpec {
     /// Who is paid, for the wallet's approval screen (ZIP 321 `label`):
     /// 1..=96 bytes of UTF-8, no control or bidi-override character.
     required this.label,
+    /// Allows a transparent `address`, whose payment is public on the chain.
+    /// Without it such an address is refused as `NotShielded` (§6.2 rule 1).
+    this.transparent = false,
   });
 
   final String address;
@@ -1228,12 +1249,16 @@ class PaymentSpec {
   /// Who is paid, for the wallet's approval screen (ZIP 321 `label`):
   /// 1..=96 bytes of UTF-8, no control or bidi-override character.
   final String? label;
+  /// Allows a transparent `address`, whose payment is public on the chain.
+  /// Without it such an address is refused as `NotShielded` (§6.2 rule 1).
+  final bool transparent;
 
   Map<String, dynamic> toJson() {
     return {
       'address': this.address,
       'amountZat': this.amountZat,
       'label': this.label,
+      'transparent': this.transparent,
     };
   }
 
@@ -1242,6 +1267,7 @@ class PaymentSpec {
       address: json['address'] as String,
       amountZat: (json['amountZat'] as num).toInt(),
       label: json['label'] == null ? null : json['label'] as String,
+      transparent: json.containsKey('transparent') ? json['transparent'] as bool : false,
     );
   }
 
@@ -1249,26 +1275,28 @@ class PaymentSpec {
     String? address,
     int? amountZat,
     Object? label = _sentinel,
+    bool? transparent,
   }) {
     return PaymentSpec(
       address: address ?? this.address,
       amountZat: amountZat ?? this.amountZat,
       label: label == _sentinel ? this.label : label as String?,
+      transparent: transparent ?? this.transparent,
     );
   }
 
   @override
   String toString() {
-    return 'PaymentSpec(address: $address, amountZat: $amountZat, label: $label)';
+    return 'PaymentSpec(address: $address, amountZat: $amountZat, label: $label, transparent: $transparent)';
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is PaymentSpec && address == other.address && amountZat == other.amountZat && label == other.label;
+      other is PaymentSpec && address == other.address && amountZat == other.amountZat && label == other.label && transparent == other.transparent;
 
   @override
-  int get hashCode => Object.hash(address, amountZat, label);
+  int get hashCode => Object.hash(address, amountZat, label, transparent);
 }
 
 /// Mailbox ids to fetch. `ids` holds all of them; the other three hold the
@@ -5339,6 +5367,7 @@ BuildInfo _uniffiDecodeBuildInfo(Uint8List bytes) {
 
 void _uniffiWriteCheckedPayee(CheckedPayee value, _UniFfiBinaryWriter writer) {
   writer.writeString(value.address);
+  writer.writeBool(value.transparent);
 }
 
 Uint8List _uniffiEncodeCheckedPayee(CheckedPayee value) {
@@ -5350,6 +5379,7 @@ Uint8List _uniffiEncodeCheckedPayee(CheckedPayee value) {
 CheckedPayee _uniffiReadCheckedPayee(_UniFfiBinaryReader reader) {
   return CheckedPayee(
     address: reader.readString(),
+    transparent: reader.readBool(),
   );
 }
 
@@ -5383,6 +5413,7 @@ void _uniffiWriteCheckedPayment(CheckedPayment value, _UniFfiBinaryWriter writer
     writer.writeI8(1);
     writer.writeString(value.message!);
   }
+  writer.writeBool(value.transparent);
 }
 
 Uint8List _uniffiEncodeCheckedPayment(CheckedPayment value) {
@@ -5398,6 +5429,7 @@ CheckedPayment _uniffiReadCheckedPayment(_UniFfiBinaryReader reader) {
     label: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return reader.readString(); })(),
     memo: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return reader.readString(); })(),
     message: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return reader.readString(); })(),
+    transparent: reader.readBool(),
   );
 }
 
@@ -5789,6 +5821,7 @@ void _uniffiWritePaymentSpec(PaymentSpec value, _UniFfiBinaryWriter writer) {
     writer.writeI8(1);
     writer.writeString(value.label!);
   }
+  writer.writeBool(value.transparent);
 }
 
 Uint8List _uniffiEncodePaymentSpec(PaymentSpec value) {
@@ -5802,6 +5835,7 @@ PaymentSpec _uniffiReadPaymentSpec(_UniFfiBinaryReader reader) {
     address: reader.readString(),
     amountZat: reader.readU64(),
     label: (() { final int __tag = reader.readI8(); if (__tag == 0) return null; if (__tag != 1) throw StateError('invalid optional tag: $__tag'); return reader.readString(); })(),
+    transparent: reader.readBool(),
   );
 }
 
@@ -7315,6 +7349,16 @@ class ZeconnectFfiFfi {
     if (_checksum_uniffi_zeconnect_ffi_checksum_func_build_info != 43978) {
       throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_build_info`: expected 43978, got $_checksum_uniffi_zeconnect_ffi_checksum_func_build_info');
     }
+    final int _checksum_uniffi_zeconnect_ffi_checksum_func_check_any_payee;
+    try {
+      final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_func_check_any_payee');
+      _checksum_uniffi_zeconnect_ffi_checksum_func_check_any_payee = checksumFn();
+    } catch (err) {
+      throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_func_check_any_payee`: $err');
+    }
+    if (_checksum_uniffi_zeconnect_ffi_checksum_func_check_any_payee != 19995) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_check_any_payee`: expected 19995, got $_checksum_uniffi_zeconnect_ffi_checksum_func_check_any_payee');
+    }
     final int _checksum_uniffi_zeconnect_ffi_checksum_func_check_payee;
     try {
       final int Function() checksumFn = lib.lookupFunction<ffi.Uint16 Function(), int Function()>('uniffi_zeconnect_ffi_checksum_func_check_payee');
@@ -7322,8 +7366,8 @@ class ZeconnectFfiFfi {
     } catch (err) {
       throw StateError('Missing or invalid UniFFI checksum symbol `uniffi_zeconnect_ffi_checksum_func_check_payee`: $err');
     }
-    if (_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee != 26020) {
-      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_check_payee`: expected 26020, got $_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee');
+    if (_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee != 29686) {
+      throw StateError('UniFFI API checksum mismatch for `uniffi_zeconnect_ffi_checksum_func_check_payee`: expected 29686, got $_checksum_uniffi_zeconnect_ffi_checksum_func_check_payee');
     }
     final int _checksum_uniffi_zeconnect_ffi_checksum_func_check_swap_payment;
     try {
@@ -7873,6 +7917,126 @@ class ZeconnectFfiFfi {
       rustRetBufferPtrs.add(retBufPtr);
       final Uint8List retBytes = retBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(retBufPtr.ref.data.asTypedList(retBufPtr.ref.len));
       final decodedValue = _uniffiDecodeBuildInfo(retBytes);
+      return decodedValue;
+    } finally {
+      for (final ptr in foreignArgPtrs) {
+        if (ptr != ffi.nullptr) {
+          calloc.free(ptr);
+        }
+      }
+      for (final bufPtr in rustRetBufferPtrs) {
+        if (bufPtr.ref.data == ffi.nullptr && bufPtr.ref.len == 0 && bufPtr.ref.capacity == 0) {
+          continue;
+        }
+        final ffi.Pointer<_UniFfiRustCallStatus> freeStatusPtr = calloc<_UniFfiRustCallStatus>();
+        freeStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+        freeStatusPtr.ref.errorBuf
+          ..capacity = 0
+          ..len = 0
+          ..data = ffi.nullptr;
+        _uniFfiRustBufferFree(bufPtr.ref, freeStatusPtr);
+        calloc.free(freeStatusPtr);
+        calloc.free(bufPtr);
+      }
+      calloc.free(argBuf);
+      calloc.free(returnBuf);
+    }
+  }
+
+  late final void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr) _checkAnyPayeeFfiBuffer = _lib.lookupFunction<ffi.Void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr), void Function(ffi.Pointer<_UniFfiFfiBufferElement> argPtr, ffi.Pointer<_UniFfiFfiBufferElement> returnPtr)>('uniffi_ffibuffer_zeconnect_ffi_fn_func_check_any_payee');
+
+  CheckedPayee checkAnyPayee(String address, Network network, bool nu63) {
+    final ffi.Pointer<_UniFfiFfiBufferElement> argBuf = calloc<_UniFfiFfiBufferElement>(7);
+    final ffi.Pointer<_UniFfiFfiBufferElement> returnBuf = calloc<_UniFfiFfiBufferElement>(7);
+    final foreignArgPtrs = <ffi.Pointer<ffi.Uint8>>[];
+    final rustRetBufferPtrs = <ffi.Pointer<_UniFfiRustBuffer>>[];
+    try {
+      final Uint8List addressBytes = Uint8List.fromList(utf8.encode(address));
+      final ffi.Pointer<ffi.Uint8> addressPtr = addressBytes.isEmpty ? ffi.nullptr : calloc<ffi.Uint8>(addressBytes.length);
+      if (addressBytes.isNotEmpty) { addressPtr.asTypedList(addressBytes.length).setAll(0, addressBytes); }
+      foreignArgPtrs.add(addressPtr);
+      final ffi.Pointer<_UniFfiRustCallStatus> addressFromBytesStatusPtr = calloc<_UniFfiRustCallStatus>();
+      addressFromBytesStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+      addressFromBytesStatusPtr.ref.errorBuf
+        ..capacity = 0
+        ..len = 0
+        ..data = ffi.nullptr;
+      final ffi.Pointer<_UniFfiForeignBytes> addressForeignPtr = calloc<_UniFfiForeignBytes>();
+      addressForeignPtr.ref
+        ..len = addressBytes.length
+        ..data = addressPtr;
+      final _UniFfiRustBuffer addressRustBuffer = _uniFfiRustBufferFromBytes(addressForeignPtr.ref, addressFromBytesStatusPtr);
+      calloc.free(addressForeignPtr);
+      final int addressFromBytesCode = addressFromBytesStatusPtr.ref.code;
+      final _UniFfiRustBuffer addressFromBytesErrBuf = addressFromBytesStatusPtr.ref.errorBuf;
+      calloc.free(addressFromBytesStatusPtr);
+      if (addressFromBytesCode != _uniFfiRustCallStatusSuccess) {
+        final ffi.Pointer<_UniFfiRustBuffer> addressFromBytesErrBufPtr = calloc<_UniFfiRustBuffer>();
+        addressFromBytesErrBufPtr.ref
+          ..capacity = addressFromBytesErrBuf.capacity
+          ..len = addressFromBytesErrBuf.len
+          ..data = addressFromBytesErrBuf.data;
+        rustRetBufferPtrs.add(addressFromBytesErrBufPtr);
+        throw StateError('UniFFI rustbuffer_from_bytes failed with status $addressFromBytesCode');
+      }
+      (argBuf + 0).ref.u64 = addressRustBuffer.capacity;
+      (argBuf + 1).ref.u64 = addressRustBuffer.len;
+      (argBuf + 2).ref.ptr = addressRustBuffer.data.cast<ffi.Void>();
+      final Uint8List networkBytes = _uniffiEncodeNetwork(network);
+      final ffi.Pointer<ffi.Uint8> networkPtr = networkBytes.isEmpty ? ffi.nullptr : calloc<ffi.Uint8>(networkBytes.length);
+      if (networkBytes.isNotEmpty) { networkPtr.asTypedList(networkBytes.length).setAll(0, networkBytes); }
+      foreignArgPtrs.add(networkPtr);
+      final ffi.Pointer<_UniFfiRustCallStatus> networkFromBytesStatusPtr = calloc<_UniFfiRustCallStatus>();
+      networkFromBytesStatusPtr.ref.code = _uniFfiRustCallStatusSuccess;
+      networkFromBytesStatusPtr.ref.errorBuf
+        ..capacity = 0
+        ..len = 0
+        ..data = ffi.nullptr;
+      final ffi.Pointer<_UniFfiForeignBytes> networkForeignPtr = calloc<_UniFfiForeignBytes>();
+      networkForeignPtr.ref
+        ..len = networkBytes.length
+        ..data = networkPtr;
+      final _UniFfiRustBuffer networkRustBuffer = _uniFfiRustBufferFromBytes(networkForeignPtr.ref, networkFromBytesStatusPtr);
+      calloc.free(networkForeignPtr);
+      final int networkFromBytesCode = networkFromBytesStatusPtr.ref.code;
+      final _UniFfiRustBuffer networkFromBytesErrBuf = networkFromBytesStatusPtr.ref.errorBuf;
+      calloc.free(networkFromBytesStatusPtr);
+      if (networkFromBytesCode != _uniFfiRustCallStatusSuccess) {
+        final ffi.Pointer<_UniFfiRustBuffer> networkFromBytesErrBufPtr = calloc<_UniFfiRustBuffer>();
+        networkFromBytesErrBufPtr.ref
+          ..capacity = networkFromBytesErrBuf.capacity
+          ..len = networkFromBytesErrBuf.len
+          ..data = networkFromBytesErrBuf.data;
+        rustRetBufferPtrs.add(networkFromBytesErrBufPtr);
+        throw StateError('UniFFI rustbuffer_from_bytes failed with status $networkFromBytesCode');
+      }
+      (argBuf + 3).ref.u64 = networkRustBuffer.capacity;
+      (argBuf + 4).ref.u64 = networkRustBuffer.len;
+      (argBuf + 5).ref.ptr = networkRustBuffer.data.cast<ffi.Void>();
+      (argBuf + 6).ref.i8 = nu63 ? 1 : 0;
+      _checkAnyPayeeFfiBuffer(argBuf, returnBuf);
+      final int statusCode = (returnBuf + 3).ref.i8;
+      if (statusCode != _uniFfiRustCallStatusSuccess) {
+        final ffi.Pointer<_UniFfiRustBuffer> errBufPtr = calloc<_UniFfiRustBuffer>();
+        errBufPtr.ref
+          ..capacity = (returnBuf + 4).ref.u64
+          ..len = (returnBuf + 5).ref.u64
+          ..data = (returnBuf + 6).ref.ptr.cast<ffi.Uint8>();
+        rustRetBufferPtrs.add(errBufPtr);
+        if (statusCode == _uniFfiRustCallStatusError) {
+          final Uint8List errBytes = errBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(errBufPtr.ref.data.asTypedList(errBufPtr.ref.len));
+          throw _uniffiLiftConnectErrorException(errBytes);
+        }
+        throw StateError('UniFFI ffibuffer call failed with status $statusCode');
+      }
+      final ffi.Pointer<_UniFfiRustBuffer> retBufPtr = calloc<_UniFfiRustBuffer>();
+      retBufPtr.ref
+        ..capacity = (returnBuf + 0).ref.u64
+        ..len = (returnBuf + 1).ref.u64
+        ..data = (returnBuf + 2).ref.ptr.cast<ffi.Uint8>();
+      rustRetBufferPtrs.add(retBufPtr);
+      final Uint8List retBytes = retBufPtr.ref.len == 0 ? Uint8List(0) : Uint8List.fromList(retBufPtr.ref.data.asTypedList(retBufPtr.ref.len));
+      final decodedValue = _uniffiDecodeCheckedPayee(retBytes);
       return decodedValue;
     } finally {
       for (final ptr in foreignArgPtrs) {
@@ -13183,9 +13347,16 @@ BuildInfo buildInfo() {
   return _bindings().buildInfo();
 }
 
-/// §6.2 rules 1, 2 and 7 for one address: a Unified Address with an
-/// Orchard receiver, on `network`, paid only when `nu63` (the paired
-/// wallet's declaration). Sapling-only addresses are refused (ZIP 219).
+/// `check_payee`, and also a transparent P2PKH or P2SH address, which the
+/// answer marks.
+CheckedPayee checkAnyPayee(String address, Network network, bool nu63) {
+  return _bindings().checkAnyPayee(address, network, nu63);
+}
+
+/// §6.2 rules 1, 2 and 7 for one address on `network`: a Unified Address with
+/// an Orchard receiver, paid only when `nu63` (the paired wallet's
+/// declaration). Any other address is refused as `NotShielded`, a transparent
+/// one too; `check_any_payee` takes it.
 CheckedPayee checkPayee(String address, Network network, bool nu63) {
   return _bindings().checkPayee(address, network, nu63);
 }

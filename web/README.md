@@ -255,7 +255,7 @@ A frame is `{id, frame}`, to `put` in the mailbox. A call marked \* returns
 | `pairing.takeSession()` | the `Session`, once |
 | `session.toBytes()`, `Session.fromBytes(bytes)` | save and restore every session secret |
 | `session.lifecycle()`, `session.walletConfirmed()` | whether the wallet declared `lifecycle`; whether a frame from it has opened, so the person confirmed there |
-| `new Payee(address, amountZat, label?)` | one payee |
+| `new Payee(address, amountZat, label?, transparent?)` | one payee. The address is a unified address with an Orchard receiver. With `transparent` true it can also be a transparent address, and that payment is public on the chain. |
 | `session.requestPayment([payee, …], expires?)` \* | pays every payee in one transaction; give `expires` exactly when the wallet declared `lifecycle` |
 | `session.requestCode(requestId)` | the code the wallet also shows for that request |
 | `session.withdrawRequest(requestId)` | the frame that takes back a request without a result; needs `lifecycle` |

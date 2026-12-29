@@ -30,6 +30,7 @@ abstract final class ZeconnectKeys {
   static Key payee(int i) => Key('zeconnect_payee_$i');
   static Key payeeAmount(int i) => Key('zeconnect_payee_amount_$i');
   static Key payeeLabel(int i) => Key('zeconnect_payee_label_$i');
+  static Key payeePublic(int i) => Key('zeconnect_payee_public_$i');
   static Key payeeMemo(int i) => Key('zeconnect_payee_memo_$i');
   static Key payeeMessage(int i) => Key('zeconnect_payee_message_$i');
   static Key payeeAddress(int i) => Key('zeconnect_payee_address_$i');

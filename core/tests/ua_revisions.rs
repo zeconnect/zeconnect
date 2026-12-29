@@ -28,21 +28,25 @@ fn recorded_outcomes_hold() {
     for a in list {
         let addr = a["address"].as_str().unwrap();
         let n = network(a);
-        let got = match (check_payee(addr, n, true), check_payee(addr, n, false)) {
-            (Ok(_), Err(Error::OrchardNeedsNu63)) => "orchard",
+        let got = match (check_payee(addr, n, true, true), check_payee(addr, n, false, true)) {
+            (Ok((_, false)), Err(Error::OrchardNeedsNu63)) => "orchard",
+            (Ok((_, true)), Ok((_, true))) => "transparent",
             (Err(Error::NotShielded), _) => "NotShielded",
             (Err(Error::WrongNetwork), _) => "WrongNetwork",
             other => panic!("{addr}: {other:?}"),
         };
         assert_eq!(got, a["outcome"].as_str().unwrap(), "{}: {addr}", a["name"]);
         let Some(sent) = a["sent"].as_str() else {
-            assert_ne!(got, "orchard", "{}", a["name"]);
+            assert!(got != "orchard" && got != "transparent", "{}", a["name"]);
             continue;
         };
-        assert_eq!(check_payee(addr, n, true).unwrap().encode(), sent, "{}", a["name"]);
-        let spec = PaymentSpec { address: addr.into(), amount_zat: 1000, label: None };
+        assert_eq!(check_payee(addr, n, true, true).unwrap().0.encode(), sent, "{}", a["name"]);
+        let shielded_only = check_payee(addr, n, true, false).map(|(a, t)| (a.encode(), t));
+        assert_eq!(shielded_only, if got == "orchard" { Ok((sent.into(), false)) } else { Err(Error::NotShielded) }, "{}", a["name"]);
+        let spec = PaymentSpec { address: addr.into(), amount_zat: 1000, label: None, transparent: true };
         for uri in [build_request(&[spec], n, MAX_MONEY_ZAT, false, true, 0).unwrap(), format!("zcash:{addr}?amount=1")] {
-            assert_eq!(check_request(&uri, n, MAX_MONEY_ZAT, false, true, 0).unwrap()[0].address, sent, "{}: {uri}", a["name"]);
+            let p = check_request(&uri, n, MAX_MONEY_ZAT, false, true, 0).unwrap().remove(0);
+            assert_eq!((p.address.as_str(), p.transparent), (sent, got == "transparent"), "{}: {uri}", a["name"]);
         }
     }
 }

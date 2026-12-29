@@ -33,8 +33,7 @@ quote for approval, pays the ZEC deposit in one transaction, and returns what
 the app needs to follow the swap.
 
 The extension adds message types 0x16 and 0x17, used only with a wallet that
-sets the WalletHello capability `swaps`. Unlike every other zeconnect
-payment, a swap is not private (§3).
+sets the WalletHello capability `swaps`. A swap is not private (§3).
 
 
 # Motivation
@@ -42,15 +41,15 @@ payment, a swap is not private (§3).
 A payment can be due in an asset other than ZEC. The wallet holds the keys
 and the refund address, so the wallet runs the swap.
 
-A swap deposit is a transparent output, but the zeconnect ZIP pays only
-Orchard receivers (CONNECT §6.2 rule 1). Swaps are therefore a separate
-document: a wallet that leaves `swaps` unset stays shielded-only.
+A swap needs a provider, a quote and a deposit address that the app does not
+know, so it is not a payment of CONNECT §6.2. Swaps are therefore a separate
+document, which a wallet can leave out.
 
 
 # Privacy Implications
 
-A swap is the only way a paired wallet pays a transparent output, and that
-payment loses the privacy zeconnect otherwise keeps. §3 says what the public,
+A swap pays a transparent output, so it loses the privacy a shielded payment
+keeps. §3 says what the public,
 the provider and the app learn.
 
 **Trust assumption.** The provider delivers what it quoted. Nothing in this
@@ -260,8 +259,8 @@ aptos:1/aip21:0xbae207659db88bea0cbead6da0ed00aac12edcdda169e591cd41c94180b46f3b
 
 # Rationale
 
-- **A separate document.** A wallet that implements only the zeconnect ZIP
-  pays only shielded recipients.
+- **A separate document.** A wallet can implement the zeconnect ZIP without a
+  swap provider.
 - **The wallet runs the swap.** The wallet that pays the deposit also holds
   the refund and shows the quote (§2 rule 6).
 - **Chain-agnostic identifiers.** CAIP-2 and CAIP-19 name a token by its chain

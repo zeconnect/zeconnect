@@ -382,10 +382,13 @@ def address_on(addr, network):
     return kind, typecodes
 
 def payee_rules(addr, network):
-    """§6.2 rules 1 and 2: a Unified Address for `network` with an Orchard
-    receiver."""
+    """§6.2 rules 1 and 2: for `network`, a Unified Address with an Orchard
+    receiver ("orchard") or a P2PKH or P2SH address ("transparent")."""
     kind, typecodes = address_on(addr, network)
+    if kind == "transparent":
+        return "transparent"
     assert kind == "unified" and 0x03 in typecodes, "NotShielded: %s" % addr
+    return "orchard"
 
 def session_address_rules(addr, network):
     """ACCESS §4: exactly the encoding, which is lowercase, of a Unified
@@ -421,25 +424,24 @@ def orchard_receiver_valid(addr):
 
 def check_ua_vectors(path):
     """tests/vectors/ua-revisions.json: each address gets the outcome
-    recorded for it as a payee (orchard, NotShielded or WrongNetwork), the
+    recorded for it as a payee (orchard, transparent, NotShielded or WrongNetwork), the
     encoding a request sends it in, and its outcome as a session address
     (ACCESS §4: ok, NotShielded or WrongNetwork); each of
     session_addresses the last of these."""
     v = json.load(open(path))
-    def outcome(rule, a, ok):
+    def outcome(rule, a):
         try:
-            rule(a["address"], a["network"])
-            return ok
+            return rule(a["address"], a["network"]) or "ok"
         except AssertionError as e:
             return str(e).split(":")[0]
     for a in v["addresses"]:
-        got = outcome(payee_rules, a, "orchard")
+        got = outcome(payee_rules, a)
         assert got == a["outcome"], "UA vector %r: %s, recorded %s" % (a["name"], got, a["outcome"])
-        sent = a["address"].lower() if got == "orchard" else None
+        sent = {"orchard": a["address"].lower(), "transparent": a["address"]}.get(got)
         assert sent == a["sent"], "UA vector %r sent as %s, recorded %s" % (a["name"], sent, a["sent"])
         assert got != "orchard" or orchard_receiver_valid(a["address"]), "UA vector %r: OrchardReceiver" % a["name"]
     for a in v["addresses"] + v["session_addresses"]:
-        got = outcome(session_address_rules, a, "ok")
+        got = outcome(session_address_rules, a)
         assert got == a["session"], "session address vector %r: %s, recorded %s" % (a["name"], got, a["session"])
     return len(v["addresses"]) + len(v["session_addresses"])
 
@@ -615,7 +617,7 @@ MAX_MONEY_ZAT = 21_000_000 * 10**8
 
 # One checked payment: `label` is None where the URI has none, `message` also
 # where it is empty (§6.2 rule 6), `memo` where memo_text finds none.
-Payment = collections.namedtuple("Payment", "address zat label message memo")
+Payment = collections.namedtuple("Payment", "address zat label message memo public")
 
 def request_rules(uri, network, caps, max_payments, max_zat):
     """Every rule of §6.2 a receiver applies to a PaymentRequest URI; the
@@ -627,8 +629,8 @@ def request_rules(uri, network, caps, max_payments, max_zat):
     total, out = 0, []
     for i in sorted(pays):
         p = pays[i]
-        payee_rules(p["address"], network)
-        assert caps & CAP_NU63, "OrchardNeedsNu63: %s" % p["address"]
+        public = payee_rules(p["address"], network) == "transparent"
+        assert public or caps & CAP_NU63, "OrchardNeedsNu63: %s" % p["address"]
         assert "amount" in p, "AmountMissing"
         assert p["amount"] >= 1, "AmountZero"
         if "label" in p:
@@ -637,7 +639,8 @@ def request_rules(uri, network, caps, max_payments, max_zat):
             shown_name_rules(p["message"])
         memo = memo_text(p["memo"]) if "memo" in p else None
         total += p["amount"]
-        out.append(Payment(p["address"].lower(), p["amount"], p.get("label"), p.get("message") or None, memo))
+        address = p["address"] if public else p["address"].lower()
+        out.append(Payment(address, p["amount"], p.get("label"), p.get("message") or None, memo, public))
     assert total <= max_zat and total <= MAX_MONEY_ZAT, "AmountOverMax %d > %d" % (total, max_zat)
     return out
 

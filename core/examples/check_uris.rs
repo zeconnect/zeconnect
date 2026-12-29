@@ -1,5 +1,6 @@
 //! Reads JSON lines {uri, network, caps, max_payments, max_zat} on stdin and
-//! writes, for each, `ok` or the error `payment::check_request` returns, for
+//! writes, for each, `ok` and each payee's kind (`t` transparent, `o` Orchard)
+//! or the error `payment::check_request` returns, for
 //! the URI differential lane (diff/uri_fuzz.py).
 //!
 //! cargo run --example check_uris < cases.jsonl
@@ -22,7 +23,7 @@ fn main() {
             v["max_payments"].as_u64().unwrap() as u16,
         );
         match r {
-            Ok(_) => println!("ok"),
+            Ok(p) => println!("ok {}", p.iter().map(|p| if p.transparent { 't' } else { 'o' }).collect::<String>()),
             Err(e) => println!("{e:?}"),
         }
     }

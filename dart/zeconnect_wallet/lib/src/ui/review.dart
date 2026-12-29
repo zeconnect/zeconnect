@@ -553,6 +553,10 @@ class _PayeeState extends State<_Payee> {
                 child: Text(_full ? s.showShortAddress : s.showFullAddress),
               ),
             ),
+            if (p.transparent) ...[
+              _Notice(text: s.payeeIsPublic, key: ZeconnectKeys.payeePublic(widget.index)),
+              const SizedBox(height: 8),
+            ],
             if (p.memo case final memo?) ...[
               Text(s.memo, style: t.textTheme.labelMedium),
               SelectableText(memo, key: ZeconnectKeys.payeeMemo(widget.index), style: t.textTheme.bodyMedium),

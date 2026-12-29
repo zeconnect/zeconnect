@@ -177,7 +177,7 @@ impl Run {
             return;
         }
         let expires = if self.lifecycle() { NOW + 900 } else { 0 };
-        let spec = PaymentSpec { address: orchard(payee), amount_zat, label: None };
+        let spec = PaymentSpec { address: orchard(payee), amount_zat, label: None, transparent: false };
         let a = &mut self.sides[APP];
         let out = a.s.request_payment(&[spec], expires, &mut a.rng).map(|(_, o)| o);
         self.sent(APP, T_PAYMENT_REQUEST, out);

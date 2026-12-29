@@ -404,16 +404,16 @@
       "address": "t1HxutHFt2Sejz7fs92wFVAbsFM7NDjsBG6",
       "name": "transparent p2pkh address",
       "network": 0,
-      "outcome": "NotShielded",
-      "sent": null,
+      "outcome": "transparent",
+      "sent": "t1HxutHFt2Sejz7fs92wFVAbsFM7NDjsBG6",
       "session": "NotShielded"
     },
     {
       "address": "t3JevopkKaLy85HNJG8bqunxoPsQ5o8GRya",
       "name": "transparent p2sh address",
       "network": 0,
-      "outcome": "NotShielded",
-      "sent": null,
+      "outcome": "transparent",
+      "sent": "t3JevopkKaLy85HNJG8bqunxoPsQ5o8GRya",
       "session": "NotShielded"
     },
     {
@@ -868,16 +868,16 @@
       "address": "tmBGbGFCAGzzZKynp1TD1xVFnmLthXdapG6",
       "name": "transparent p2pkh address",
       "network": 1,
-      "outcome": "NotShielded",
-      "sent": null,
+      "outcome": "transparent",
+      "sent": "tmBGbGFCAGzzZKynp1TD1xVFnmLthXdapG6",
       "session": "NotShielded"
     },
     {
       "address": "t2873udJLJhQopbsYPZZv558cRNKmTQoqTa",
       "name": "transparent p2sh address",
       "network": 1,
-      "outcome": "NotShielded",
-      "sent": null,
+      "outcome": "transparent",
+      "sent": "t2873udJLJhQopbsYPZZv558cRNKmTQoqTa",
       "session": "NotShielded"
     },
     {
@@ -1332,16 +1332,16 @@
       "address": "tmCjXKNe38tpsXbiKD9B3a9ExgMbDM6dSvH",
       "name": "transparent p2pkh address",
       "network": 2,
-      "outcome": "NotShielded",
-      "sent": null,
+      "outcome": "transparent",
+      "sent": "tmCjXKNe38tpsXbiKD9B3a9ExgMbDM6dSvH",
       "session": "NotShielded"
     },
     {
       "address": "t29ZyxkkDAbF82Do3bFXwgj7nLP2HDaeFzx",
       "name": "transparent p2sh address",
       "network": 2,
-      "outcome": "NotShielded",
-      "sent": null,
+      "outcome": "transparent",
+      "sent": "t29ZyxkkDAbF82Do3bFXwgj7nLP2HDaeFzx",
       "session": "NotShielded"
     },
     {

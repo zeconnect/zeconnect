@@ -22,6 +22,9 @@ pub struct PaymentSpec {
     pub amount_zat: u64,
     /// Who is paid, as the wallet's approval screen shows it (ZIP 321 `label`).
     pub label: Option<String>,
+    /// Allows `address` to be transparent, which makes the payment public.
+    /// Without it only an Orchard receiver is accepted (§6.2 rule 1).
+    pub transparent: bool,
 }
 
 /// A payee that passed every rule: everything the request says of it that
@@ -37,6 +40,9 @@ pub struct CheckedPayment {
     /// The app's text for the payer (ZIP 321 `message`), sent to nobody.
     /// None for no message and an empty one.
     pub message: Option<String>,
+    /// `address` is transparent: the approval screen says that the address
+    /// and the amount are public (§6.2 rule 13).
+    pub transparent: bool,
 }
 
 /// §6.2 rule 8: 1..=96 bytes of UTF-8, held to [`check_shown_name`].
@@ -160,22 +166,35 @@ fn check_memo(memo: &MemoBytes) -> Result<Option<String>, Error> {
     Ok(Some(text))
 }
 
-/// Accepts a Unified Address with an Orchard receiver (typecode 0x03); every
-/// other address kind is unsupported. A Sapling address and a Unified
-/// Address whose only shielded receiver is Sapling are refused: from NU8 no
-/// transaction may move value into the Sapling pool from outside it
-/// (ZIP 219), so a payer holding Orchard or Ironwood funds cannot pay one.
-struct Orchard;
+/// What rule 1 of §6.2 accepts: a Unified Address with an Orchard receiver
+/// (typecode 0x03), or a P2PKH or P2SH address. Every other address kind is
+/// unsupported. A Sapling address and a Unified Address whose only shielded
+/// receiver is Sapling are refused: from NU8 no transaction may move value
+/// into the Sapling pool from outside it (ZIP 219), so a payer holding
+/// Orchard or Ironwood funds cannot pay one.
+#[derive(PartialEq, Eq)]
+enum Payable {
+    Orchard,
+    Transparent,
+}
 
-impl TryFromAddress for Orchard {
+impl TryFromAddress for Payable {
     type Error = &'static str;
+
+    fn try_from_transparent_p2pkh(_: NetworkType, _: [u8; 20]) -> Result<Self, ConversionError<Self::Error>> {
+        Ok(Payable::Transparent)
+    }
+
+    fn try_from_transparent_p2sh(_: NetworkType, _: [u8; 20]) -> Result<Self, ConversionError<Self::Error>> {
+        Ok(Payable::Transparent)
+    }
 
     fn try_from_unified(
         _: NetworkType,
         ua: unified::Address,
     ) -> Result<Self, ConversionError<Self::Error>> {
         if ua.items().iter().any(|r| matches!(r, Receiver::Orchard(_))) {
-            Ok(Orchard)
+            Ok(Payable::Orchard)
         } else {
             Err(ConversionError::User("no Orchard receiver"))
         }
@@ -190,28 +209,30 @@ fn network_type(n: Network) -> NetworkType {
     }
 }
 
-/// Refuses anything but a Unified Address with an Orchard receiver on
-/// `network`. Whitespace around `addr` is ignored and an all-uppercase
-/// address is its lowercase form (ZIP 316); [`ZcashAddress::encode`] of the
-/// result is the address as it is sent and shown: lowercase, with the
+/// Rules 1, 2 and 7 of §6.2 for one payee: the address, and whether it is
+/// transparent. A transparent one is refused as [`Error::NotShielded`] unless
+/// `transparent` allows it. An Orchard receiver is paid only by a wallet that
+/// declared `nu63`.
+///
+/// Whitespace around `addr` is ignored and an all-uppercase Unified Address is
+/// its lowercase form (ZIP 316); [`ZcashAddress::encode`] of the result is the
+/// address as it is sent and shown: a Unified Address in lowercase, with the
 /// revision and prefix (`u`, `zu`, `tu`) it was given in.
-pub fn check_address(addr: &str, network: Network) -> Result<ZcashAddress, Error> {
+pub fn check_payee(
+    addr: &str,
+    network: Network,
+    nu63: bool,
+    transparent: bool,
+) -> Result<(ZcashAddress, bool), Error> {
     let parsed = ZcashAddress::try_from_encoded(addr).map_err(|_| Error::NotShielded)?;
-    match parsed.clone().convert_if_network::<Orchard>(network_type(network)) {
-        Ok(Orchard) => Ok(parsed),
+    match parsed.clone().convert_if_network::<Payable>(network_type(network)) {
+        Ok(Payable::Orchard) if nu63 => Ok((parsed, false)),
+        Ok(Payable::Orchard) => Err(Error::OrchardNeedsNu63),
+        Ok(Payable::Transparent) if transparent => Ok((parsed, true)),
+        Ok(Payable::Transparent) => Err(Error::NotShielded),
         Err(ConversionError::IncorrectNetwork { .. }) => Err(Error::WrongNetwork),
         Err(_) => Err(Error::NotShielded),
     }
-}
-
-/// Rules 1, 2 and 7 of §6.2 for one payee. Every payable address has an
-/// Orchard receiver, so it goes only to a wallet that declared `nu63`.
-pub fn check_payee(addr: &str, network: Network, nu63: bool) -> Result<ZcashAddress, Error> {
-    let parsed = check_address(addr, network)?;
-    if !nu63 {
-        return Err(Error::OrchardNeedsNu63);
-    }
-    Ok(parsed)
 }
 
 /// Refuses more payments than a wallet that declared `max_payments` takes
@@ -292,7 +313,7 @@ pub fn check_request(
     let mut out = Vec::with_capacity(payments.len());
     for p in payments.values() {
         let address = p.recipient_address().encode();
-        check_payee(&address, network, nu63)?;
+        let (_, transparent) = check_payee(&address, network, nu63, true)?;
         let amount = p.amount().ok_or(Error::Amount("missing amount"))?.into_u64();
         if amount == 0 {
             return Err(Error::Amount("zero amount"));
@@ -307,7 +328,7 @@ pub fn check_request(
         }
         let memo = p.memo().map(check_memo).transpose()?.flatten();
         total = total.checked_add(amount).ok_or(Error::Amount("total overflows"))?;
-        out.push(CheckedPayment { address, amount_zat: amount, label, memo, message });
+        out.push(CheckedPayment { address, amount_zat: amount, label, memo, message, transparent });
     }
     if total > max_zat || total > MAX_MONEY_ZAT {
         return Err(Error::Amount("total above limit"));
@@ -333,7 +354,7 @@ pub fn build_request(
     check_count(specs.len(), max_payments)?;
     let mut payments = Vec::with_capacity(specs.len());
     for s in specs {
-        let addr = check_payee(&s.address, network, nu63)?;
+        let (addr, _) = check_payee(&s.address, network, nu63, s.transparent)?;
         if s.amount_zat == 0 {
             return Err(Error::Amount("zero amount"));
         }

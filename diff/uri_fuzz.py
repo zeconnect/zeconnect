@@ -126,10 +126,10 @@ ERRORS = {
 
 
 def verdict(c):
-    """"ok", or the refusal as the core names it; and connect_ref's reason."""
+    """"ok" and each payee's kind, t for transparent and o for Orchard, or the refusal as the core names it; and connect_ref's reason."""
     try:
-        ref.request_rules(c["uri"], c["network"], c["caps"], c["max_payments"], c["max_zat"])
-        return "ok", ""
+        pays = ref.request_rules(c["uri"], c["network"], c["caps"], c["max_payments"], c["max_zat"])
+        return "ok " + "".join("t" if p.public else "o" for p in pays), ""
     except ref.Zip321 as e:
         return "TooLarge" if str(e) == "ZIP321 TooLarge" else "Malformed", str(e)[:60]
     except AssertionError as e:
@@ -143,18 +143,22 @@ def check(cases_path, rust_path):
     cases = [json.loads(l) for l in open(cases_path)]
     rust = open(rust_path).read().split("\n")[:len(cases)]
     assert len(rust) == len(cases), "verdict count"
-    bad, seen = [], {}
+    bad, seen, kinds = [], {}, {}
     for c, r in zip(cases, rust):
         py, why = verdict(c)
         rs = r.split("(")[0] if r.startswith(("Malformed(", "Memo(")) else r
-        seen[rs] = seen.get(rs, 0) + 1
+        word = "ok" if rs.startswith("ok ") else rs
+        seen[word] = seen.get(word, 0) + 1
+        for kind in rs[3:] if word == "ok" else "":
+            kinds[kind] = kinds.get(kind, 0) + 1
         if py != rs:
             bad.append((c["uri"][-120:], "python %s: %s" % (py, why), "rust %s" % r))
     for b in bad[:12]:
         print(*b, sep="\n  ")
     print("uri cases: %d, accepted by both %d, disagreements %d" % (len(cases), seen.get("ok", 0), len(bad)))
     print("  " + ", ".join("%s %d" % kv for kv in sorted(seen.items())))
-    missing = [e for e in ERRORS.values() if e not in seen]
+    print("  payees accepted: " + ", ".join("%s %d" % kv for kv in sorted(kinds.items())))
+    missing = [e for e in ERRORS.values() if e not in seen] + [k for k in "ot" if k not in kinds]
     assert not missing, "no case reaches %s" % missing
     sys.exit(1 if bad else 0)
 

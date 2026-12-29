@@ -281,11 +281,15 @@ pub struct PaymentSpec {
     /// Who is paid, for the wallet's approval screen (ZIP 321 `label`):
     /// 1..=96 bytes of UTF-8, no control or bidi-override character.
     pub label: Option<String>,
+    /// Allows a transparent `address`, whose payment is public on the chain.
+    /// Without it such an address is refused as `NotShielded` (§6.2 rule 1).
+    #[uniffi(default = false)]
+    pub transparent: bool,
 }
 
 impl From<PaymentSpec> for core::payment::PaymentSpec {
     fn from(p: PaymentSpec) -> Self {
-        Self { address: p.address, amount_zat: p.amount_zat, label: p.label }
+        Self { address: p.address, amount_zat: p.amount_zat, label: p.label, transparent: p.transparent }
     }
 }
 
@@ -301,12 +305,16 @@ pub struct CheckedPayment {
     pub memo: Option<String>,
     /// The app's text for the payer, sent to nobody. `None` for none.
     pub message: Option<String>,
+    /// The address is transparent: the approval screen says that the address
+    /// and the amount are public on the chain (rule 13).
+    #[uniffi(default = false)]
+    pub transparent: bool,
 }
 
 impl From<core::payment::CheckedPayment> for CheckedPayment {
     fn from(p: core::payment::CheckedPayment) -> Self {
-        let core::payment::CheckedPayment { address, amount_zat, label, memo, message } = p;
-        Self { address, amount_zat, label, memo, message }
+        let core::payment::CheckedPayment { address, amount_zat, label, memo, message, transparent } = p;
+        Self { address, amount_zat, label, memo, message, transparent }
     }
 }
 
@@ -314,6 +322,8 @@ impl From<core::payment::CheckedPayment> for CheckedPayment {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CheckedPayee {
     pub address: String,
+    /// The address is transparent, so a payment to it is public on the chain.
+    pub transparent: bool,
 }
 
 /// What a wallet's record says became of a request (§6.4).
@@ -1793,12 +1803,25 @@ pub fn single_payee_uri(payment: PaymentSpec, network: Network) -> Result<String
     Ok(core::payment::single_payee_uri(&payment.into(), network.into())?)
 }
 
-/// §6.2 rules 1, 2 and 7 for one address: a Unified Address with an
-/// Orchard receiver, on `network`, paid only when `nu63` (the paired
-/// wallet's declaration). Sapling-only addresses are refused (ZIP 219).
+/// §6.2 rules 1, 2 and 7 for one address on `network`: a Unified Address with
+/// an Orchard receiver, paid only when `nu63` (the paired wallet's
+/// declaration). Any other address is refused as `NotShielded`, a transparent
+/// one too; `check_any_payee` takes it.
 #[uniffi::export]
 pub fn check_payee(address: String, network: Network, nu63: bool) -> Result<CheckedPayee> {
-    Ok(CheckedPayee { address: core::payment::check_payee(&address, network.into(), nu63)?.encode() })
+    checked_payee(&address, network, nu63, false)
+}
+
+/// `check_payee`, and also a transparent P2PKH or P2SH address, which the
+/// answer marks.
+#[uniffi::export]
+pub fn check_any_payee(address: String, network: Network, nu63: bool) -> Result<CheckedPayee> {
+    checked_payee(&address, network, nu63, true)
+}
+
+fn checked_payee(address: &str, network: Network, nu63: bool, transparent: bool) -> Result<CheckedPayee> {
+    let (address, transparent) = core::payment::check_payee(address, network.into(), nu63, transparent)?;
+    Ok(CheckedPayee { address: address.encode(), transparent })
 }
 
 /// SWAP §2 rules 2-4 and the message's field lengths for one swap payment:

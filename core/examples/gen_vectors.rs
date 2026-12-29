@@ -156,6 +156,7 @@ fn case(i: u32, lifecycle: bool) -> Value {
             address: payee(seed[5].wrapping_add(j as u8)),
             amount_zat: (amount / n_payments as u64).max(1),
             label: if j == 0 { label.clone() } else { None },
+            transparent: false,
         })
         .collect();
     let k = (i - i / 4) as usize;

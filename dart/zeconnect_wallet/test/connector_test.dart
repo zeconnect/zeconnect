@@ -717,6 +717,28 @@ void main() {
     expect((await nextRequest(w)).payments.single.address, orchardSaplingUa4);
   });
 
+  test('a transparent payee the app allowed arrives marked, and stays marked when restored', () async {
+    final (w, app, st) = await paired(queries: true);
+    for (final t in [p2pkhPayee, p2shPayee]) {
+      expect(() => app.session!.requestPayment([PaymentSpec(address: t, amountZat: 1, label: null)], 0),
+          throwsA(isA<ConnectErrorExceptionNotShielded>()));
+    }
+    await app.request([
+      const PaymentSpec(address: orchardUa2, amountZat: 5000, label: null, transparent: true),
+      const PaymentSpec(address: p2pkhPayee, amountZat: 6000, label: 'Shop', transparent: true),
+      const PaymentSpec(address: p2shPayee, amountZat: 7000, label: null, transparent: true),
+    ]);
+    List<(String, bool)> marks(WalletConnector c) =>
+        [for (final p in c.requests.single.payments) (p.address, p.transparent)];
+    const want = [(orchardUa2, false), (p2pkhPayee, true), (p2shPayee, true)];
+    await nextRequest(w);
+    expect(marks(w), want);
+    w.dispose();
+    final again = connector(st, queries: true);
+    await again.open();
+    expect(marks(again), want);
+  });
+
   test('a regtest wallet pairs and is asked on regtest only', () async {
     final (w, app, _) = await paired(network: Network.regtest);
     expect(app.session!.info().wallet.network, Network.regtest);
@@ -1195,7 +1217,7 @@ void main() {
   group('a restored request the rules now refuse', () {
     /// A stored session with one waiting request per payee list, its payees
     /// as saved replaced by [saved]: what an earlier release left behind.
-    Future<(AppDriver, MemoryWalletStore, List<Uint8List>)> stored(List<List<String>> saved) async {
+    Future<(AppDriver, MemoryWalletStore, List<Uint8List>)> stored(List<List<String>> saved, {bool? marked}) async {
       final (w, app, st) = await paired(queries: true);
       final ids = <Uint8List>[];
       for (var i = 0; i < saved.length; i++) {
@@ -1212,6 +1234,7 @@ void main() {
       for (final (i, r) in (j['requests'] as List).indexed) {
         for (final (k, p) in (r['payments'] as List).indexed) {
           p['address'] = saved[i][k];
+          if (marked != null) p['transparent'] = marked;
         }
       }
       return (app, MemoryWalletStore()..bytes = utf8.encode(jsonEncode(j)), ids);
@@ -1229,6 +1252,20 @@ void main() {
           requestStatus: status ?? (_) async => const RequestReport(RequestState.unknown),
           txStatus: (ids) async => [for (final _ in ids) TxReport.unread],
         );
+
+    test('a payee saved with the wrong mark is not offered', () async {
+      for (final (marked, passes) in [(false, orchardUa2), (true, p2pkhPayee)]) {
+        final (_, st, ids) = await stored([
+          [p2pkhPayee],
+          [orchardUa2],
+        ], marked: marked);
+        final w = restored(st);
+        await w.open();
+        expect(w.requests.map((r) => (r.requestIdHex, r.payments.single.address)),
+            [(hexOf(ids[passes == p2pkhPayee ? 0 : 1]), passes)]);
+        w.dispose();
+      }
+    });
 
     test('is not offered and is answered; one that still passes waits for the person', () async {
       final (app, st, ids) = await stored([

@@ -40,8 +40,8 @@ implementation repository [^zeconnect] (see [Reference Implementation](#referenc
 
 # Abstract
 
-zeconnect lets an app that holds no Zcash key ask a Zcash wallet for shielded
-payments and learn what became of them.
+zeconnect lets an app that holds no Zcash key ask a Zcash wallet for payments
+and learn what became of them.
 
 The app shows a one-time offer, as a QR code or, on the same device, through an
 Android intent or an iOS Universal Link. The two run a handshake that follows
@@ -50,11 +50,13 @@ ML-KEM-768). The person confirms the pairing by comparing a six-digit code or,
 on one device, by approving it in the wallet.
 
 The app then sends ZIP 321 [^zip-0321] payment requests, and the wallet returns
-results and status. One request can pay several recipients in one shielded
-transaction. The wallet alone approves, builds, proves, signs and broadcasts. It
-pays only Orchard receivers, into the Ironwood pool. An optional extension,
-`docs/ACCESS.md` in the reference implementation repository [^zeconnect], lets an
-app ask for an address, a sign-in or a view of transactions.
+results and status. One request can pay several recipients in one transaction.
+The wallet alone approves, builds, proves, signs and broadcasts. It pays Orchard
+receivers, into the Ironwood pool, and transparent addresses. The app chooses
+the address, and the wallet marks a transparent payment as public. An optional
+extension, `docs/ACCESS.md` in the reference implementation repository
+[^zeconnect], lets an app ask for an address, a sign-in or a view of
+transactions.
 
 Messages are end-to-end encrypted frames of 4096 bytes. A mailbox directory
 holds them, reached through an Oblivious HTTP relay. When different parties run
@@ -104,9 +106,10 @@ This section is an overview. §8 states the limits in detail.
   another pool make the amount that crosses public [^zip-0318]. A transaction's
   number of Actions is public, and one that pays n recipients has at least n
   outputs. The chain and each payee therefore see an upper bound on how many
-  people a request paid. Only the optional swap extension
-  [^draft-keerthi-chandan-zeconnect-swaps] makes a paired wallet pay a
-  transparent output.
+  people a request paid. A payment to a transparent address, and the deposit of
+  the optional swap extension [^draft-keerthi-chandan-zeconnect-swaps], publish
+  the recipient and the amount. Everybody paid by the same transaction knows its
+  id and can see that part of it.
 - **Quantum adversary.** Session keys, rekeys and Oblivious HTTP all use X-Wing.
   Traffic recorded today stays confidential while ML-KEM-768 holds. The payment
   on chain has only the protection of Zcash's own cryptography.
@@ -117,10 +120,12 @@ This section is an overview. §8 states the limits in detail.
 - The app needs no Zcash key, neither spending nor viewing (§6.2, §6.3).
 - The app learns the outcome of each request, or that it is in doubt (§6.3,
   §6.4, §6.5).
-- One request pays several recipients in one shielded transaction, and never
+- One request pays several recipients in one transaction, and never
   travels as a plain `zcash:` URI (§6.2 rules 4, 5, 9 and 10).
-- Only Orchard receivers are paid, never Sapling, transparent or TEX ones (§6.2
-  rules 1, 7 and 9).
+- Orchard receivers and transparent P2PKH and P2SH addresses are paid, never
+  Sapling or TEX ones (§6.2 rules 1, 7 and 9).
+- A payment is public only when the app asked for a transparent address and the
+  person approved it as public (§6.2 rules 1 and 13).
 - Pairing takes one offer and no account (§2, §2.1, §2.2).
 - The person confirms each pairing, which exposes a party that saw or replaced
   the offer (§2.2, §4.4, §4.5; limits in §8).
@@ -975,16 +980,25 @@ In addition:
 The sender keeps these rules, and the receiver re-checks them before it shows
 anything:
 
-1. **Orchard only.** Every recipient address MUST be a Unified Address whose
-   receivers include an Orchard (typecode `0x03`) receiver. Transparent
-   addresses, TEX addresses (ZIP 320 [^zip-0320]), Sapling addresses, Unified
-   Addresses whose only shielded receiver is Sapling (`0x02`), and Unified
-   Addresses with no shielded receiver MUST be refused: from NU8 activation no
-   wallet may move value into the Sapling pool from outside it (ZIP 219
-   [^zip-0219]). The receiver typecodes of the decoded address decide, never its
-   string prefix. The URI carries the address in lowercase, with the revision
-   and prefix it was given in and nothing beside it. The text before the URI's
-   query MUST be ASCII letters and digits only.
+1. **Address.** Every recipient address MUST be one of:
+   - a Unified Address whose receivers include an Orchard (typecode `0x03`)
+     receiver;
+   - a **transparent address**: a P2PKH or P2SH address in Base58Check (§6.1).
+
+   Every other address MUST be refused: TEX addresses (ZIP 320 [^zip-0320]),
+   which one transaction from shielded funds cannot pay; Sapling addresses and
+   Unified Addresses whose only shielded receiver is Sapling (`0x02`), because
+   from NU8 activation no wallet may move value into the Sapling pool from
+   outside it (ZIP 219 [^zip-0219]); and Unified Addresses with no shielded
+   receiver. The decoded address decides, never its string prefix.
+
+   A wallet MUST NOT refuse a request because a recipient is transparent. An
+   implementation of A MUST refuse a transparent address unless its caller
+   allowed one for that payment, so that no payment is public by accident.
+
+   The URI carries a Unified Address in lowercase, with the revision and prefix
+   it was given in, a transparent address as it was given, and nothing beside
+   either. The text before the URI's query MUST be ASCII letters and digits only.
 2. **Network.** Every address MUST be for the network in WalletHello.
 3. **Amounts.** Every payment MUST carry an amount of at least 1 zatoshi.
    Amounts are integer zatoshi. Their sum MUST NOT exceed `max_zat` or
@@ -1001,17 +1015,17 @@ anything:
    (line feed) also allowed, and not blank as rule 8 defines it, a line feed
    counting as blank. A memo of any other form, or one that breaks this, or
    whose base64url text has unused bits that are not zero, MUST be refused with
-   the whole request. The ZIP 302 "no memo" encoding and an empty text are no
-   memo. An empty `message` is no message.
+   the whole request. So MUST a `memo` parameter, also an empty one, on a
+   payment to a transparent address (ZIP 321). Otherwise the ZIP 302 "no memo"
+   encoding and an empty text are no memo. An empty `message` is no message.
 7. **Orchard receivers need `nu63`.** A request MUST NOT include a payee whose
    address has an Orchard receiver (typecode `0x03`) unless the wallet's
-   WalletHello set `nu63`. By rule 1, a wallet that did not set `nu63` is
-   therefore sent no payment request. A wallet that set `nu63` MUST pay an
-   Orchard receiver into the Ironwood pool and MUST NOT pay any external
-   receiver in the Orchard pool after NU6.3 activation (ZIP 326 [^zip-0326]).
-   For a Unified Address with both Orchard and Sapling receivers it MUST pay the
-   Orchard receiver and MUST NOT pay the Sapling one. Each payee is checked in
-   paramindex order, rules 1 and 2 before the others.
+   WalletHello set `nu63`. A transparent address does not need it. A wallet that
+   set `nu63` MUST pay an Orchard receiver into the Ironwood pool and MUST NOT
+   pay any external receiver in the Orchard pool after NU6.3 activation (ZIP 326
+   [^zip-0326]). For a Unified Address with both Orchard and Sapling receivers
+   it MUST pay the Orchard receiver and MUST NOT pay the Sapling one. Each payee
+   is checked in paramindex order, rules 1 and 2 before the others.
 8. **Labels and shown text.** A payment MAY carry a ZIP 321 `label`: who is
    paid, for the wallet's approval screen. Decoded, it MUST be 1..=96 bytes of
    UTF-8, MUST NOT be blank and MUST NOT contain a barred character. In
@@ -1061,13 +1075,14 @@ anything:
 9. **Exact outputs.** A wallet that accepts a request MUST pay exactly its
    payments in one transaction: one output per payment, each address the amount
    the request gives it, paid to the Orchard receiver of its Unified Address in
-   the Ironwood pool and never to another receiver. It MUST NOT merge, split or
-   re-route a payment or change its amount, and MUST NOT add an output other than
-   change to the wallet's own account and the zero-value outputs that pad a
-   shielded bundle. Beyond that the wallet spends only the fee. A wallet that
-   cannot build that transaction (a fee rule, a missing pool, too many outputs)
-   MUST refuse the whole request (§6.3 status 2) and builds nothing else in its
-   place.
+   the Ironwood pool or to its transparent address, and never to another
+   receiver. It MUST NOT merge, split or re-route a payment or change its
+   amount, and MUST NOT add an output other than change to the wallet's own
+   account and the zero-value outputs that pad a shielded bundle. Beyond that
+   the wallet spends only the fee. A wallet that cannot build that transaction
+   (a fee rule, a missing pool, too many outputs, a transparent output too small
+   for the network to relay) MUST refuse the whole request (§6.3 status 2) and
+   builds nothing else in its place.
 10. **Payment limit.** A request MUST NOT carry more payments than a
     WalletHello's `max_payments`, when it is present. A splits more payments
     into several requests, grouped as it chooses. Each request is paid by its
@@ -1091,6 +1106,8 @@ anything:
     - for every payment, the amount, the address (shortened only where the whole
       address can be opened from the same screen), the label as A's name for the
       payee, and the whole memo and ZIP 321 `message`;
+    - for every payment to a transparent address, that its address and amount
+      are public on the chain;
     - for the request, the total, the fee, and `app_name` as a name the app gave
       itself.
 
@@ -1424,7 +1441,7 @@ the offer, the handshake and the frame format. Message types inside a session
 are added under a WalletHello capability:
 
 - `multiRecipient` gates a request with several payments, and `nu63` every
-  payment request.
+  payment to an Orchard receiver.
 - `maxPayments` adds a WalletHello field and limits requests (§6.2 rule 10).
 - `swaps` gates 0x16, and `queries` gates 0x12 and 0x14. A wallet that did not
   set `queries` MUST refuse them.
@@ -1600,13 +1617,13 @@ that follows Ironwood is added the same way.
   scheme (§2.1).
 - **A directory that keeps no record of deleted ids.** The session already
   refuses replays (§3), and the directory would have to remember every id.
-- **Orchard receivers only.** From NU8 a payer holding Orchard or Ironwood funds
+- **No Sapling recipients.** From NU8 a payer holding Orchard or Ironwood funds
   cannot pay a Sapling-only payee (ZIP 219 [^zip-0219]). One such payee would
   make a whole request unpayable.
-- **No transparent recipients.** A transparent output publishes its recipient
-  and amount. The person can pay such a payee from the wallet itself. An
-  extension under its own capability can add one, as swaps do
-  [^draft-keerthi-chandan-zeconnect-swaps].
+- **Transparent recipients by choice.** Some payees have only a transparent
+  address. The app allows one for each payment and the wallet says it is public,
+  so both the app and the person choose it. Every wallet takes them, so an app
+  need not ask which one does.
 - **Status and amount in one answer.** Both are read in one pass of the wallet's
   history, so they cannot disagree (§6.5).
 

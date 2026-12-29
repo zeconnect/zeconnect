@@ -66,7 +66,7 @@ def test_memo_text_is_exposed_with_the_message():
         assert memo_of(text.encode() + b"\x00") == text
         assert memo_of(text.encode().ljust(512, b"\x00")) == text
     p = pays(uri(b"rent", "for%20May"))[0]
-    assert p == (UA, 100_000, None, "for May", "rent")
+    assert p == (UA, 100_000, None, "for May", "rent", False)
     p = pays(uri())[0]
     assert (p.message, p.memo) == (None, None)
     assert pays(uri(message=""))[0].message is None

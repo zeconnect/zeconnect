@@ -55,8 +55,7 @@ pub struct Paired {
     pub network: String,
     #[wasm_bindgen(js_name = multiRecipient)]
     pub multi_recipient: bool,
-    /// Orchard receivers may be paid (§6.2 rule 7). Every payee has one
-    /// (rule 1), so a wallet without it takes no payment request.
+    /// Orchard receivers may be paid (§6.2 rule 7).
     pub nu63: bool,
     /// The wallet answers `queryRequestStatus`.
     pub queries: bool,
@@ -176,9 +175,10 @@ impl AppPairing {
     }
 }
 
-/// One payee of a request (§6.2): a Unified Address with an Orchard
-/// receiver, an amount in zatoshi, and an optional label for the wallet's
-/// approval screen.
+/// One payee of a request (§6.2): an address, an amount in zatoshi, and an
+/// optional label for the wallet's approval screen. The address is a Unified
+/// Address with an Orchard receiver or, when `transparent` is true, also a
+/// transparent address, whose payment is public on the chain.
 #[wasm_bindgen]
 pub struct Payee {
     inner: core::payment::PaymentSpec,
@@ -187,8 +187,9 @@ pub struct Payee {
 #[wasm_bindgen]
 impl Payee {
     #[wasm_bindgen(constructor)]
-    pub fn new(address: String, amount_zat: u64, label: Option<String>) -> Payee {
-        Payee { inner: core::payment::PaymentSpec { address, amount_zat, label } }
+    pub fn new(address: String, amount_zat: u64, label: Option<String>, transparent: Option<bool>) -> Payee {
+        let transparent = transparent.unwrap_or(false);
+        Payee { inner: core::payment::PaymentSpec { address, amount_zat, label, transparent } }
     }
 }
 

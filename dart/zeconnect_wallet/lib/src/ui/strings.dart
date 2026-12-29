@@ -130,6 +130,9 @@ class ZeconnectStrings {
   String messageFrom(String app) => 'Message from $app';
   String get showFullAddress => 'Show full address';
   String get showShortAddress => 'Show less';
+
+  /// A payee with a transparent address (§6.2 rule 13).
+  String get payeeIsPublic => 'Public: anyone can see this address and the amount on the Zcash chain.';
   String get networkFee => 'Network fee';
   String get total => 'Total';
   String get workingOutFee => 'Working out the fee…';

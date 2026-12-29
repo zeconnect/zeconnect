@@ -88,13 +88,17 @@ fn frame_raw(hrp: &str, pad_hrp: &str, mut raw: Vec<u8>) -> String {
     bech32::encode::<bech32::Bech32m>(bech32::Hrp::parse(hrp).unwrap(), &jumbled).unwrap()
 }
 
-/// The core's outcome for `addr` checked against `n`. Every payable
-/// address has an Orchard receiver, so it needs `nu63` (§6.2 rules 1, 7).
+/// The core's outcome for `addr` checked against `n`: an Orchard receiver
+/// needs `nu63`, a transparent address the caller's leave (§6.2 rules 1, 7).
 fn outcome(addr: &str, n: Network) -> &'static str {
-    match check_payee(addr, n, true) {
-        Ok(_) => match check_payee(addr, n, false) {
+    match check_payee(addr, n, true, true) {
+        Ok((_, false)) => match check_payee(addr, n, false, true) {
             Err(Error::OrchardNeedsNu63) => "orchard",
             other => panic!("{addr}: {other:?} without nu63"),
+        },
+        Ok((_, true)) => match check_payee(addr, n, true, false) {
+            Err(Error::NotShielded) => "transparent",
+            other => panic!("{addr}: {other:?} not allowed"),
         },
         Err(Error::NotShielded) => "NotShielded",
         Err(Error::WrongNetwork) => "WrongNetwork",
@@ -115,7 +119,7 @@ fn session(addr: &str, n: Network) -> &'static str {
 /// The address the wallet reads from a request built for `addr`, and from
 /// one that carries `addr` itself.
 fn sent(addr: &str, n: Network) -> String {
-    let spec = PaymentSpec { address: addr.into(), amount_zat: 1, label: None };
+    let spec = PaymentSpec { address: addr.into(), amount_zat: 1, label: None, transparent: true };
     let built = build_request(&[spec], n, MAX_MONEY_ZAT, false, true, 0).unwrap();
     let read = |uri: &str| check_request(uri, n, MAX_MONEY_ZAT, false, true, 0).unwrap().remove(0).address;
     let address = read(&built);
@@ -226,8 +230,8 @@ fn main() {
                 frame(hrp, hrp, &[t(b)])
             }, "WrongNetwork"),
             // Base58Check, whose prefixes regtest shares with test
-            ("transparent p2pkh address", ZcashAddress::from_transparent_p2pkh(net_type(n), [b + 1; 20]).encode(), "NotShielded"),
-            ("transparent p2sh address", ZcashAddress::from_transparent_p2sh(net_type(n), [b + 1; 20]).encode(), "NotShielded"),
+            ("transparent p2pkh address", ZcashAddress::from_transparent_p2pkh(net_type(n), [b + 1; 20]).encode(), "transparent"),
+            ("transparent p2sh address", ZcashAddress::from_transparent_p2sh(net_type(n), [b + 1; 20]).encode(), "transparent"),
             ("sprout address", ZcashAddress::from_sprout(net_type(n), [b + 1; 64]).encode(), "NotShielded"),
             ("transparent p2pkh address on another network", ZcashAddress::from_transparent_p2pkh(net_type(b58_other), [b + 1; 20]).encode(), "WrongNetwork"),
             ("sprout address on another network", ZcashAddress::from_sprout(net_type(b58_other), [b + 1; 64]).encode(), "WrongNetwork"),
@@ -239,13 +243,15 @@ fn main() {
         for (name, addr, want) in cases {
             let got = outcome(&addr, n);
             assert_eq!(got, want, "{name}: {addr}");
-            let sent = (got == "orchard").then(|| sent(&addr, n));
-            assert!(sent.as_ref().is_none_or(|s| *s == addr.to_lowercase()), "{name}: {addr} sent as {sent:?}");
+            let sent = matches!(got, "orchard" | "transparent").then(|| sent(&addr, n));
+            let as_sent = if got == "transparent" { addr.clone() } else { addr.to_lowercase() };
+            assert!(sent.as_ref().is_none_or(|s| *s == as_sent), "{name}: {addr} sent as {sent:?}");
             // as a session address: also no transparent receiver, and the exact encoding
             let transparent = name.contains("p2pkh") || name.contains("0x04");
             let want = match want {
                 "orchard" if transparent || name.contains("uppercase") => "NotShielded",
                 "orchard" => "ok",
+                "transparent" => "NotShielded",
                 other => other,
             };
             let as_session = session(&addr, n);

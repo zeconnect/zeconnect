@@ -20,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(payments) = check_request(uri, network, max_zat, multi, nu63, maxp) else { return };
     let specs: Vec<PaymentSpec> = payments
         .iter()
-        .map(|p| PaymentSpec { address: p.address.clone(), amount_zat: p.amount_zat, label: p.label.clone() })
+        .map(|p| PaymentSpec { address: p.address.clone(), amount_zat: p.amount_zat, label: p.label.clone(), transparent: p.transparent })
         .collect();
     let rebuilt = build_request(&specs, network, max_zat, multi, nu63, maxp).expect("accepted payments rebuild");
     let mut payments = payments;

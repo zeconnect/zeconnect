@@ -602,4 +602,5 @@ PY
 request_control "an expires one second off" 'edit(lambda d: d.get("expires"), lambda d: d.update(expires=d["expires"] - 1))'
 request_control "an owed not reported" 'edit(lambda d: d.get("owed"), lambda d: d.update(owed=None))'
 request_control "a memo not reported" 'edit(lambda d: d.get("payments") and d["payments"][0]["memo"], lambda d: d["payments"][0].update(memo=None))'
+request_control "a transparent payee not marked" 'edit(lambda d: d.get("payments") and d["payments"][0]["public"], lambda d: d["payments"][0].update(public=False))'
 request_control "a refused body recorded as accepted" 'v[next(k for k, x in enumerate(v) if not x.startswith("ok "))] = "ok {}"'
