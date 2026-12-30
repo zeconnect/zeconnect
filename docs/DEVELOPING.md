@@ -151,6 +151,9 @@ gh release create "zeconnect_wallet-v$v" --verify-tag --title "zeconnect_wallet 
   ffi/target/native-release/dist/SHA256SUMS
 ```
 
+Publishing the release starts `.github/workflows/released.yml`: it builds the example on
+macOS, Linux and Windows with the published library and runs it.
+
 A wallet then depends on `ref: zeconnect_wallet-v<version>`. Never replace a release's
 files: other bytes need a new version.
 
