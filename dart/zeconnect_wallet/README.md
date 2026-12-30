@@ -6,7 +6,8 @@ it, an address, a sign-in or a view of transactions. The package brings the
 connection and the approval screens. Your wallet builds, signs and sends every
 payment.
 
-It needs Android or iOS 15 or later, and Flutter 3.41.6 or later.
+It runs on Android, iOS 15 or later, macOS 12 or later, Linux and Windows 10 or
+later. It needs Flutter 3.41.6 or later.
 
 **The released version is 0.2.1. Use
 [its instructions](https://github.com/zeconnect/zeconnect/blob/zeconnect_wallet-v0.2.1/dart/zeconnect_wallet/README.md).**

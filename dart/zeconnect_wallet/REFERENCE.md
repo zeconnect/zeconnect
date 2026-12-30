@@ -39,7 +39,8 @@ dependencies:
 - **macOS 12+, Linux and Windows 10+:** the library is part of the app, for Intel/AMD
   and ARM. A person pairs by pasting the app's code; there is no one-tap
   pairing on a desktop. A sandboxed macOS app needs the entitlement
-  `com.apple.security.network.client`.
+  `com.apple.security.network.client`. A Windows app for ARM needs a newer Flutter:
+  3.41.6 builds an Intel/AMD app there, 3.47.8 an ARM one.
 
 The first build downloads the native library from the GitHub release and checks it
 against [`native/SHA256SUMS`](native/SHA256SUMS). `ZECONNECT_NATIVE_BASE_URL` names
