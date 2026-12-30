@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Tests that build-native.sh builds a release only in a directory no other
-# user can have prepared (private-dir.sh). A copy of the scripts runs with
+# user can have prepared (private-dir.sh), and each platform only on a machine
+# that can. A copy of the scripts runs with
 # its build root moved from /tmp to a scratch directory and a stand-in for
 # cargo, which records that the build got that far and stops it.
 set -euo pipefail
+umask 022 # directories this makes are its own user's alone to write
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 t="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$t"' EXIT
 fails=0
@@ -65,6 +67,33 @@ for cmd in release release-check stage; do
   check "$cmd: a lock that is a symlink refused" "$(build $cmd)" 1
   rm -rf "$t/root"
 done
+
+# Which machine builds what. Stand-ins for uname and the binding generator;
+# cargo succeeds, so a build goes on to the first thing the machine decides:
+# 43 is the generator, reached by a build that is not refused.
+printf '#!/bin/sh\nexit 0\n' > "$t/bin/cargo"
+printf '#!/bin/sh\n[ "$1" = -s ] && echo "$FAKE_OS" || echo "$FAKE_OS $FAKE_CPU"\n' > "$t/bin/uname"
+printf '#!/bin/sh\n[ -z "$FAKE_BINDING" ] && exit 43\nmkdir -p "$5" && echo binding > "$5/zeconnect_ffi.dart"\n' > "$t/bin/generator"
+chmod +x "$t/bin/uname" "$t/bin/generator"
+mkdir -p "$t/r/dart/zeconnect_wallet/lib/src/ffi"; echo binding > "$t/r/dart/zeconnect_wallet/lib/src/ffi/zeconnect_ffi.dart"
+export UNIFFI_BINDGEN_DART="$t/bin/generator" FAKE_BINDING=
+on() { # on OS CPU PLATFORMS [command]: the exit code there; PLATFORMS - is unset
+  if [ "$3" = - ]; then FAKE_OS="$1" FAKE_CPU="$2" build "${4:-stage}"
+  else FAKE_OS="$1" FAKE_CPU="$2" PLATFORMS="$3" build "${4:-stage}"; fi
+}
+check "ARM Linux stages linux and windows" "$(on Linux aarch64 "linux windows")" 43
+check "a Mac stages every platform" "$(on Darwin arm64 -)" 43
+check "a Mac releases" "$(on Darwin arm64 - release)" 43
+for p in - android ios macos "windows ios"; do
+  check "Linux: platforms '$p' refused" "$(on Linux aarch64 "$p")" 2
+  check "Linux: platforms '$p': says why" "$(says 'is built on an Apple silicon Mac')" yes
+done
+check "Linux releases nothing" "$(on Linux aarch64 - release)" 2
+check "Linux release-checks nothing" "$(on Linux aarch64 - release-check)" 2
+export FAKE_BINDING=1
+check "Intel Linux has no pinned Zig" "$(on Linux x86_64 "linux windows")" 2
+check "Intel Linux: says why" "$(says 'Apple silicon Mac or ARM Linux')" yes
+rm -rf "$t/root"
 
 # Another user's directory: /usr is root's and only root can write in it.
 if [ "$(id -u)" -ne 0 ]; then

@@ -50,7 +50,9 @@
 # pinned BUILD names these sources and this toolchain, every hash must match.
 # `stage` builds and stages, and packs, pins and compares nothing; it takes
 # PROFILE (default release; debug builds with dev-relay), ANDROID_ABIS, and
-# PLATFORMS, any of `android ios macos linux windows` (default: all).
+# PLATFORMS, any of `android ios macos linux windows` (default: all). `linux
+# windows` can also be staged on an ARM Linux machine, with LLVM's tools on
+# PATH; every other build needs an Apple silicon Mac.
 # `stamp` prints the stamp of PROFILE's build of these sources.
 #
 # Prerequisites: rustup targets for what is built (aarch64-apple-ios,
@@ -312,12 +314,13 @@ zig_version=0.17.1
 zigbuild_version=0.25.1
 tools_dir="$HOME/.local/share/zeconnect-tools"
 zig_home() {
-  local arch sum name
+  local host sum name
   case "$(uname -sm)" in
-    "Darwin arm64") arch=aarch64 sum=75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d ;;
-    *) echo "the Linux and Windows libraries are built on an Apple silicon Mac" >&2; exit 2 ;;
+    "Darwin arm64") host=aarch64-macos sum=75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d ;;
+    "Linux aarch64") host=aarch64-linux sum=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
+    *) echo "the Linux and Windows libraries are built on an Apple silicon Mac or ARM Linux" >&2; exit 2 ;;
   esac
-  name="zig-$arch-macos-$zig_version"
+  name="zig-$host-$zig_version"
   if [ ! -x "$tools_dir/$name/zig" ]; then
     local tmp; mkdir -p "$tools_dir"; tmp="$(mktemp -d "$tools_dir/zig.XXXXXX")"
     curl -fsSL --retry 3 --connect-timeout 30 -o "$tmp/zig.tar.xz" \
@@ -366,8 +369,10 @@ minimum_is() {
 # toolchain build equal archives.
 toolchain() {
   echo "rustc=$(cd "$build_dir" && rustc -V)"
-  echo "ndk=$(sed -n 's/^Pkg.Revision = //p' "$ndk/source.properties")"
-  echo "xcode=$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')"
+  if [ "$(uname -s)" = Darwin ]; then
+    echo "ndk=$(sed -n 's/^Pkg.Revision = //p' "$ndk/source.properties")"
+    echo "xcode=$(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')"
+  fi
   echo "zig=$zig_version"
   echo "zigbuild=$zigbuild_version"
   echo "zlib=$(python3 -I -c 'import zlib; print(zlib.ZLIB_RUNTIME_VERSION)')"
@@ -377,6 +382,7 @@ toolchain() {
 # symbols, and loads where it is put.
 verify_stage() {
   local bin="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin" sym=uniffi_zeconnect_ffi_checksum_func_build_info
+  [ "$(uname -s)" = Darwin ] || bin="$(dirname "$(command -v llvm-readobj)")"
   local line abi so align syms bad=0 abis=""
   ! wants android || abis="$(android_abis)"
   for line in $abis; do
@@ -471,11 +477,21 @@ release_build() {
   # The library the binding is generated from: the package's committed
   # binding must be the release library's.
   build
+  local host_lib=libzeconnect_ffi.dylib p
+  if [ "$(uname -s)" != Darwin ]; then
+    host_lib=libzeconnect_ffi.so
+    for p in $platforms; do
+      case "$p" in
+        linux|windows) ;;
+        *) echo "$p is built on an Apple silicon Mac: PLATFORMS=\"linux windows\" here" >&2; exit 2 ;;
+      esac
+    done
+  fi
   [ -x "$generator" ] || cargo install uniffi-bindgen-dart --version 0.1.3 --locked \
     --root "$HOME/.local/share/zeconnect-tools" --quiet
   rm -rf "$release_out/binding"
   "$generator" generate --crate zeconnect_ffi --out-dir "$release_out/binding" \
-    "$CARGO_TARGET_DIR/$profile/libzeconnect_ffi.dylib" > /dev/null
+    "$CARGO_TARGET_DIR/$profile/$host_lib" > /dev/null
   if ! cmp -s "$release_out/binding/zeconnect_ffi.dart" "$package_binding/zeconnect_ffi.dart"; then
     echo "$package_binding/zeconnect_ffi.dart is not the binding of these sources:" \
       "run ffi/tools/build-native.sh package and commit it" >&2
