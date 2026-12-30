@@ -19,8 +19,8 @@ import PackageDescription
 // They are literals because SwiftPM reuses an evaluated manifest until the
 // manifest's own text or the environment changes. Both are empty while this
 // version has no macOS library to download.
-let nativeVersion = ""
-let nativeChecksum = ""
+let nativeVersion = "0.3.0"
+let nativeChecksum = "65e544e2446bff20e1b771b182a8f8015dff61150aeb9c716a8fecd412a38903"
 
 let environment = Context.environment
 

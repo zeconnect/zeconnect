@@ -18,8 +18,8 @@ import PackageDescription
 // `build-native.sh release` (test/native_pins_test.dart holds them equal).
 // They are literals because SwiftPM reuses an evaluated manifest until the
 // manifest's own text or the environment changes.
-let nativeVersion = "0.2.1"
-let nativeChecksum = "1d8bd92ef659a08b0a52fe912efaeece18b067559ab2cfd73e859fcb0e492541"
+let nativeVersion = "0.3.0"
+let nativeChecksum = "ee51711f519201be982c40ab5b9769349119b5f317a9115d4cdc9cd2c61789a5"
 
 let environment = Context.environment
 
