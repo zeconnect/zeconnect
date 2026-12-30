@@ -141,6 +141,7 @@ lane "test-core-dev-relay" bash -c "cd core && cargo test --locked --features de
 # for the tools they call: no Docker, network, server or build.
 lane "test-deploy-kit" mailbox/deploy/kit-test.sh
 lane "test-build-root" ffi/tools/build-root-test.sh
+lane "test-zip-drafts" python3 tools/test_zip_drafts.py
 # Browser lanes: wasm32-unknown-unknown, wasm-bindgen-cli at web/Cargo.lock's
 # wasm-bindgen, chromedriver (CHROMEDRIVER) and Chrome (CHROME, for e2e).
 lane "wasm-build" bash -c "cd core && cargo build --locked --target wasm32-unknown-unknown && \

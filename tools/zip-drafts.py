@@ -11,9 +11,15 @@ resolves inside the zips repository:
     (https://zips.z.cash/zip-NNNN)  ->  (zip-NNNN.rst) or (zip-NNNN.md),
                                         whichever ZIPS/zips holds
     (CONNECT.md), (SWAP.md)         ->  (draft-<owner>-<slug>.md)
+    (#some-heading)                 ->  (#someheading)
 
-A ZIP link with no file in ZIPS/zips, or a zips.z.cash URL left in a draft,
-is an error.
+GitHub joins the words of a heading's anchor with hyphens; multimarkdown, which
+renders the ZIPs, joins them with nothing.
+
+A ZIP link with no file in ZIPS/zips, a zips.z.cash URL left in a draft, or an
+anchor that is no heading of its document is an error. Only headings of ASCII
+letters, digits and spaces can be linked: the two rules are known to agree
+with the renderers for those.
 """
 import difflib
 import os
@@ -27,6 +33,9 @@ DRAFTS = {
 }
 ZIP_LINK = re.compile(r"\]\(https://zips\.z\.cash/(zip-\d{4})\)")
 DOC_LINK = re.compile(r"\]\((CONNECT\.md|SWAP\.md)\)")
+ANCHOR_LINK = re.compile(r"\]\(#([^)]*)\)")
+HEADING = re.compile(r"^#+ +([A-Za-z0-9 ]+?) *$", re.M)
+FENCE = re.compile(r"^```.*?^```", re.M | re.S)
 
 
 def draft(src, zips_dir):
@@ -36,7 +45,16 @@ def draft(src, zips_dir):
                 return "](" + m.group(1) + ext + ")"
         raise SystemExit("no %s.rst or %s.md in %s" % (m.group(1), m.group(1), zips_dir))
 
+    headings = [h.lower() for h in HEADING.findall(FENCE.sub("", src))]
+    anchors = {h.replace(" ", "-"): h.replace(" ", "") for h in headings}
+
+    def anchor_target(m):
+        if m.group(1) not in anchors:
+            raise SystemExit("#%s is no heading that can be linked" % m.group(1))
+        return "](#" + anchors[m.group(1)] + ")"
+
     out = ZIP_LINK.sub(zip_target, src)
+    out = ANCHOR_LINK.sub(anchor_target, out)
     out = DOC_LINK.sub(lambda m: "](" + DRAFTS[m.group(1)] + ")", out)
     if "zips.z.cash" in out:
         raise SystemExit("a zips.z.cash URL is left outside a ZIP link")
