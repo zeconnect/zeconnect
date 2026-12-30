@@ -24,8 +24,8 @@ the result. The app never gets a spending key or a viewing key.
   withdrawn; a view-only app cannot request payments
 - **Approval:** the wallet shows every recipient, amount and the fee, and pays only when
   the user approves
-- **Platforms:** apps on Android, iOS and the web; wallets on Android and iOS, and from
-  the next version on macOS, Linux and Windows
+- **Platforms:** apps on Android, iOS and the web; wallets on Android, iOS,
+  macOS, Linux and Windows
 
 ## Requests
 

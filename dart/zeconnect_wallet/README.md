@@ -9,10 +9,6 @@ payment.
 It runs on Android, iOS 15 or later, macOS 12 or later, Linux and Windows 10 or
 later. It needs Flutter 3.41.6 or later.
 
-**The released version is 0.2.1. Use
-[its instructions](https://github.com/zeconnect/zeconnect/blob/zeconnect_wallet-v0.2.1/dart/zeconnect_wallet/README.md).**
-This page is for `main`, the next version.
-
 ## Add it to your wallet
 
 1. **Add the package** ([how](REFERENCE.md#add-the-package)).

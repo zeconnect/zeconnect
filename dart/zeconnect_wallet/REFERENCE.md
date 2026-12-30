@@ -17,7 +17,7 @@ dependencies:
     git:
       url: https://github.com/zeconnect/zeconnect.git
       path: dart/zeconnect_wallet
-      ref: zeconnect_wallet-v0.2.1
+      ref: zeconnect_wallet-v0.3.0
 ```
 
 - **iOS:** target iOS 15 or later. Set `IPHONEOS_DEPLOYMENT_TARGET` to 15.0 in
@@ -44,8 +44,8 @@ dependencies:
 
 The first build downloads the native library from the GitHub release and checks it
 against [`native/SHA256SUMS`](native/SHA256SUMS). `ZECONNECT_NATIVE_BASE_URL` names
-another place to download it from. `main` has no release yet:
-[build its library from source](#build-the-library-from-source).
+another place to download it from. A commit that is not a release may need
+[its library built from source](#build-the-library-from-source).
 
 If your app linked the library itself before, remove
 `android/app/src/main/jniLibs/*/libzeconnect_ffi.so`, `ios/rust/`, and the
@@ -56,7 +56,9 @@ files.
 
 | From | What changed |
 |---|---|
-| 0.2.0 and 0.2.1 | Saved pairings still open. Once `main` has saved one, 0.2.0 and 0.2.1 cannot open it. |
+| 0.2.0 and 0.2.1 | Saved pairings still open. Once 0.3.0 has saved one, 0.2.0 and 0.2.1 cannot open it. |
+| 0.2.0 and 0.2.1 | `WalletLedger` has three more methods to write: `scannedTo`, `expiryHeight` and `paying` ([Ledger](#ledger)). |
+| 0.2.0 and 0.2.1 | A request can expire, and the app can take it back. The screens close it. Set `lifecycle` in your [hello](#hello). |
 | 0.2.0 and 0.2.1 | A request can pay a transparent address. Its payment has `transparent` set: say on your approval screen that it is public. |
 | 0.2.0 and 0.2.1 | A macOS, Linux or Windows app now includes the library. If you passed your own as `hostLibraryPath`, you can stop. |
 | 0.2.0 | A saved swap request that the rules now refuse has `refused` set. Never offer it for approval. |
