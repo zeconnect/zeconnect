@@ -1,0 +1,2 @@
+# Scripts run in Git Bash too, which refuses CRLF.
+* text=auto eol=lf
