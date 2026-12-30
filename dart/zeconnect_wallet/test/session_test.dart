@@ -706,6 +706,9 @@ void main() {
       final id = swap ? await app.requestSwap(usdc) : await request(app, 1000);
       await until(z, () => c.requests.length + c.swapRequests.length == 1);
       c.stop();
+      // A poll the timer began would put the first wake's read behind the
+      // approval, into the send.
+      await c.poll();
       final wakes = [for (var i = 0; i < 200; i++) z.pollOnWake()];
       final before = clients.last.sent;
       late int atSend, afterWakes;
